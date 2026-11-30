@@ -193,13 +193,31 @@ func InjectIntoHead(html, snippet string) string {
 // Out: the playhead, so the app's timeline follows the film rather than
 // guessing at it. Position and duration only; nothing about the design.
 //
+// ── ⚠️ Two transports, because a phone has no parent frame ───────────────
+// On the web this page is an iframe and the embedder is window.parent. In a
+// React Native WebView it is the whole document: window.parent === window,
+// and the app is reachable only through window.ReactNativeWebView.
+//
+// This bridge used to return immediately in that case — `if (!el ||
+// window.parent === window) return;` — which is why the studio on a phone
+// could only ever show stills. The guard was not protecting anything: it
+// was shorthand for "nobody is embedding us", and in a WebView somebody is.
+// So the transport is now chosen rather than assumed, and the only thing
+// still refused is a page with no player in it.
+//
 // The first reply goes to "*" because the embedder's origin is not known
 // until it speaks. It carries a time and a duration, which is why that is
 // acceptable; everything after a command goes back to that command's origin.
 const bridgeJS = `
 (function () {
   var el = document.querySelector("hyperframes-player");
-  if (!el || window.parent === window) return;
+  if (!el) return;
+  // The host, picked once: a React Native WebView if we are inside one,
+  // the embedding frame if we are in one, and otherwise nothing — a page
+  // opened on its own has nobody to talk to and should stay quiet.
+  var rn = window.ReactNativeWebView || null;
+  var framed = window.parent !== window;
+  if (!rn && !framed) return;
   var origin = null;
   var RING = "__trendly_selection_ring";
 
@@ -212,7 +230,12 @@ const bridgeJS = `
       paused: !!el.paused
     };
     if (extra) { for (var k in extra) { msg[k] = extra[k]; } }
-    try { window.parent.postMessage(msg, origin || "*"); } catch (e) {}
+    try {
+      // A WebView's channel takes a string and has no origin; the iframe's
+      // takes the object and does.
+      if (rn) { rn.postMessage(JSON.stringify(msg)); }
+      else { window.parent.postMessage(msg, origin || "*"); }
+    } catch (e) {}
   }
 
   // The composition is a nested iframe on the same origin as this page, so
@@ -354,10 +377,16 @@ const bridgeJS = `
   setTimeout(attachPicker, 1200);
 
   window.addEventListener("message", function (e) {
-    if (e.source !== window.parent) return;
+    // In a WebView the app injects the message into this page, so it comes
+    // from this window and carries no useful origin. In an iframe it comes
+    // from the embedder and the origin is what later replies are sent to.
+    if (!rn && e.source !== window.parent) return;
     var d = e.data;
+    // An injected message may arrive as the JSON string it was serialised
+    // as, because that is the one shape every WebView passes unharmed.
+    if (typeof d === "string") { try { d = JSON.parse(d); } catch (err) { return; } }
     if (!d || d.source !== "trendly-studio") return;
-    origin = e.origin;
+    if (!rn) { origin = e.origin; }
     try {
       if (d.type === "seek" && typeof el.seek === "function") {
         el.seek(Math.max(0, (d.timeMs || 0) / 1000));

@@ -154,15 +154,43 @@ func TestPlayerPageCarriesTheBridge(t *testing.T) {
 	}
 }
 
-// Anything may embed a published player page. Commands are taken only from
-// the frame that embedded it, and only when they carry our own marker.
+// Anything may embed a published player page. On the web, commands are taken
+// only from the frame that embedded it, and only when they carry our marker.
+//
+// The embedder check is conditional now, because a React Native WebView has
+// no embedding frame: the page IS the document and the app injects into it,
+// so there is no other sender to tell apart. Phase 17b. The web path must
+// keep the check — a published player is a public URL anyone can frame.
 func TestBridgeOnlyObeysItsEmbedder(t *testing.T) {
 	page := playerPage("https://cdn/player.js")
-	if !strings.Contains(page, "if (e.source !== window.parent) return;") {
-		t.Fatal("the bridge accepts commands from senders other than its embedder")
+	if !strings.Contains(page, "if (!rn && e.source !== window.parent) return;") {
+		t.Fatal("the bridge accepts framed commands from senders other than its embedder")
 	}
 	if !strings.Contains(page, `d.source !== "trendly-studio"`) {
 		t.Fatal("the bridge does not check the sender's marker")
+	}
+}
+
+// Phase 17b. The bridge used to return before installing anything when
+// window.parent === window, which is every React Native WebView — so the
+// studio on a phone could never do more than show stills.
+func TestBridgeWorksInAWebViewAsWellAsAFrame(t *testing.T) {
+	page := playerPage("https://cdn/player.js")
+	if strings.Contains(page, "window.parent === window) return") {
+		t.Fatal("the bridge still refuses to install when there is no parent frame")
+	}
+	for _, want := range []string{
+		"window.ReactNativeWebView",             // the native transport
+		"rn.postMessage(JSON.stringify(msg))",   // which takes a string
+		"window.parent.postMessage(msg, origin", // and the web one, unchanged
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the bridge is missing %s", want)
+		}
+	}
+	// A page nobody is embedding and nobody injected into still says nothing.
+	if !strings.Contains(page, "if (!rn && !framed) return;") {
+		t.Fatal("a standalone player page should install no bridge at all")
 	}
 }
 
