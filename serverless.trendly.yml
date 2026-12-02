@@ -500,11 +500,12 @@ functions:
         - 'templates/*'
     timeout: 30
     events:
-      # The Design Studio: studios, scenes, layers, order.
-      - http: ANY /api/studio/{proxy+}
-      # Design Studio v3: brand-level designs, independent of any content.
-      # Its own route tree rather than more paths under /api/studio, because
-      # every studio route is content-scoped and a v3 design is not.
+      # Design Studio: brand-level designs, independent of any content.
+      #
+      # /api/studio/{proxy+} stood here too, for the content-scoped v2 studio.
+      # It is gone with that studio; the FUNCTION keeps its name, because
+      # renaming it would make CloudFormation replace a live function serving
+      # three route trees.
       #
       # ⚠️ Registering the routes in main.go is only half of it. Without this
       # event API Gateway has nothing mapped to /api/design and every call
