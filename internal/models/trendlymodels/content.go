@@ -171,6 +171,16 @@ type Content struct {
 	// so the absence of this field means "nobody has edited the timeline", not
 	// "this content predates timelines".
 	CompositionRef *ContentCompositionRef `json:"compositionRef,omitempty" firestore:"compositionRef,omitempty"`
+	// DesignV3Ref points at this content's Design Studio v3 film.
+	//
+	// Unrelated to DesignRef and CompositionRef above, which are v2: those point
+	// at revisions stored UNDER this content, while a v3 design is its own
+	// document at brands/{brandId}/designs/{designId} and merely carries this
+	// content's id. A content has one kind or the other, because only one
+	// surface authored it.
+	//
+	// See design_content.go — it has two writers and they merge.
+	DesignV3Ref *ContentDesignV3Ref `json:"designV3Ref,omitempty" firestore:"designV3Ref,omitempty"`
 	// StudioRef points at the content's Design Studio document.
 	//
 	// The studio supersedes DesignRef + CompositionRef: those two were a

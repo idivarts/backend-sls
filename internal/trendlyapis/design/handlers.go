@@ -84,6 +84,27 @@ func CreateDesign(c *gin.Context) {
 		return
 	}
 	d.ID = id
+
+	// ── Say so on the post, immediately ──────────────────────────────────
+	// A design linked to a content is created EMPTY and the AI then takes a
+	// minute or more to write the film. Until something points the post at
+	// it, the post's media section has no evidence a design exists and shows
+	// the lane chooser — asking a user who just pressed "Design with AI" how
+	// they would like to make the media they are already making.
+	//
+	// Best-effort, like every other write to this pointer: the design is
+	// real whether or not the post has heard about it, and the next edit
+	// mirrors again.
+	if req.ContentID != "" {
+		if err := trendlymodels.MirrorDesignToContent(c.Request.Context(), brandID, req.ContentID,
+			trendlymodels.DesignContentMirror{
+				DesignID: id,
+				Width:    req.Width,
+				Height:   req.Height,
+			}); err != nil {
+			log.Printf("design %s/%s: could not link to content %s: %v", brandID, id, req.ContentID, err)
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"design": d})
 }
 
