@@ -113,6 +113,13 @@ type AIFocusArea struct {
 	SceneID  string `json:"sceneId,omitempty" firestore:"sceneId,omitempty"`
 	Tag      string `json:"tag,omitempty" firestore:"tag,omitempty"`
 
+	// AssetID names a piece of the brand's media the user pointed at —
+	// today a video they attached to the message. The bytes never go in
+	// the prompt: the model reads what was learned about the footage with
+	// get_footage, which is the whole reason an attached video is a focus
+	// and not an image URL.
+	AssetID string `json:"assetId,omitempty" firestore:"assetId,omitempty"`
+
 	// design-element
 	RevisionID string `json:"revisionId,omitempty" firestore:"revisionId,omitempty"`
 	ElementID  string `json:"elementId,omitempty" firestore:"elementId,omitempty"`
@@ -157,6 +164,23 @@ func (a AIFocusArea) Describe() string {
 			reads = fmt.Sprintf(", which reads: %q", clipFocusStr(a.Text, 160))
 		}
 		return fmt.Sprintf("a design element (id: %s)%s of content %s%s", a.ElementID, where, a.ContentID, reads)
+	case "footage":
+		// ── Why this says so much ───────────────────────────────────────
+		// A model handed "a video" does nothing with it. It has no eyes on
+		// the file and no reason to believe anything knows what is in it,
+		// so it asks the user to describe their own upload. The one thing
+		// that changes that is being told the id and the verb.
+		name := strings.TrimSpace(a.Text)
+		if name == "" {
+			name = "a video"
+		}
+		return fmt.Sprintf("%s, a video the user ATTACHED to this message "+
+			"(assetId %s). You cannot see it, but it has been analysed: call "+
+			"get_footage to read its length, its transcript and a shot list "+
+			"saying what is on screen and when. Do that before answering "+
+			"anything about it, and never ask the user to describe it.",
+			name, a.AssetID)
+
 	case "film-element":
 		// Named by the scene it is in, because that is how a person refers
 		// to it — "the headline in the hook", not "#h1".

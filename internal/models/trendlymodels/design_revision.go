@@ -178,12 +178,14 @@ func CommitDesignRevision(
 	}
 	ref := designDoc(brandID, designID)
 	var pruned []string
+	var link designContentLink
 	err := firestoredb.Client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		pruned = nil
 		snap, err := tx.Get(ref)
 		if err != nil {
 			return err
 		}
+		link = readDesignContentLink(snap)
 		list := readDesignRevisions(snap)
 
 		// Replace rather than append if this number is already listed. It
@@ -241,6 +243,7 @@ func CommitDesignRevision(
 	if err != nil {
 		return nil, err
 	}
+	mirrorToLinkedContent(ctx, brandID, designID, link, rev.PreviewURL, rev.DurationMs)
 	return pruned, nil
 }
 
@@ -263,12 +266,14 @@ func RestoreDesignRevision(ctx context.Context, brandID, designID string, n int)
 	ref := designDoc(brandID, designID)
 	var restored DesignRevision
 	var pruned []string
+	var link designContentLink
 	err := firestoredb.Client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		pruned = nil
 		snap, err := tx.Get(ref)
 		if err != nil {
 			return err
 		}
+		link = readDesignContentLink(snap)
 		list := readDesignRevisions(snap)
 		var found *DesignRevision
 		for i := range list {
@@ -343,6 +348,7 @@ func RestoreDesignRevision(ctx context.Context, brandID, designID string, n int)
 	if err != nil {
 		return nil, nil, err
 	}
+	mirrorToLinkedContent(ctx, brandID, designID, link, restored.PreviewURL, restored.DurationMs)
 	return &restored, pruned, nil
 }
 
