@@ -26,6 +26,17 @@ const (
 	toolUpdateScript = "update_script"
 )
 
+// designEdit is a snippet edit: find this exact text, put that in its place.
+//
+// It came from the v2 design tools, which is where the model was taught the
+// shape. It outlives them because the reason holds for prose as well as
+// markup: a script is a few hundred words, and re-typing all of it to change
+// one line is how a scene quietly disappears.
+type designEdit struct {
+	OldText string `json:"oldText"`
+	NewText string `json:"newText"`
+}
+
 type scriptEditArgs struct {
 	Edits  []designEdit `json:"edits"`
 	Script string       `json:"script"`
@@ -182,3 +193,30 @@ const scriptEditBrief = "EDITING THE SCRIPT: when the user asks for any change t
 	"on the brief can fail to apply. get_script returns the exact characters to anchor on.\n" +
 	"Then reply with what you changed and why, in a sentence or two — not the whole script " +
 	"again. They can see it."
+
+// applySnippetEdits applies find/replace edits in order, refusing anything
+// ambiguous.
+//
+// Moved here from the v2 design tools with `designEdit`. The error messages
+// now name get_script rather than get_design_html, because that is the tool
+// the only remaining caller tells the model to re-read with.
+func applySnippetEdits(doc string, edits []designEdit) (string, error) {
+	for i, e := range edits {
+		if e.OldText == "" {
+			return "", fmt.Errorf("edit %d has an empty oldText", i)
+		}
+		switch n := strings.Count(doc, e.OldText); {
+		case n == 0:
+			return "", fmt.Errorf(
+				"edit %d: oldText was not found verbatim in the current script. "+
+					"Call %s again and copy the text exactly as it stands",
+				i, toolGetScript)
+		case n > 1:
+			return "", fmt.Errorf(
+				"edit %d: oldText appears %d times, so it is ambiguous. Include more "+
+					"surrounding text so it matches exactly once", i, n)
+		}
+		doc = strings.Replace(doc, e.OldText, e.NewText, 1)
+	}
+	return doc, nil
+}

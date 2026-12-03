@@ -20,10 +20,12 @@ func TestDesignStudioRunsOnTheDesignLane(t *testing.T) {
 	if got := TaskForModule(moduleDesign); got != openrouter.TaskDesign {
 		t.Fatalf("the studio chat runs on %q, want %q", got, openrouter.TaskDesign)
 	}
-	if got := TaskForModule(moduleContent); got != openrouter.TaskDesign {
-		t.Fatalf("the content surface authors designs too: got %q", got)
-	}
-	for _, m := range []string{moduleStrategy, moduleCalendar, moduleOnboarding, "general", ""} {
+	// The content surface used to be on this lane too, because it drove the
+	// v2 HTML design editor. It designs nothing now, so it belongs with the
+	// other planner surfaces — and the frontend's taskForModule has to agree,
+	// or a model the task does not allow is silently swapped while the
+	// dropdown goes on naming it.
+	for _, m := range []string{moduleContent, moduleStrategy, moduleCalendar, moduleOnboarding, "general", ""} {
 		if got := TaskForModule(m); got != openrouter.TaskChat {
 			t.Fatalf("module %q should be an ordinary chat, got %q", m, got)
 		}
@@ -74,13 +76,15 @@ func TestDesignStudioToolsAreTheRightOnes(t *testing.T) {
 			t.Fatalf("the studio chat cannot %s", want)
 		}
 	}
-	// ⚠️ generate_design and apply_design_edits work on a CONTENT's own HTML
-	// design revision, not on a v3 film. Offered here, a model would call
-	// one with a designId it has no business with and replace a film with a
-	// slide.
-	for _, unwanted := range []string{toolGenerateDesign, toolApplyDesignEdits} {
-		if have[unwanted] {
-			t.Fatalf("the studio chat is offered %s, which works on a different document", unwanted)
+	// The v2 design tools used to be checked for here, because offering them
+	// beside these would have let a model call generate_design with a
+	// designId it had no business with. They no longer exist, so the guard
+	// is now that nothing names a CONTENT: every tool on this surface takes
+	// a designId, and one that took a contentId would be reaching back into
+	// the retired document model.
+	for _, tool := range designStudioTools() {
+		if strings.Contains(strings.ToLower(tool.Function.Description), "contentid") {
+			t.Fatalf("studio tool %s mentions a contentId", tool.Function.Name)
 		}
 	}
 	// Read before write: the write tool replaces the project whole.
