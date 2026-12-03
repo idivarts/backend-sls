@@ -309,6 +309,25 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 			return werr
 		}
 
+		// ── Did it use what the user attached? ───────────────────────────
+		// Checked BEFORE the preparation, because preparing a film we are
+		// about to replace resolves media onto a document nobody will
+		// keep — and media costs money.
+		if miss := unusedUploads(written, run.uploads); miss != "" &&
+			attempt < maxAuthorAttempts &&
+			authorLoopBudget-time.Since(started) >= minRetryBudget &&
+			!trendlymodels.TokensExhausted(orgID) {
+			log.Printf("design %s/%s: attempt %d ignored the attached picture; rewriting",
+				brandID, designID, attempt)
+			run.fix, run.previous, run.fixFromGate = []string{miss}, written, false
+			if merr := trendlymodels.MarkDesignRewriting(ctx, brandID, designID, attempt+1); merr != nil {
+				log.Printf("design %s/%s: could not mark the rewrite: %v", brandID, designID, merr)
+				mysentry.Capture(merr, map[string]string{"op": "design.author.rewrite.uploads", "brandId": brandID, "designId": designID})
+				return nil
+			}
+			continue
+		}
+
 		// ── Finish the film without being asked ──────────────────────────
 		// Authoring produces a document that DECLARES its media; it does not
 		// have any. Resolving it needs the Hyperframes CLI, which lives in
@@ -363,7 +382,7 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 		}
 
 		log.Printf("design %s/%s: the gate refused attempt %d (%d finding(s)); rewriting", brandID, designID, attempt, len(findings))
-		run.fix, run.previous = findings, written
+		run.fix, run.previous, run.fixFromGate = findings, written, true
 		if merr := trendlymodels.MarkDesignRewriting(ctx, brandID, designID, attempt+1); merr != nil {
 			// Without this write the app would show a failed preparation
 			// while a rewrite is in flight, and the rewrite would then
@@ -399,6 +418,11 @@ type authorRun struct {
 	attempt  int
 	fix      []string
 	previous string
+	// fixFromGate distinguishes Hyperframes' own measurements from a
+	// finding of ours. The rewrite is told the truth about which, because
+	// "the check refused it" is both wrong and unhelpful for a film that
+	// simply ignored what the user attached.
+	fixFromGate bool
 
 	// remaining is what is left of authorLoopBudget as this attempt starts.
 	remaining time.Duration
@@ -603,16 +627,30 @@ func (a *authorRun) userMessage() string {
 	var b strings.Builder
 	b.WriteString(a.brief)
 	b.WriteString("\n\n──────────\n\nTHIS IS A REWRITE. You wrote the document at the end of this\n")
-	b.WriteString("message, and Hyperframes' check refused it:\n\n")
+	if a.fixFromGate {
+		b.WriteString("message, and Hyperframes' check refused it:\n\n")
+	} else {
+		b.WriteString("message, and it does not do what was asked:\n\n")
+	}
 	for i, f := range a.fix {
 		fmt.Fprintf(&b, "  %d. %s\n", i+1, f)
 	}
-	b.WriteString("\nEvery line above is a measurement, not an opinion. The same check runs\n")
-	b.WriteString("again on what you return, and the film cannot render until all of them\n")
-	b.WriteString("pass.\n\n")
-	b.WriteString("Keep the film it already is: the same scenes, the same ids, the same\n")
-	b.WriteString("timings, the same words, the same data-media-intent values. Change only\n")
-	b.WriteString("what these findings require.\n\n")
+	if a.fixFromGate {
+		b.WriteString("\nEvery line above is a measurement, not an opinion. The same check runs\n")
+		b.WriteString("again on what you return, and the film cannot render until all of them\n")
+		b.WriteString("pass.\n\n")
+		b.WriteString("Keep the film it already is: the same scenes, the same ids, the same\n")
+		b.WriteString("timings, the same words, the same data-media-intent values. Change only\n")
+		b.WriteString("what these findings require.\n\n")
+	} else {
+		// The opposite instruction, deliberately. A film that ignored the
+		// user's photograph is not one line away from right: telling it to
+		// keep what it already wrote is telling it to fail again.
+		b.WriteString("\nThis is not a style note. The same check runs on what you return.\n\n")
+		b.WriteString("Change whatever it takes to put this right, including the scenes and\n")
+		b.WriteString("their timings. Keep the brief's intent; do not keep a layout that got\n")
+		b.WriteString("here by leaving the attachment out.\n\n")
+	}
 	b.WriteString("Answer with the complete corrected index.html and nothing else.\n\n")
 	b.WriteString("── THE DOCUMENT THAT FAILED ──\n")
 	b.WriteString(a.previous)
