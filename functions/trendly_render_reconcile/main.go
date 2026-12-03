@@ -47,32 +47,31 @@ const stuckQueuedAfter = 30 * time.Minute
 // systemic, and the next run picks up the rest.
 const sweepLimit = 500
 
-// revisionKind is one of the two subcollections a render reports into. They
-// carry identical render fields but are separate collection groups, so a single
-// query cannot see both — hence a sweep per kind rather than one that forgets
-// the newer one exists.
-type revisionKind struct {
-	name string
-	list func(ctx context.Context, status string, cutoffMs int64, limit int) ([]trendlymodels.StuckRender, error)
-	fail func(brandID, contentID, revisionID, reason string) error
-}
+// ⚠️ THIS SWEEP IS WHY v3 MAY HAVE A renderStartedAt AT ALL.
+//
+// It used to run over two v2 subcollections — content-scoped design revisions
+// and compositions — both of which shared the collection id `designs`/
+// `compositions` with nothing else. v3 designs live at
+// brands/{b}/designs/{d}, the SAME collection id as v2's revisions, and were
+// kept out of that sweep only by having no renderStartedAt field: a Firestore
+// inequality skips documents where the field is absent. A test in the model
+// enforced that absence, so that adding the field would force this question
+// rather than silently producing stranded renders the sweep dropped on its
+// path guard and never reported.
+//
+// v2 is gone. The collection is v3's alone, the field exists, and this is the
+// sweep that answers for it.
 
-var revisionKinds = []revisionKind{
-	{"designs", trendlymodels.ListStuckRenders, trendlymodels.MarkDesignRenderFailed},
-	{"compositions", trendlymodels.ListStuckCompositionRenders, trendlymodels.MarkCompositionRenderFailed},
-}
-
-// sweep closes out one status in one subcollection. The message is the only
-// thing the user will see, so it names what actually happened rather than a
-// generic failure.
-func sweep(ctx context.Context, kind revisionKind, status string, after time.Duration, message string) {
+// sweep closes out one status. The message is the only thing the user will
+// see, so it names what actually happened rather than a generic failure.
+func sweep(ctx context.Context, status string, after time.Duration, message string) {
 	cutoff := time.Now().Add(-after).UnixMilli()
 
-	stuck, err := kind.list(ctx, status, cutoff, sweepLimit)
+	stuck, err := trendlymodels.ListStuckBrandDesignRenders(ctx, status, cutoff, sweepLimit)
 	if err != nil {
-		log.Printf("render reconcile: %s %s query failed: %v", kind.name, status, err)
+		log.Printf("render reconcile: %s query failed: %v", status, err)
 		mysentry.Capture(err, map[string]string{
-			"lambda": "render_reconcile", "op": "query", "status": status, "kind": kind.name,
+			"lambda": "render_reconcile", "op": "query", "status": status,
 		})
 		// Partial results are still worth acting on.
 	}
@@ -80,28 +79,24 @@ func sweep(ctx context.Context, kind revisionKind, status string, after time.Dur
 		return
 	}
 
-	log.Printf("render reconcile: %d %s render(s) stuck in %q for over %s",
-		len(stuck), kind.name, status, after)
+	log.Printf("render reconcile: %d film render(s) stuck in %q for over %s",
+		len(stuck), status, after)
 	failed := 0
 	for _, s := range stuck {
-		markErr := kind.fail(s.BrandID, s.ContentID, s.RevisionID, message)
-		if markErr != nil {
-			log.Printf("render reconcile: could not fail %s %s/%s/%s: %v",
-				kind.name, s.BrandID, s.ContentID, s.RevisionID, markErr)
+		if markErr := trendlymodels.MarkBrandDesignRenderFailed(ctx, s.BrandID, s.DesignID, message); markErr != nil {
+			log.Printf("render reconcile: could not fail %s/%s: %v", s.BrandID, s.DesignID, markErr)
 			continue
 		}
 		failed++
 	}
-	log.Printf("render reconcile: closed %d/%d %s stuck in %q", failed, len(stuck), kind.name, status)
+	log.Printf("render reconcile: closed %d/%d stuck in %q", failed, len(stuck), status)
 }
 
 func handler(ctx context.Context) error {
-	for _, kind := range revisionKinds {
-		sweep(ctx, kind, trendlymodels.DesignRenderRendering, stuckRenderingAfter,
-			"This render stopped unexpectedly. Please try again.")
-		sweep(ctx, kind, trendlymodels.DesignRenderQueued, stuckQueuedAfter,
-			"This render never started. Please try again.")
-	}
+	sweep(ctx, trendlymodels.DesignRenderRendering, stuckRenderingAfter,
+		"This render stopped unexpectedly. Please try again.")
+	sweep(ctx, trendlymodels.DesignRenderQueued, stuckQueuedAfter,
+		"This render never started. Please try again.")
 	return nil
 }
 

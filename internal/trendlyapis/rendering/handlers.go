@@ -18,15 +18,11 @@ package rendering
 import (
 	"encoding/json"
 	"errors"
-	"log"
-	"net/http"
 	"os"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/batch"
-	"github.com/gin-gonic/gin"
-	"github.com/idivarts/backend-sls/internal/middlewares"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 	sqshandler "github.com/idivarts/backend-sls/pkg/sqs_handler"
 )
@@ -78,138 +74,6 @@ type startRenderRequest struct {
 	// Force re-renders a revision that already has a renderUrl, and charges
 	// again — it is a deliberate new request, not a retry.
 	Force bool `json:"force"`
-}
-
-// StartRender queues a render of the content's current design revision.
-// POST /api/v2/brands/:brandId/contents/:contentId/render
-func StartRender(c *gin.Context) {
-	brandID := c.Param("brandId")
-	contentID := c.Param("contentId")
-
-	// Rendering is an edit of the post's media, not a publish — an editor may
-	// render, and the publish gate stays where it is.
-	if _, ok := middlewares.RequireFeaturePrivilege(c, brandID,
-		trendlymodels.FeatureContentCalendar, trendlymodels.PrivCalendarEditor); !ok {
-		return
-	}
-
-	var req startRenderRequest
-	_ = c.ShouldBindJSON(&req) // an empty body is the common case
-
-	content, err := trendlymodels.GetContent(brandID, contentID)
-	if err != nil || content == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "content not found"})
-		return
-	}
-
-	// An explicit revisionId names a DESIGN revision and bypasses the
-	// composition precedence on purpose: it is how an older design revision is
-	// re-rendered, and a caller that asked for one revision must not silently
-	// get another.
-	var target *RenderTarget
-	if req.RevisionID != "" {
-		revision, revErr := trendlymodels.GetDesignRevision(brandID, contentID, req.RevisionID)
-		if revErr != nil || revision == nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "revision not found"})
-			return
-		}
-		target = DesignRenderTarget(revision)
-	} else {
-		target, err = ResolveRenderTarget(brandID, contentID, content)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "revision not found"})
-			return
-		}
-	}
-	if target == nil {
-		// Distinguished so the message is true: a content with no media at all
-		// is a different problem from one whose pointer has gone stale, and
-		// "this content has no design" sent for the latter sends someone
-		// looking in the wrong place.
-		if content.DesignRef != nil || content.CompositionRef != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "revision not found"})
-			return
-		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": "no_design", "message": "This content has no design to render."})
-		return
-	}
-
-	// Already rendered and nobody asked for a new one: say so and charge nothing.
-	if target.RenderURL != "" && !req.Force {
-		c.JSON(http.StatusOK, gin.H{"status": trendlymodels.DesignRenderDone, "renderUrl": target.RenderURL})
-		return
-	}
-
-	// A timeline with a clip that cannot render is refused BEFORE the charge.
-	// The worker would reject it too, but by then the wallet has paid for an
-	// attempt that was never going to produce anything.
-	if target.Problem != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "not_renderable", "message": target.Problem})
-		return
-	}
-
-	alreadyPaid := target.ChargedTokens > 0 && !req.Force
-
-	// A user-initiated render is GATED on the wallet: refusing here is honest,
-	// and the app can say what it would have cost.
-	if !alreadyPaid && tokensExhausted(orgIDForBrand(brandID)) {
-		c.JSON(http.StatusPaymentRequired, gin.H{
-			"error":   "upgrade_required",
-			"reason":  "tokens_exhausted",
-			"feature": "design_render",
-			"cost":    target.Tokens,
-		})
-		return
-	}
-
-	if err := SubmitTarget(brandID, contentID, target, req.Force, alreadyPaid); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error(), "message": "Could not start the render"})
-		return
-	}
-
-	c.JSON(http.StatusAccepted, gin.H{
-		"status":      trendlymodels.DesignRenderQueued,
-		"tokensSpent": map[string]any{"charged": !alreadyPaid, "tokens": target.Tokens},
-	})
-}
-
-// Submit charges, stamps and dispatches a render. Shared by the HTTP route and
-// by the scheduler's pre-publish check, so there is one definition of what
-// starting a render means.
-//
-// It does NOT gate on the wallet — the caller decides that. A person pressing
-// Render is refused when they are out of tokens; a scheduled post is not, since
-// failing a publish the user set up days ago over a token balance would be a
-// worse outcome than letting the wallet go slightly negative.
-func SubmitTarget(brandID, contentID string, target *RenderTarget, force, alreadyPaid bool) error {
-	if !alreadyPaid {
-		if orgID := orgIDForBrand(brandID); orgID != "" {
-			if _, err := trendlymodels.DeductTokens(orgID, target.Tokens); err != nil {
-				log.Printf("render meter: deduct %d tokens for org %s: %v", target.Tokens, orgID, err)
-			} else if err := target.markCharged(brandID, contentID, target.Tokens); err != nil {
-				log.Printf("render meter: mark charged %s: %v", target.RevisionID, err)
-			}
-		}
-	}
-
-	// Stamp "queued" BEFORE dispatching, so the app shows the job the instant
-	// this returns rather than sitting on a stale state until a worker starts.
-	if err := target.markQueued(brandID, contentID, ""); err != nil {
-		log.Printf("render: mark queued %s: %v", target.RevisionID, err)
-	}
-
-	err := dispatch(RenderJob{
-		BrandID:    brandID,
-		ContentID:  contentID,
-		RevisionID: target.RevisionID,
-		DocType:    target.DocType,
-		Force:      force,
-	})
-	if err != nil {
-		_ = target.markFailed(brandID, contentID,
-			"We couldn't start the render. Please try again.")
-	}
-	return err
 }
 
 // dispatch sends the job to the lane that fits its output.
@@ -312,41 +176,6 @@ func tokensExhausted(orgID string) bool {
 // rather than silently no-oping: a render that never happens must not look like
 // a render in progress.
 var errNoQueue = errors.New("render queue is not configured for this stage")
-
-// SubmitIngest asks the worker to look at an uploaded video.
-//
-// The video lane (Fargate), not the image Lambda: ingest downloads a whole
-// file, probes it and writes a dozen frames to disk, which is exactly the
-// shape the image Lambda's 512MB /tmp and short ceiling cannot take.
-//
-// Fire and forget, and deliberately not charged. Ingest is what makes an
-// upload useful rather than a feature someone opted into, and billing a user
-// for looking at their own file would be a strange place to meter. The vision
-// pass that follows IS metered, where a model is actually called.
-// SubmitStudioRender hands a whole studio to the worker.
-//
-// The worker resolves the studio and its scenes, converts them into a
-// composition and renders that — so this carries only the three ids it needs to
-// find them. Nothing about the timeline travels in the job, because a job that
-// described the timeline could describe one that no longer matches the
-// documents.
-// ⚠️ `force` has to travel. It did not, and the consequence was a re-render
-// that CHARGED AND DID NOTHING: the handler honoured `force` for its own gates
-// and billed the wallet, the job went out with Force false, and the worker —
-// which skips a studio that already has a renderUrl unless forced — logged
-// "already rendered, skipping", exited successfully, and left the studio stuck
-// on `queued` for ever. The user paid and watched a spinner that would never
-// stop. SubmitTarget had carried force all along; only this one dropped it.
-func SubmitStudioRender(brandID, contentID, studioID string, force bool) error {
-	return dispatch(RenderJob{
-		BrandID:    brandID,
-		ContentID:  contentID,
-		RevisionID: studioID,
-		StudioID:   studioID,
-		DocType:    "studio",
-		Force:      force,
-	})
-}
 
 // SubmitDesignV3Render hands a Design Studio v3 design to the worker.
 //

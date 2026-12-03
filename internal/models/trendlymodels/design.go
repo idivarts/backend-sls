@@ -31,12 +31,15 @@ package trendlymodels
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
-	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
+	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
 )
 
 // NOTE: the exported helpers are named BrandDesign* because content_design.go
@@ -61,6 +64,19 @@ import (
 // that closes stranded renders — while the sweep still looks healthy.
 // design_test.go asserts the field's absence so this cannot happen quietly.
 const designsSubcollection = "designs"
+
+// Render lifecycle values. Mirrored in shared-libs design.ts
+// (DesignRenderStatus) — change both together.
+//
+// They lived in content_design.go, which is gone: the statuses outlived the
+// v2 revision they were written for, because they describe a render and not
+// a document.
+const (
+	DesignRenderQueued    = "queued"
+	DesignRenderRendering = "rendering"
+	DesignRenderDone      = "done"
+	DesignRenderFailed    = "failed"
+)
 
 // Authoring lifecycle values, mirrored in the app.
 const (
@@ -288,6 +304,21 @@ type Design struct {
 	RenderURL     string `json:"renderUrl,omitempty" firestore:"renderUrl,omitempty"`
 	PosterURL     string `json:"posterUrl,omitempty" firestore:"posterUrl,omitempty"`
 	RenderedAt    int64  `json:"renderedAt,omitempty" firestore:"renderedAt,omitempty"`
+	// RenderStartedAt is when the render was queued, and it exists for one
+	// reader: the stuck-render sweep.
+	//
+	// ⚠️ It was deliberately ABSENT until v2 was retired, and a test enforced
+	// that. v2 stored its revisions under the same collection id —
+	// brands/{b}/contents/{c}/designs/{r} — and swept them with a
+	// COLLECTION-GROUP query filtered on exactly this field. A Firestore
+	// inequality skips documents where the field is missing, so its absence
+	// was the only thing keeping v3 documents out of a sweep that would have
+	// dropped them on its path guard, leaving a stranded v3 render invisible
+	// while the sweep reported healthy.
+	//
+	// v2 is gone, the collection id is v3's alone, and ListStuckBrandDesignRenders
+	// below is the sweep that answers for these documents.
+	RenderStartedAt int64 `json:"renderStartedAt,omitempty" firestore:"renderStartedAt,omitempty"`
 
 	CreatedAt int64 `json:"createdAt,omitempty" firestore:"createdAt,omitempty"`
 	UpdatedAt int64 `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
@@ -460,7 +491,70 @@ func MarkBrandDesignRenderQueued(ctx context.Context, brandID, designID string) 
 		{Path: "renderStatus", Value: DesignRenderQueued},
 		{Path: "renderProgress", Value: 0},
 		{Path: "renderError", Value: firestore.Delete},
+		// Stamped HERE, at queue time, not when a worker picks the job up.
+		// The second way a render strands is that it never starts at all — a
+		// container that dies before it can parse its input has nothing to
+		// report with and has not written to this document — so the only
+		// clock the sweep can trust is the one set by the thing doing the
+		// queueing.
+		{Path: "renderStartedAt", Value: nowMs()},
 	})
+}
+
+// ListStuckBrandDesignRenders finds designs sitting in `status` since before
+// `cutoffMs`, so the reconcile cron can close them.
+//
+// Both unfinished statuses can strand a design, for different reasons:
+//
+//	"rendering" — a worker picked the job up and then vanished: killed after
+//	              its last Spot retry, OOM, a timeout.
+//	"queued"    — the job never started at all. Nothing in the pipeline has
+//	              written to the document, so only this sweep can close it.
+//
+// Without it such a design stays unfinished for ever: the studio shows a
+// spinner nobody can cancel, and the publish gate waits for a job that is
+// never coming back.
+//
+// A collection-group query over `designs`, which is now v3's alone — the
+// reason this function could not exist while v2 shared the id.
+func ListStuckBrandDesignRenders(ctx context.Context, status string, cutoffMs int64, limit int) ([]StuckDesignRender, error) {
+	q := firestoredb.Client.CollectionGroup(designsSubcollection).
+		Where("renderStatus", "==", status).
+		Where("renderStartedAt", "<", cutoffMs)
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	iter := q.Documents(ctx)
+	defer iter.Stop()
+
+	out := []StuckDesignRender{}
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return out, err
+		}
+		// brands/{brandId}/designs/{designId} — anything else sharing this
+		// collection id is not ours to close.
+		parts := strings.Split(doc.Ref.Path, "/documents/")
+		if len(parts) != 2 {
+			continue
+		}
+		seg := strings.Split(parts[1], "/")
+		if len(seg) != 4 || seg[0] != "brands" || seg[2] != designsSubcollection {
+			continue
+		}
+		out = append(out, StuckDesignRender{BrandID: seg[1], DesignID: seg[3]})
+	}
+	return out, nil
+}
+
+// StuckDesignRender identifies a design whose render never reported back.
+type StuckDesignRender struct {
+	BrandID  string
+	DesignID string
 }
 
 // SetBrandDesignChargedTokens records what the wallet just paid for this

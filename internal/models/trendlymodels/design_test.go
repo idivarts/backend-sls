@@ -2,6 +2,7 @@ package trendlymodels
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -118,32 +119,52 @@ func TestZeroFPSGetsADefault(t *testing.T) {
 	}
 }
 
-// The collection id `designs` is shared with v2's content-scoped revisions at
-// brands/{b}/contents/{c}/designs/{r}, and content_design.go sweeps stuck
-// renders with a COLLECTION-GROUP query over it, filtered on renderStartedAt.
+// The sweep that answers for a stranded film.
 //
-// A v3 design is excluded today only because it has no such field — Firestore
-// inequalities skip documents where the field is absent. Give the v3 model a
-// renderStartedAt and these documents silently enter that sweep, get dropped
-// by its path guard, and stranded v3 renders become invisible while the sweep
-// still reports healthy.
+// ── Why this test, and what it replaces ───────────────────────────────────
+// A Design deliberately had NO renderStartedAt while v2 was alive, and a test
+// here failed on sight if the field appeared. The reason: v2 stored its
+// revisions at brands/{b}/contents/{c}/designs/{r} — the SAME collection id
+// as this one — and swept them with a collection-group query filtered on
+// exactly that field. A Firestore inequality skips documents where the field
+// is missing, so its absence was the only thing keeping v3 documents out of a
+// sweep that would have dropped them on its path guard: a stranded v3 render
+// invisible, while the sweep reported healthy.
 //
-// So this test fails on sight if the field appears, to force the question:
-// does v3 now need its own sweep?
-func TestDesignHasNoRenderStartedAtFieldUntilV3HasItsOwnSweep(t *testing.T) {
+// v2 is retired, so the field exists and the sweep is ours. What is worth
+// asserting now is the pairing itself — the field is written when a render is
+// QUEUED, because the second way a render strands is never starting at all,
+// and a clock set by the worker would never be set for those.
+func TestAQueuedRenderStampsTheClockTheSweepReads(t *testing.T) {
 	typ := reflect.TypeOf(Design{})
+	found := false
 	for i := 0; i < typ.NumField(); i++ {
-		tag := typ.Field(i).Tag.Get("firestore")
-		name := strings.Split(tag, ",")[0]
-		if name == "renderStartedAt" {
-			t.Fatalf(
-				"Design now has a renderStartedAt field (%s). It shares the `designs` collection id "+
-					"with v2, whose ListStuckRenders collection-group query filters on exactly that "+
-					"field — these documents will enter the sweep and be dropped by its path guard. "+
-					"Give v3 its own stuck-render sweep before adding this.",
-				typ.Field(i).Name,
-			)
+		if strings.Split(typ.Field(i).Tag.Get("firestore"), ",")[0] == "renderStartedAt" {
+			found = true
 		}
+	}
+	if !found {
+		t.Fatal("Design has no renderStartedAt, so ListStuckBrandDesignRenders can never see anything")
+	}
+
+	// The queue marker must set it. Read off the update list rather than a
+	// live write: the point is which paths the function names.
+	src, err := os.ReadFile("design.go")
+	if err != nil {
+		t.Skipf("cannot read design.go: %v", err)
+	}
+	fn := string(src)
+	i := strings.Index(fn, "func MarkBrandDesignRenderQueued(")
+	if i < 0 {
+		t.Fatal("MarkBrandDesignRenderQueued is gone; the sweep's clock is never set")
+	}
+	body := fn[i:]
+	if end := strings.Index(body, "\n}"); end > 0 {
+		body = body[:end]
+	}
+	if !strings.Contains(body, `"renderStartedAt"`) {
+		t.Fatal("queueing a render no longer stamps renderStartedAt — a job that never " +
+			"starts will sit in `queued` for ever, because only this clock can close it")
 	}
 }
 
