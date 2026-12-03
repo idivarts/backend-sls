@@ -70,6 +70,15 @@ export interface DesignV3Hooks {
      * of them it fixes the film in one pass.
      */
     onCheckFailed?: (problem: string, findings: CheckFinding[]) => Promise<void>;
+    /**
+     * The film is fine and its media is not: a voiceover the provider
+     * refused, a picture that would not fetch.
+     *
+     * Separate from onCheckFailed because the film has no defect to
+     * rewrite — it asked for something nobody could supply, and telling a
+     * model to fix that spends a frontier call on an empty wallet.
+     */
+    onMediaMissing?: (problems: string[]) => Promise<void>;
 }
 
 export interface DesignV3Result {
@@ -97,12 +106,26 @@ const MIN_PROJECT_FILES = 1;
  * preview skipped `check`, it could show a film that then refuses to render,
  * which is worse than no preview at all.
  */
+/**
+ * Media the film asked for and could not get, kept apart from the gate's
+ * own warnings.
+ *
+ * They were folded together and then discarded, so a refused voiceover was
+ * indistinguishable from a style note and neither reached the user. These
+ * are the ones somebody has to be told about.
+ */
+interface Materialised {
+    warnings: string[];
+    mediaProblems: string[];
+}
+
 async function materialiseAndGate(
     job: DesignV3Job,
     workDir: string,
     hooks: DesignV3Hooks
-): Promise<string[]> {
+): Promise<Materialised> {
     const warnings: string[] = [];
+    const mediaProblems: string[] = [];
     const fileCount = await downloadPrefix(job.projectPrefix, workDir);
     if (fileCount < MIN_PROJECT_FILES) {
         throw new Error(`no project files found under ${job.projectPrefix}`);
@@ -129,14 +152,14 @@ async function materialiseAndGate(
             heygenApiKey: process.env.HEYGEN_API_KEY,
             creditCeiling: job.creditCeiling,
         });
-        for (const p of media.problems) warnings.push(`media: ${p}`);
+        for (const p of media.problems) mediaProblems.push(p);
         mediaFiles = media.files;
     } catch (err) {
         // Logged as well as warned. The first version only warned, and a
         // denied upload left the preview looking perfect while the stored
         // project kept pointing at media that was never there.
         console.log(`[media] FAILED: ${(err as Error).message}`);
-        warnings.push(`media: ${(err as Error).message}`);
+        mediaProblems.push((err as Error).message);
     }
 
     // ── The stored film goes back to the bucket, every time ─────────────
@@ -198,7 +221,10 @@ async function materialiseAndGate(
         await hooks.onCheckFailed?.(problem, outcome.errors);
         throw new Error(`check failed: ${problem}`);
     }
-    return [...warnings, ...outcome.warnings.map((w) => w.message)];
+    return {
+        warnings: [...warnings, ...outcome.warnings.map((w) => w.message)],
+        mediaProblems,
+    };
 }
 
 export async function renderDesignV3(
@@ -210,7 +236,8 @@ export async function renderDesignV3(
 
     const workDir = await mkdtemp(join(tmpdir(), `hf-${job.designId}-`));
     try {
-        const warnings = await materialiseAndGate(job, workDir, hooks);
+        const { warnings, mediaProblems } = await materialiseAndGate(job, workDir, hooks);
+        if (mediaProblems.length > 0) await hooks.onMediaMissing?.(mediaProblems);
 
         await hooks.onProgress?.(0.1);
 
@@ -258,7 +285,8 @@ export async function previewDesignV3(
 
     const workDir = await mkdtemp(join(tmpdir(), `hfp-${job.designId}-`));
     try {
-        const warnings = await materialiseAndGate(job, workDir, hooks);
+        const { warnings, mediaProblems } = await materialiseAndGate(job, workDir, hooks);
+        if (mediaProblems.length > 0) await hooks.onMediaMissing?.(mediaProblems);
 
         await hooks.onProgress?.(0.2);
 
