@@ -210,7 +210,22 @@ export async function resolveProjectMedia(
     // track left stale by an earlier run could never catch up, however
     // many times it was rendered. Only a film with neither declarations
     // NOR caption tracks has nothing to do here.
-    if (declarations.length === 0 && captionTracks(original).length === 0) return result;
+    // ── …and neither is a film whose media is all already here ──────────
+    // A generated clip that nobody said has sound is refused by check
+    // forever: its generation is paid for and will not run again, so it
+    // declares nothing, and without this it falls straight out of the
+    // return above with the document untouched. Measured on dev — the same
+    // avatar refused by the same message on two consecutive runs, the
+    // second with the fix for it deployed, because the fix sat below a
+    // return it never reached. See soundDeclarations.
+    const stuckSound = soundDeclarations(original);
+    if (declarations.length === 0 && captionTracks(original).length === 0) {
+        if (stuckSound.length === 0) return result;
+        await writeFile(indexPath, applyEdits(original, stuckSound), "utf8");
+        result.changed = true;
+        console.log(`[media] declared the sound of ${stuckSound.length} generated clip(s) already in the film`);
+        return result;
+    }
 
     // ── Say what is happening ────────────────────────────────────────────
     // The first run of this resolved nothing and left no trace: problems go
