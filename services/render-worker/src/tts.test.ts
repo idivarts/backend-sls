@@ -6,6 +6,8 @@ import { describe, it } from "node:test";
 
 import {
     DEFAULT_VOICE_ID,
+    TTS_MODEL,
+    TTS_MODEL_IS_FREE,
     audioURLFromTTS,
     isTransientStatus,
     retryDelayMs,
@@ -248,5 +250,32 @@ describe("synthesizeVoice, when the request never reaches HeyGen", () => {
             }),
             /ENOTFOUND/
         );
+    });
+});
+
+describe("the TTS model", () => {
+    // ── Why a test pins a constant ───────────────────────────────────────
+    // The free model was not free. Measured against the live API with our
+    // own key on 3 December 2026:
+    //
+    //   heygen-voice-1-turbo-free → 402 "Your workspace has used its 3
+    //                                    free Turbo generations"
+    //   heygen-voice-1-turbo      → 200
+    //
+    // Three generations per workspace, ever — nothing to do with the
+    // balance, which was $13.48 at the time. Every film's voiceover had
+    // been refused since the third one, and the studio produced silent
+    // films without saying so. Going back to the free model would do it
+    // again, quietly.
+    it("is the paid one, because the free one has a lifetime quota of three", () => {
+        assert.equal(TTS_MODEL, "heygen-voice-1-turbo");
+        assert.ok(!TTS_MODEL.endsWith("-free"), "the free model is exhausted for this workspace");
+    });
+
+    // The flag is what switches on the credit gate in media.ts. A paid
+    // model with IS_FREE still true would charge an org that has no credit
+    // left, which is the opposite of the entitlements rule.
+    it("is marked as charged, so the ceiling check applies", () => {
+        assert.equal(TTS_MODEL_IS_FREE, false);
     });
 });

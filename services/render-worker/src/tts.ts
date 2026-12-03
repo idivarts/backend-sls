@@ -44,22 +44,47 @@ import { join } from "node:path";
 /**
  * The TTS model.
  *
- * ⚠️ `heygen-voice-1-turbo-free` is free only until **30 November 2026**.
- * After that date `heygen-voice-1-turbo` is charged per request. This is
- * deliberately one constant with one flag beside it, so switching costs one
- * line and the cost rules below follow automatically.
+ * ── Why this is the paid one (changed 3 December 2026) ──────────────────
+ * It was `heygen-voice-1-turbo-free`, and the free tier turned out not to
+ * be a date at all. Measured against the live API with our own key:
  *
- * Turbo Free also shares capacity across all HeyGen users, so a 429 can
- * arrive well inside our own workspace rate limit, and HeyGen's docs decline
- * to guarantee its latency or availability. Fine for dev; production should
- * move to the paid model.
+ *   heygen-voice-1-turbo-free → 402 insufficient_credit
+ *                               "Your workspace has used its 3 free
+ *                                Turbo generations"
+ *   heygen-voice-1-turbo      → 200, audio_url returned
+ *
+ * THREE generations per workspace, ever. Not a monthly allowance and
+ * nothing to do with the balance — the account had $13.48 on it and the
+ * paid model worked on the same key in the same second.
+ *
+ * What it cost us: every film's voiceover had been silently refused since
+ * the third one, so the studio produced silent films and said nothing,
+ * because a refused voiceover was recorded as a warning nobody read.
+ * Fifteen of thirty-two requests in the dashboard were this 402.
+ *
+ * Turbo Free also shared capacity across all HeyGen users, so a 429 could
+ * arrive well inside our own rate limit. The paid model has neither
+ * problem.
  */
-export const TTS_MODEL = "heygen-voice-1-turbo-free";
+export const TTS_MODEL = "heygen-voice-1-turbo";
 
-/** Whether {@link TTS_MODEL} costs credits. Flip it with the model. */
-export const TTS_MODEL_IS_FREE = true;
+/**
+ * Whether {@link TTS_MODEL} costs credits. Flip it with the model.
+ *
+ * False now, which switches on the ceiling check in media.ts's
+ * voiceRefusal: an org with no media credit is refused up front instead of
+ * being charged. That is the entitlements rule — pre-empt, don't punish —
+ * and it was correctly dormant while the model was free.
+ */
+export const TTS_MODEL_IS_FREE = false;
 
-/** The date after which the free model stops being free. */
+/**
+ * The date the free model was advertised as free until.
+ *
+ * Kept because the warning below still reads it, and as the record of a
+ * wrong assumption: the limit was never the date. It was three
+ * generations, and we hit it long before 30 November.
+ */
 export const TTS_FREE_UNTIL = "2026-11-30";
 
 const TTS_ENDPOINT = "https://api.heygen.com/v3/models/audio/tts";
