@@ -583,19 +583,36 @@ func designStudioBrief(brandID, designID string) string {
 
 	// ── Who speaks ───────────────────────────────────────────────────────
 	// Said on every turn because it is the one attribute whose default is
-	// actively wrong: a film that names a language gets HeyGen's first voice
-	// in it, and that is a woman regardless of who is in the photograph.
-	sb.WriteString("\nVOICES. A talking photo (data-media=\"avatar\") and a " +
-		"voiceover both speak in whatever data-media-voice says, and a LANGUAGE " +
-		"there is not a voice: HeyGen reads it with the first voice in that " +
-		"language, which is one particular woman. Call search_voices with words " +
-		"— \"warm deep indian\", \"bright young woman\" — and put the voice_id " +
-		"it returns in data-media-voice. Every result carries a preview URL, so " +
-		"you can offer the user a listen before changing the film. Re-fetching " +
-		"the clip is what makes a new voice audible: prepare_design after the " +
-		"change.\n")
+	// actively wrong, and because changing it is not enough on its own.
+	sb.WriteString(voiceGuidance)
 	return sb.String()
 }
+
+// voiceGuidance is how the studio chat casts and re-casts a voice.
+//
+// ── Why this is a constant with a test ──────────────────────────────────
+// Both halves of it are a measured failure. A film that names a LANGUAGE is
+// read by HeyGen's first voice in it — one particular woman — so the first
+// working talking photo on dev was a man speaking as her. And a clip that
+// already has a file keeps it: rewriting data-media-voice on its own
+// resolved nothing and left the film sounding identical, which is the first
+// thing anyone tries after hearing the wrong voice.
+//
+// A paragraph nothing can assert on drifts away from the behaviour it
+// describes, and this one is the whole of the chat's knowledge about voices.
+const voiceGuidance = "\nVOICES. A talking photo (data-media=\"avatar\") and a " +
+	"voiceover both speak in whatever data-media-voice says, and a LANGUAGE " +
+	"there is not a voice: HeyGen reads it with the first voice in that " +
+	"language, which is one particular woman. Call search_voices with words " +
+	"— \"warm deep indian\", \"bright young woman\" — and put the voice_id " +
+	"it returns in data-media-voice. Every result carries a preview URL, so " +
+	"you can offer the user a listen before changing the film.\n\n" +
+	"⚠️ A clip that ALREADY has a file keeps it. Changing its voice means " +
+	"emptying its src and its data-media-resolved in the same write — that " +
+	"is how a clip asks to be made again, exactly as the script panel does " +
+	"when a voiceover's words change — and then prepare_design. Rewrite the " +
+	"voice alone and the film goes on sounding as it did, with nothing on " +
+	"screen saying why.\n"
 
 // designFault is what is wrong with the film right now, for the model.
 //
