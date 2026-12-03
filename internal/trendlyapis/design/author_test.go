@@ -175,6 +175,9 @@ func TestARewriteCarriesTheDocumentAndEveryFinding(t *testing.T) {
 			"index.html: Contrast is 2.83:1; WCAG AA requires 3:1.",
 			"index.html: Two text blocks overlap and may render unreadable.",
 		},
+		// These are the gate's own measurements, which is what earns the
+		// "change only what these require" wording asserted below.
+		fixFromGate: true,
 	}
 	got := a.userMessage()
 
@@ -301,5 +304,40 @@ func TestARewriteSaysSoInTheRevisionList(t *testing.T) {
 	third := &authorRun{brief: "a 9s reel about cold brew", attempt: 3}
 	if got := third.revisionNote(); !strings.HasPrefix(got, "Fix 2 ·") {
 		t.Fatalf("the second rewrite is not labelled as one: %q", got)
+	}
+}
+
+// A rewrite over OUR finding asks for the opposite of a minimal change.
+//
+// ── Why the two are worded differently ───────────────────────────────────
+// The gate measures a defect in an otherwise good film, so "keep the film
+// it already is" is right. A film that ignored the user's photograph is
+// not one line away from right — telling it to keep what it wrote is
+// telling it to fail again, and it did.
+func TestARewriteOverOurOwnFindingAsksForAFreeHand(t *testing.T) {
+	a := &authorRun{
+		brief:       "make the attached person talk",
+		attempt:     2,
+		previous:    "<html>A TITLE CARD WITH NO PHOTO</html>",
+		fix:         []string{"The user attached assets/upload-1.jpg and this film does not reference it."},
+		fixFromGate: false,
+	}
+	got := a.userMessage()
+
+	if strings.Contains(got, "Hyperframes' check refused it") {
+		t.Fatal("this was not the gate's finding and must not claim to be")
+	}
+	if strings.Contains(got, "Change only\nwhat these findings require") {
+		t.Fatal("a film that dropped the attachment must not be told to keep its layout")
+	}
+	for _, want := range []string{
+		"does not do what was asked",
+		"Change whatever it takes",
+		"assets/upload-1.jpg",
+		"A TITLE CARD WITH NO PHOTO",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the rewrite prompt is missing %q:\n%s", want, got)
+		}
 	}
 }
