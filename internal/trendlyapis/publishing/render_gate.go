@@ -1,6 +1,7 @@
 package publishing
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -11,16 +12,17 @@ import (
 	sqshandler "github.com/idivarts/backend-sls/pkg/sqs_handler"
 )
 
-// ── Never publish a design that hasn't been rendered ────────────────────────
+// ── Never publish a film that hasn't been exported ──────────────────────────
 //
-// This closes the hole the Media Stage's render bar exists to WARN about. A
-// design is HTML until something renders it, and the attachments a content
-// carries may have come from an earlier revision — so a scheduled post could
-// quietly publish a version that doesn't match what the user approved. The bar
-// could only warn, because rendering needed a human with a browser open.
+// A post publishes its ATTACHMENTS, and for a post made in Design Studio those
+// are written by the render worker when the MP4 lands. A film that has never
+// been rendered therefore has nothing to publish, and the app's own gate says
+// so before a person can press Publish.
 //
-// It doesn't any more. If the current revision has no render, the scheduler
-// starts one and comes back, rather than publishing the wrong thing or failing.
+// A SCHEDULED post has nobody to tell. Failing it at 9am because nobody
+// pressed Render days earlier is the worse outcome, so the scheduler starts
+// the render itself and comes back. That spends tokens without asking, which
+// is deliberate and predates this: see the note on gating in SubmitDesignV3Render.
 
 // renderWaitDelaySeconds is how long to wait before re-checking a render that
 // is still running. Long enough that a carousel is usually done on the first
@@ -38,13 +40,14 @@ const maxRenderWaits = 10
 // Returns (false, nil) for everything that is ready to publish now — including
 // content with no design at all, which is the common case.
 func ensureRendered(brandID, contentID string, ct *trendlymodels.Content, attempt int) (bool, error) {
-	// ResolveRenderTarget, not DesignRef directly: a content with a timeline
-	// publishes the timeline, and a gate that checked the design instead would
-	// wave through a single scene of a multi-clip reel as "already rendered".
-	target, err := rendering.ResolveRenderTarget(brandID, contentID, ct)
+	// The DESIGN document, not the pointer cached on the content: the pointer
+	// is what the app reads, and a cache is exactly what must not decide
+	// whether to spend money on a render.
+	target, err := rendering.ResolveFilmTarget(context.Background(), brandID, ct)
 	if err != nil || target == nil {
-		// Can't tell, or nothing to render — publish what we have rather than
-		// blocking on a read.
+		// Can't tell, or no film — publish what we have rather than blocking
+		// on a read. A post whose media is an upload lands here, which is the
+		// common case.
 		return false, nil
 	}
 	if target.RenderURL != "" {
@@ -52,7 +55,7 @@ func ensureRendered(brandID, contentID string, ct *trendlymodels.Content, attemp
 	}
 
 	if attempt >= maxRenderWaits {
-		return false, fmt.Errorf("the design for this post could not be rendered in time")
+		return false, fmt.Errorf("the film for this post could not be rendered in time")
 	}
 
 	if target.InFlight() {
@@ -60,20 +63,26 @@ func ensureRendered(brandID, contentID string, ct *trendlymodels.Content, attemp
 		return true, nil
 	}
 
-	// A timeline that cannot be rendered will never become publishable however
-	// long the gate waits, so it fails now with the reason rather than burning
-	// ten deferrals to arrive at a generic timeout.
+	// A film that cannot be rendered will never become publishable however
+	// long the gate waits, so it fails now with the reason rather than
+	// burning ten deferrals to arrive at a generic timeout.
 	if target.Problem != "" {
 		return false, fmt.Errorf("%s", target.Problem)
 	}
 
-	// Not rendered and nothing running: start it. Charged, but never gated —
-	// see rendering.SubmitTarget.
+	// Not rendered and nothing running: start it.
+	//
+	// SubmitFilmRender, not SubmitDesignV3Render: the former charges the
+	// wallet and — the part that matters here — stamps the design `queued`
+	// before dispatching. Without that stamp this gate re-checks in 60
+	// seconds, sees a document that says nothing is running, and fires a
+	// second render; the worker does not write `rendering` until a Batch
+	// task actually starts, which on Spot is routinely longer than that.
 	alreadyPaid := target.ChargedTokens > 0
-	if err := rendering.SubmitTarget(brandID, contentID, target, false, alreadyPaid); err != nil {
-		return false, fmt.Errorf("could not render the design for this post: %w", err)
+	if err := rendering.SubmitFilmRender(context.Background(), brandID, target, alreadyPaid); err != nil {
+		return false, fmt.Errorf("could not render the film for this post: %w", err)
 	}
-	log.Printf("publishing: deferred content %s pending render of revision %s", contentID, target.RevisionID)
+	log.Printf("publishing: deferred content %s pending render of film %s", contentID, target.DesignID)
 	return true, nil
 }
 

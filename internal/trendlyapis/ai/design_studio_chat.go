@@ -44,12 +44,23 @@ import (
 // moduleDesign is the Design Studio v3 surface: one conversation per film.
 const moduleDesign = "design"
 
-// moduleIsDesignStudio reports whether a conversation belongs to a v3 film.
+// moduleHasScript reports whether a conversation may edit the content's
+// script. True of the content surface, where the script lives.
 //
-// Separate from moduleHasStudio, which means "may drive the v2 HTML design
-// editor" and is true only of the content surface. The two offer different
-// tools against different documents, and one predicate for both is how the
-// content chat would come to be handed a designId it has no business with.
+// It is what is left of `moduleHasStudio`, which meant "may drive the v2 HTML
+// design editor" and opened four tool sets at once. Three went with v2; the
+// fourth, v3's authoring, moved to moduleIsDesignStudio below. Naming the
+// survivor after what it actually gates stops the next reader assuming the
+// content chat still designs anything.
+func moduleHasScript(module string) bool {
+	return module == moduleContent
+}
+
+// moduleIsDesignStudio reports whether a conversation belongs to a film.
+//
+// Separate from moduleHasScript: the two offer different tools against
+// different documents, and one predicate for both is how the content chat
+// would come to be handed a designId it has no business with.
 func moduleIsDesignStudio(module string) bool {
 	return module == moduleDesign
 }
@@ -69,7 +80,16 @@ func moduleIsDesignStudio(module string) bool {
 // before, and the symptom is the worst kind: a model the task does not
 // allow is silently swapped, and the dropdown goes on naming it.
 func TaskForModule(module string) openrouter.TaskType {
-	if moduleHasStudio(module) || moduleIsDesignStudio(module) {
+	// Design Studio ALONE. The content surface used to be here too, because
+	// it drove the v2 HTML design editor; it no longer designs anything, so
+	// it takes the chat lane with every other planner surface.
+	//
+	// ⚠️ This is a live change of which model a content chat gets, and the
+	// frontend's taskForModule in hooks/use-ai-chat.ts must change with it.
+	// The two have disagreed before and the symptom is the worst kind: a
+	// model the task does not allow is silently swapped, and the dropdown
+	// goes on naming it.
+	if moduleIsDesignStudio(module) {
 		return openrouter.TaskDesign
 	}
 	return openrouter.TaskChat
@@ -159,7 +179,7 @@ func runReadHyperframesProject(ctx context.Context, brandID, arguments string) (
 		return jsonResult(map[string]any{"ok": false, "error": "say which design to read"}), nil
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, a.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, a.DesignID)
 	if err != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not read the design"}), nil
 	}
@@ -294,7 +314,7 @@ func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (st
 		return jsonResult(map[string]any{"ok": false, "error": "say which design, and what the film should be"}), nil
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, a.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, a.DesignID)
 	if err != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not read the design"}), nil
 	}
@@ -347,7 +367,7 @@ func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (st
 
 	// Stored with the status rather than only carried on the queue message,
 	// so the app can show what this design was asked to be.
-	if qerr := trendlymodels.QueueBrandDesignAuthoring(ctx, brandID, a.DesignID, brief); qerr != nil {
+	if qerr := trendlymodels.QueueDesignAuthoring(ctx, brandID, a.DesignID, brief); qerr != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not start writing"}), nil
 	}
 	if eerr := studiojobs.Enqueue(studiojobs.Message{
@@ -357,7 +377,7 @@ func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (st
 		Brief:    brief,
 	}); eerr != nil {
 		mysentry.Capture(eerr, map[string]string{"op": "design.chat.author.enqueue", "designId": a.DesignID})
-		_ = trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, a.DesignID,
+		_ = trendlymodels.MarkDesignAuthorFailed(ctx, brandID, a.DesignID,
 			"We couldn't start writing this design. Please try again.")
 		return jsonResult(map[string]any{"ok": false, "error": "could not start writing"}), nil
 	}
@@ -392,7 +412,7 @@ func runPrepareDesign(ctx context.Context, brandID, arguments string) (string, e
 		return jsonResult(map[string]any{"ok": false, "error": "say which design to finish"}), nil
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, a.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, a.DesignID)
 	if err != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not read the design"}), nil
 	}
@@ -480,7 +500,7 @@ func designStudioBrief(brandID, designID string) string {
 	if brandID == "" || designID == "" {
 		return ""
 	}
-	d, err := trendlymodels.GetBrandDesign(context.Background(), brandID, designID)
+	d, err := trendlymodels.GetDesign(context.Background(), brandID, designID)
 	if err != nil || d == nil {
 		return ""
 	}

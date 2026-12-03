@@ -108,9 +108,6 @@ func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name
 		return dispatchStrategyTool(ctx, brandID, contextID, name, arguments)
 	case toolListCalendar, toolCreateContent, toolUpdateContent, toolMoveContent, toolRemoveContent:
 		return dispatchCalendarTool(ctx, brandID, managerID, name, arguments)
-	case toolGenerateDesign:
-		r, err := runGenerateDesign(ctx, brandID, contextID, arguments)
-		return r, false, err
 	case toolStartDesignAuthoring:
 		// A JOB, not a write in this turn: a first authoring fetches media,
 		// transcribes captions and runs the gate, and a tool call dies with
@@ -136,43 +133,11 @@ func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name
 		// not necessarily the one this conversation is about.
 		r, err := runWriteHyperframesProject(ctx, brandID, arguments)
 		return r, false, err
-	case toolApplyDesignEdits:
-		r, err := runApplyDesignEdits(ctx, brandID, contextID, arguments)
-		return r, false, err
-	case toolRenderDesignPreview:
-		// Handled inline in handleMessageWS, which needs the frames alongside
-		// the text result. Reaching here means a caller outside the chat loop
-		// asked for it; answer rather than falling through to "unknown tool".
-		r, _, err := runRenderDesignPreview(ctx, brandID, contextID, arguments)
-		return r, false, err
-	case toolGetTimeline:
-		r, err := runGetTimeline(ctx, brandID, contextID)
-		return r, false, err
-	case toolCutFootage:
-		r, err := runCutFootage(ctx, brandID, contextID, arguments)
-		return r, false, err
-	case toolGetDesignHTML:
-		r, err := runGetDesignHTML(ctx, brandID, contextID, arguments)
-		return r, false, err
 	case toolGetScript:
 		r, err := runGetScript(ctx, brandID, contextID)
 		return r, false, err
 	case toolUpdateScript:
 		r, err := runUpdateScript(ctx, brandID, contextID, arguments)
-		return r, false, err
-	case toolGenerateMusic:
-		orgID, _ := orgIDForBrand(brandID)
-		r, err := runGenerateMusic(ctx, brandID, contextID, orgID, arguments)
-		return r, false, err
-	case toolAlignScenes:
-		r, err := runAlignScenes(ctx, brandID, contextID)
-		return r, false, err
-	case toolCheckAudioFit:
-		r, err := runCheckAudioFit(ctx, brandID, contextID)
-		return r, false, err
-	case toolGenerateVoiceover:
-		orgID, _ := orgIDForBrand(brandID)
-		r, err := runGenerateVoiceover(ctx, brandID, contextID, orgID, arguments)
 		return r, false, err
 	default:
 		// Read-only fetch tools (content/analytics/inbox/strategy/account/assets/

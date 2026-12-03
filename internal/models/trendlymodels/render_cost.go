@@ -61,105 +61,6 @@ const (
 	renderDecodePerSecondUSD = 0.00008
 )
 
-// RenderTokenCost returns the wallet tokens one render job should deduct.
-//
-// Worked examples at today's constants, margin included:
-//
-//	single post  (1 slide)      ~  288 tokens
-//	carousel     (6 slides)     ~1,724 tokens
-//	reel         (15 seconds)   ~2,600 tokens
-//	reel         (30 seconds)   ~4,458 tokens
-//
-// For scale: one AI design generation is typically 20k-80k tokens, so a render
-// lands around 2-5% of the generation that produced it — a real cost, correctly
-// proportioned against the thing it finishes.
-func RenderTokenCost(docType string, slideCount, durationMs int) int64 {
-	if docType == "video" {
-		seconds := float64(durationMs) / 1000
-		if seconds < 1 {
-			seconds = 1
-		}
-		usd := renderVideoFixedUSD + renderVideoPerSecondUSD*seconds
-		return TokensForCost(usd * renderCostMarkupX)
-	}
-
-	slides := slideCount
-	if slides < 1 {
-		slides = 1
-	}
-	return TokensForCost(renderImageSlideUSD * float64(slides) * renderCostMarkupX)
-}
-
-// CompositionRenderTokenCost prices a timeline render.
-//
-// It is the video price plus what a timeline actually adds: a per-clip overhead
-// for the extra intermediate encode and join, and a per-second decode charge on
-// the clips whose pixels come from a file rather than from Chromium.
-//
-// A single-design composition is deliberately priced IDENTICALLY to the design
-// render it replaces. Every pre-existing video design now goes through the
-// composition path, and a user whose reel suddenly cost more for no visible
-// reason would be right to complain — the render is the same encode, so it is
-// the same price. That is what the clipCount == 1 short-circuit is for, not an
-// optimisation.
-//
-// ⚠️ PROVISIONAL like every other Phase-1 billing number — modelled, not
-// measured. See the note at the top of this file.
-func CompositionRenderTokenCost(durationMs, clipCount, decodedMs int) int64 {
-	if clipCount <= 1 && decodedMs <= 0 {
-		return RenderTokenCost("video", 1, durationMs)
-	}
-
-	seconds := float64(durationMs) / 1000
-	if seconds < 1 {
-		seconds = 1
-	}
-	clips := clipCount
-	if clips < 1 {
-		clips = 1
-	}
-	decodeS := float64(decodedMs) / 1000
-	if decodeS < 0 {
-		decodeS = 0
-	}
-
-	usd := renderVideoFixedUSD +
-		renderVideoPerSecondUSD*seconds +
-		renderClipUSD*float64(clips) +
-		renderDecodePerSecondUSD*decodeS
-	return TokensForCost(usd * renderCostMarkupX)
-}
-
-// CompositionDecodedMs is how much SOURCE video a composition has to decode.
-//
-// Source time, not timeline time, and the difference is the whole function. A
-// trim is already a source span, so when one is set it is the answer outright.
-// Without a trim, the span is the clip's slot scaled BY the speed: a 3-second
-// slot at 2x plays 6 seconds of footage through the decoder to fill it, while
-// the same slot at half speed only needs 1.5.
-//
-// Only footage and generated clips count. A design clip's pixels come out of
-// Chromium, and a still is decoded once however long it is on screen.
-func CompositionDecodedMs(c *Composition) int {
-	total := 0
-	for _, clip := range compositionVideoClips(c) {
-		s := clip.Source
-		if s.Kind != ClipSourceFootage && s.Kind != ClipSourceGenVideo {
-			continue
-		}
-		span := clip.DurationMs
-		if s.InMs != nil && s.OutMs != nil && *s.OutMs > *s.InMs {
-			span = *s.OutMs - *s.InMs
-		} else if s.Speed != nil && *s.Speed > 0 {
-			span = int(float64(span) * *s.Speed)
-		}
-		if span > 0 {
-			total += span
-		}
-	}
-	return total
-}
-
 // GenerativeVideoTokenCost prices one generated clip.
 //
 // Unlike a render, this is mostly NOT our cost — the provider bills per second
@@ -200,6 +101,35 @@ func GenerativeVideoTokenCost(model *MediaModel, durationSecs int) int64 {
 		usd = renderVideoPerSecondUSD * secs
 	}
 	return TokensForCost(usd * renderCostMarkupX)
+}
+
+// RenderTokenCost returns the wallet tokens one render job should deduct.
+//
+// Worked examples at today's constants, margin included:
+//
+//	single post  (1 slide)      ~  288 tokens
+//	carousel     (6 slides)     ~1,724 tokens
+//	reel         (15 seconds)   ~2,600 tokens
+//	reel         (30 seconds)   ~4,458 tokens
+//
+// For scale: one AI design generation is typically 20k-80k tokens, so a render
+// lands around 2-5% of the generation that produced it — a real cost, correctly
+// proportioned against the thing it finishes.
+func RenderTokenCost(docType string, slideCount, durationMs int) int64 {
+	if docType == "video" {
+		seconds := float64(durationMs) / 1000
+		if seconds < 1 {
+			seconds = 1
+		}
+		usd := renderVideoFixedUSD + renderVideoPerSecondUSD*seconds
+		return TokensForCost(usd * renderCostMarkupX)
+	}
+
+	slides := slideCount
+	if slides < 1 {
+		slides = 1
+	}
+	return TokensForCost(renderImageSlideUSD * float64(slides) * renderCostMarkupX)
 }
 
 // DesignV3RenderTokenCost prices a Design Studio v3 render.

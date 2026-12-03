@@ -96,7 +96,7 @@ func runWriteHyperframesProject(ctx context.Context, brandID, arguments string) 
 		return jsonResult(map[string]any{"ok": false, "error": "designId is required"}), nil
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, a.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, a.DesignID)
 	if err != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not read the design"}), nil
 	}

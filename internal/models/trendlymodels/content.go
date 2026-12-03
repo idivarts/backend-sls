@@ -152,25 +152,22 @@ type Content struct {
 
 	// ── AI Studio (HTML design editor) ──
 	// Source records how the current media was produced — the authoritative
-	// "media lane" of a content, driving which creation surface the app shows:
-	//   "ai"       → HTML design authored in the Design Studio (render via DesignRef)
-	//   "ai-image" → photoreal image(s) from AI image generation (see ImageGeneration)
-	//   "upload"   → asset(s) the user picked themselves
-	//   "canva"    → designed in Canva via the deep-edit bridge
-	//   ""         → legacy content written before this field was stamped; the app
-	//                falls back to deriving the lane from DesignRef/Attachments.
-	// Keep in sync with shared-libs firestore/trendly-pro/models/contents.ts.
+	// "media lane" of a content. ⚠️ NOTHING READS IT ANY MORE: both surfaces
+	// it could name ("ai" for a v2 HTML design, "ai-image" for the old
+	// photoreal path) are retired, and the app derives the lane from
+	// DesignV3Ref or the attachments instead. Kept because live documents
+	// carry it.
 	Source string `json:"source,omitempty" firestore:"source,omitempty"`
-	// DesignRef points at the CURRENT HTML design revision + its captured render.
-	DesignRef *ContentDesignRef `json:"designRef,omitempty" firestore:"designRef,omitempty"`
-	// CompositionRef points at the CURRENT composition (timeline) revision.
+	// DesignRef and CompositionRef stood here — an HTML revision under this
+	// content, and a timeline beside it. Both were v2 and both are gone with
+	// the editor that could open them; DesignV3Ref below is what a post
+	// carries now.
 	//
-	// Present only once something has AUTHORED a timeline. A video content with
-	// a design and no composition still renders through the composition path —
-	// the worker derives a single-clip composition from the design in memory —
-	// so the absence of this field means "nobody has edited the timeline", not
-	// "this content predates timelines".
-	CompositionRef *ContentCompositionRef `json:"compositionRef,omitempty" firestore:"compositionRef,omitempty"`
+	// They are NOT cleared from existing documents. A post made that way keeps
+	// the render it produced in `attachments`, which is what publishes, so it
+	// still previews and still posts — as an upload. Nothing reads the stale
+	// pointers, and stripping them from live documents would be a migration
+	// that buys only tidiness.
 	// DesignV3Ref points at this content's Design Studio v3 film.
 	//
 	// Unrelated to DesignRef and CompositionRef above, which are v2: those point
@@ -181,16 +178,6 @@ type Content struct {
 	//
 	// See design_content.go — it has two writers and they merge.
 	DesignV3Ref *ContentDesignV3Ref `json:"designV3Ref,omitempty" firestore:"designV3Ref,omitempty"`
-	// StudioRef points at the content's Design Studio document.
-	//
-	// The studio supersedes DesignRef + CompositionRef: those two were a
-	// single HTML document and a separate timeline that both claimed to say
-	// what scene 3 was. Both stay for content authored before the studio, and
-	// Phase 5 retires them.
-	//
-	// ⚠️ The counts on it are a CACHE, and the document is client-writable.
-	// Anything that charges or publishes recomputes from the scenes.
-	StudioRef *StudioRef `json:"studioRef,omitempty" firestore:"studioRef,omitempty"`
 	// Audio holds the generated music/voiceover attached to a video content.
 	Audio *ContentAudio `json:"audio,omitempty" firestore:"audio,omitempty"`
 	// Canva deep-edit bridge references (Module 3).
@@ -414,7 +401,7 @@ func DeleteContentInRange(ctx context.Context, brandID string, start, end int64)
 		// the content is gone and the designs still point at a dead id, and
 		// if the process died in that window they would point at it for ever.
 		// A failure here skips the delete rather than orphaning them.
-		if _, uerr := UnlinkBrandDesignsFromContent(ctx, brandID, doc.Ref.ID); uerr != nil {
+		if _, uerr := UnlinkDesignsFromContent(ctx, brandID, doc.Ref.ID); uerr != nil {
 			continue
 		}
 		if _, e := doc.Ref.Delete(ctx); e == nil {

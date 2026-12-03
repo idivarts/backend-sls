@@ -79,19 +79,6 @@ func generatedAssets() Registered {
 				})
 			}
 			res := map[string]any{"audio": audioOut}
-			if cid := argStr(args, "contentId"); cid != "" {
-				revs, rerr := trendlymodels.ListDesignRevisions(brandID, cid, limit)
-				if rerr == nil {
-					designOut := make([]map[string]any, 0, len(revs))
-					for _, r := range revs {
-						designOut = append(designOut, map[string]any{
-							"id": r.ID, "docType": r.DocType, "slideCount": r.SlideCount,
-							"renderUrl": r.RenderURL, "createdAt": r.CreatedAt,
-						})
-					}
-					res["designs"] = designOut
-				}
-			}
 			return res, nil
 		},
 	}

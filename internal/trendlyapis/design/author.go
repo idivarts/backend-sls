@@ -63,7 +63,7 @@ func AuthorDesign(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
 		return
@@ -118,7 +118,7 @@ func AuthorDesign(c *gin.Context) {
 	// message, so the app can show the user what this design was asked to be
 	// when they come back to it.
 	brief := strings.TrimSpace(req.Brief)
-	if err := trendlymodels.QueueBrandDesignAuthoring(ctx, brandID, designID, brief); err != nil {
+	if err := trendlymodels.QueueDesignAuthoring(ctx, brandID, designID, brief); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not queue the writing"})
 		return
 	}
@@ -130,7 +130,7 @@ func AuthorDesign(c *gin.Context) {
 	}); err != nil {
 		log.Printf("design author enqueue failed for %s/%s: %v", brandID, designID, err)
 		mysentry.Capture(err, map[string]string{"op": "design.author.enqueue", "brandId": brandID, "designId": designID})
-		_ = trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID,
+		_ = trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"We couldn't start writing this design. Please try again.")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not queue the writing"})
 		return
@@ -234,7 +234,7 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 	brandID, designID := msg.BrandID, msg.DesignID
 	started := time.Now()
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 		log.Printf("studiojobs: design_author already %s for %s, skipping", d.AuthorStatus, designID)
 		return nil
 	}
-	if err := trendlymodels.MarkBrandDesignAuthoring(ctx, brandID, designID, trendlymodels.DesignAuthorWriting); err != nil {
+	if err := trendlymodels.MarkDesignAuthoring(ctx, brandID, designID, trendlymodels.DesignAuthorWriting); err != nil {
 		return err
 	}
 
@@ -259,7 +259,7 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 	// model the plan does not allow and billing the org for it.
 	model, locked := ai.PickModelFor(ctx, brandID, openrouter.TaskDesign)
 	if locked || model == "" {
-		return trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID,
+		return trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"Writing designs is not available on this plan.")
 	}
 
@@ -318,7 +318,7 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 			// it there: a spinner for a job nobody will run reads as slowness
 			// rather than breakage, and the design never resolves. The same
 			// rule the render handler follows, for the same reason.
-			if merr := trendlymodels.MarkBrandDesignPreviewFailed(ctx, brandID, designID,
+			if merr := trendlymodels.MarkDesignPreviewFailed(ctx, brandID, designID,
 				"We wrote the design but could not start finishing it. Try preparing it again."); merr != nil {
 				log.Printf("design %s/%s: could not clear the stranded preparation: %v", brandID, designID, merr)
 			}
@@ -355,7 +355,7 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 
 		log.Printf("design %s/%s: the gate refused attempt %d (%d finding(s)); rewriting", brandID, designID, attempt, len(findings))
 		run.fix, run.previous = findings, written
-		if merr := trendlymodels.MarkBrandDesignRewriting(ctx, brandID, designID, attempt+1); merr != nil {
+		if merr := trendlymodels.MarkDesignRewriting(ctx, brandID, designID, attempt+1); merr != nil {
 			// Without this write the app would show a failed preparation
 			// while a rewrite is in flight, and the rewrite would then
 			// overwrite a design the user has been told is broken. Stopping
@@ -421,7 +421,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			reason = "Writing this design took too long. Try again, or shorten the brief."
 		}
-		return "", trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID, reason)
+		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID, reason)
 	}
 	ai.MeterBrandUsage(brandID, resp.Usage)
 
@@ -436,7 +436,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	if finishReason(resp) == "length" {
 		log.Printf("design author truncated for %s/%s on attempt %d: %d completion tokens, %d chars",
 			brandID, designID, a.attempt, completionTokens(resp), len(raw))
-		return "", trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID,
+		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"This design was too long to write in one go. Try a shorter film, or fewer scenes.")
 	}
 
@@ -453,7 +453,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 			"op": "design.author.parse", "brandId": brandID, "designId": designID,
 			"finishReason": finishReason(resp), "chars": fmt.Sprint(len(raw)),
 		})
-		return "", trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID, perr.Error())
+		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID, perr.Error())
 	}
 
 	// The brand's tokens go in whatever the model did, and its assets travel
@@ -470,7 +470,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 		// The validator's messages are already written to be read by a
 		// person as well as a model, so they are surfaced rather than
 		// replaced with something vaguer.
-		return "", trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID, berr.Error())
+		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID, berr.Error())
 	}
 
 	// ── Every write is a revision ────────────────────────────────────────
@@ -480,14 +480,14 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	rev, rerr := trendlymodels.AllocateDesignRevision(ctx, brandID, designID)
 	if rerr != nil {
 		mysentry.Capture(rerr, map[string]string{"op": "design.author.revision", "brandId": brandID, "designId": designID})
-		return "", trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID,
+		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"We wrote the design but could not save it. Please try again.")
 	}
 
 	prefix, uerr := hfproject.Upload(ctx, brandID, designID, rev, project)
 	if uerr != nil {
 		mysentry.Capture(uerr, map[string]string{"op": "design.author.upload", "brandId": brandID, "designId": designID})
-		return "", trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, designID,
+		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"We wrote the design but could not save it. Please try again.")
 	}
 
@@ -504,7 +504,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 		mysentry.Capture(perr2, map[string]string{"op": "design.author.player", "brandId": brandID, "designId": designID})
 	}
 
-	if err := trendlymodels.SetBrandDesignProject(ctx, brandID, designID, prefix, project.DurationMs, scenes, clips, previewURL); err != nil {
+	if err := trendlymodels.SetDesignProject(ctx, brandID, designID, prefix, project.DurationMs, scenes, clips, previewURL); err != nil {
 		return "", err
 	}
 
@@ -625,7 +625,7 @@ func awaitGateFindings(ctx context.Context, brandID, designID string, within tim
 		case <-time.After(poll):
 		}
 
-		d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+		d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 		switch {
 		case err != nil:
 			// A read that failed is not an answer. Keep waiting — the
@@ -710,7 +710,7 @@ func markAndPrepare(ctx context.Context, brandID, designID string, creditCeiling
 	if n := restoreBrandAssets(ctx, brandID, designID); n > 0 {
 		log.Printf("design prepare: restored %d brand asset(s) for %s/%s", n, brandID, designID)
 	}
-	if err := trendlymodels.MarkBrandDesignPreviewQueued(ctx, brandID, designID); err != nil {
+	if err := trendlymodels.MarkDesignPreviewQueued(ctx, brandID, designID); err != nil {
 		return err
 	}
 	// The ceiling is passed IN rather than read here, because what one

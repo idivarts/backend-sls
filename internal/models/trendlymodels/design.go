@@ -31,15 +31,18 @@ package trendlymodels
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
-	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
+	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
 )
 
-// NOTE: the exported helpers are named BrandDesign* because content_design.go
+// NOTE: the exported helpers are named Design* because content_design.go
 // already owns Design* for the v2 content-scoped revisions. Both collections
 // are alive until Phase 6 retires v2; the rename back to Design* belongs in
 // that change, not before.
@@ -61,6 +64,19 @@ import (
 // that closes stranded renders — while the sweep still looks healthy.
 // design_test.go asserts the field's absence so this cannot happen quietly.
 const designsSubcollection = "designs"
+
+// Render lifecycle values. Mirrored in shared-libs design.ts
+// (DesignRenderStatus) — change both together.
+//
+// They lived in content_design.go, which is gone: the statuses outlived the
+// v2 revision they were written for, because they describe a render and not
+// a document.
+const (
+	DesignRenderQueued    = "queued"
+	DesignRenderRendering = "rendering"
+	DesignRenderDone      = "done"
+	DesignRenderFailed    = "failed"
+)
 
 // Authoring lifecycle values, mirrored in the app.
 const (
@@ -282,12 +298,27 @@ type Design struct {
 	// hypothetical — a GSAP bug of ours burned 1981 tokens on dev and produced
 	// nothing.
 	//
-	// It is cleared by ClaimBrandDesignRefund when the debt is repaid, so a
+	// It is cleared by ClaimDesignRefund when the debt is repaid, so a
 	// non-zero value here means "owed", not "was once charged".
 	ChargedTokens int64  `json:"chargedTokens,omitempty" firestore:"chargedTokens,omitempty"`
 	RenderURL     string `json:"renderUrl,omitempty" firestore:"renderUrl,omitempty"`
 	PosterURL     string `json:"posterUrl,omitempty" firestore:"posterUrl,omitempty"`
 	RenderedAt    int64  `json:"renderedAt,omitempty" firestore:"renderedAt,omitempty"`
+	// RenderStartedAt is when the render was queued, and it exists for one
+	// reader: the stuck-render sweep.
+	//
+	// ⚠️ It was deliberately ABSENT until v2 was retired, and a test enforced
+	// that. v2 stored its revisions under the same collection id —
+	// brands/{b}/contents/{c}/designs/{r} — and swept them with a
+	// COLLECTION-GROUP query filtered on exactly this field. A Firestore
+	// inequality skips documents where the field is missing, so its absence
+	// was the only thing keeping v3 documents out of a sweep that would have
+	// dropped them on its path guard, leaving a stranded v3 render invisible
+	// while the sweep reported healthy.
+	//
+	// v2 is gone, the collection id is v3's alone, and ListStuckDesignRenders
+	// below is the sweep that answers for these documents.
+	RenderStartedAt int64 `json:"renderStartedAt,omitempty" firestore:"renderStartedAt,omitempty"`
 
 	CreatedAt int64 `json:"createdAt,omitempty" firestore:"createdAt,omitempty"`
 	UpdatedAt int64 `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
@@ -305,15 +336,15 @@ func nowMs() int64 { return time.Now().UnixMilli() }
 
 // CreateDesign writes a new design and returns its generated id. contentID may
 // be empty: that is a standalone design, not an error.
-func CreateBrandDesign(ctx context.Context, brandID string, d *Design) (string, error) {
+func CreateDesign(ctx context.Context, brandID string, d *Design) (string, error) {
 	if brandID == "" {
-		return "", fmt.Errorf("CreateBrandDesign: empty brandID")
+		return "", fmt.Errorf("CreateDesign: empty brandID")
 	}
 	if d == nil {
-		return "", fmt.Errorf("CreateBrandDesign: nil design")
+		return "", fmt.Errorf("CreateDesign: nil design")
 	}
 	if d.Format.Width <= 0 || d.Format.Height <= 0 {
-		return "", fmt.Errorf("CreateBrandDesign: format must have a positive width and height")
+		return "", fmt.Errorf("CreateDesign: format must have a positive width and height")
 	}
 	if d.Format.FPS <= 0 {
 		d.Format.FPS = 30
@@ -325,7 +356,7 @@ func CreateBrandDesign(ctx context.Context, brandID string, d *Design) (string, 
 
 	ref, _, err := designsCollection(brandID).Add(ctx, d)
 	if err != nil {
-		return "", fmt.Errorf("CreateBrandDesign: %w", err)
+		return "", fmt.Errorf("CreateDesign: %w", err)
 	}
 	d.ID = ref.ID
 	return ref.ID, nil
@@ -333,20 +364,20 @@ func CreateBrandDesign(ctx context.Context, brandID string, d *Design) (string, 
 
 // GetDesign reads one design. A missing document returns a nil Design and a
 // nil error, so callers can tell "not there" from "the read failed".
-func GetBrandDesign(ctx context.Context, brandID, designID string) (*Design, error) {
+func GetDesign(ctx context.Context, brandID, designID string) (*Design, error) {
 	if brandID == "" || designID == "" {
-		return nil, fmt.Errorf("GetBrandDesign: empty brandID or designID")
+		return nil, fmt.Errorf("GetDesign: empty brandID or designID")
 	}
 	snap, err := designDoc(brandID, designID).Get(ctx)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("GetBrandDesign: %w", err)
+		return nil, fmt.Errorf("GetDesign: %w", err)
 	}
 	var d Design
 	if err := snap.DataTo(&d); err != nil {
-		return nil, fmt.Errorf("GetBrandDesign: decode: %w", err)
+		return nil, fmt.Errorf("GetDesign: decode: %w", err)
 	}
 	d.ID = snap.Ref.ID
 	return &d, nil
@@ -359,9 +390,9 @@ func GetBrandDesign(ctx context.Context, brandID, designID string) (*Design, err
 // desc) in BOTH firestore.indexes.json and firestore.indexes.enterprise.json.
 // Indexed in only one of them, it hard-errors on dev or silently full-scans on
 // prod Enterprise.
-func ListBrandDesignsForContent(ctx context.Context, brandID, contentID string, limit int) ([]Design, error) {
+func ListDesignsForContent(ctx context.Context, brandID, contentID string, limit int) ([]Design, error) {
 	if brandID == "" || contentID == "" {
-		return nil, fmt.Errorf("ListBrandDesignsForContent: empty brandID or contentID")
+		return nil, fmt.Errorf("ListDesignsForContent: empty brandID or contentID")
 	}
 	if limit <= 0 {
 		limit = 50
@@ -372,16 +403,16 @@ func ListBrandDesignsForContent(ctx context.Context, brandID, contentID string, 
 		Limit(limit).
 		Documents(ctx).GetAll()
 	if err != nil {
-		return nil, fmt.Errorf("ListBrandDesignsForContent: %w", err)
+		return nil, fmt.Errorf("ListDesignsForContent: %w", err)
 	}
 	return decodeDesigns(snaps)
 }
 
 // ListDesigns returns the brand's designs, newest first — what the Design
 // Studio index screen shows, linked or not.
-func ListBrandDesigns(ctx context.Context, brandID string, limit int) ([]Design, error) {
+func ListDesigns(ctx context.Context, brandID string, limit int) ([]Design, error) {
 	if brandID == "" {
-		return nil, fmt.Errorf("ListBrandDesigns: empty brandID")
+		return nil, fmt.Errorf("ListDesigns: empty brandID")
 	}
 	if limit <= 0 {
 		limit = 50
@@ -391,7 +422,7 @@ func ListBrandDesigns(ctx context.Context, brandID string, limit int) ([]Design,
 		Limit(limit).
 		Documents(ctx).GetAll()
 	if err != nil {
-		return nil, fmt.Errorf("ListBrandDesigns: %w", err)
+		return nil, fmt.Errorf("ListDesigns: %w", err)
 	}
 	return decodeDesigns(snaps)
 }
@@ -411,13 +442,13 @@ func decodeDesigns(snaps []*firestore.DocumentSnapshot) ([]Design, error) {
 
 // UpdateDesign applies a partial update. Callers pass firestore.Update values
 // so a field nobody touched is never rewritten; updatedAt is always stamped.
-func UpdateBrandDesign(ctx context.Context, brandID, designID string, updates []firestore.Update) error {
+func UpdateDesign(ctx context.Context, brandID, designID string, updates []firestore.Update) error {
 	if brandID == "" || designID == "" {
-		return fmt.Errorf("UpdateBrandDesign: empty brandID or designID")
+		return fmt.Errorf("UpdateDesign: empty brandID or designID")
 	}
 	updates = append(updates, firestore.Update{Path: "updatedAt", Value: nowMs()})
 	if _, err := designDoc(brandID, designID).Update(ctx, updates); err != nil {
-		return fmt.Errorf("UpdateBrandDesign: %w", err)
+		return fmt.Errorf("UpdateDesign: %w", err)
 	}
 	return nil
 }
@@ -428,15 +459,15 @@ func UpdateBrandDesign(ctx context.Context, brandID, designID string, updates []
 // This function is the whole of "a design is independent" as far as the data
 // is concerned. If a future content-delete path stops calling it, designs
 // start disappearing with their content again and nothing will fail loudly.
-func UnlinkBrandDesignsFromContent(ctx context.Context, brandID, contentID string) (int, error) {
+func UnlinkDesignsFromContent(ctx context.Context, brandID, contentID string) (int, error) {
 	if brandID == "" || contentID == "" {
-		return 0, fmt.Errorf("UnlinkBrandDesignsFromContent: empty brandID or contentID")
+		return 0, fmt.Errorf("UnlinkDesignsFromContent: empty brandID or contentID")
 	}
 	snaps, err := designsCollection(brandID).
 		Where("contentId", "==", contentID).
 		Documents(ctx).GetAll()
 	if err != nil {
-		return 0, fmt.Errorf("UnlinkBrandDesignsFromContent: %w", err)
+		return 0, fmt.Errorf("UnlinkDesignsFromContent: %w", err)
 	}
 	unlinked := 0
 	for _, snap := range snaps {
@@ -445,7 +476,7 @@ func UnlinkBrandDesignsFromContent(ctx context.Context, brandID, contentID strin
 			{Path: "updatedAt", Value: nowMs()},
 		})
 		if err != nil {
-			return unlinked, fmt.Errorf("UnlinkBrandDesignsFromContent: %s: %w", snap.Ref.ID, err)
+			return unlinked, fmt.Errorf("UnlinkDesignsFromContent: %s: %w", snap.Ref.ID, err)
 		}
 		unlinked++
 	}
@@ -455,34 +486,97 @@ func UnlinkBrandDesignsFromContent(ctx context.Context, brandID, contentID strin
 // MarkDesignRenderQueued moves a design into the render lifecycle and clears
 // the previous attempt's error, so a retry does not show the old failure while
 // the new one runs.
-func MarkBrandDesignRenderQueued(ctx context.Context, brandID, designID string) error {
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+func MarkDesignRenderQueued(ctx context.Context, brandID, designID string) error {
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "renderStatus", Value: DesignRenderQueued},
 		{Path: "renderProgress", Value: 0},
 		{Path: "renderError", Value: firestore.Delete},
+		// Stamped HERE, at queue time, not when a worker picks the job up.
+		// The second way a render strands is that it never starts at all — a
+		// container that dies before it can parse its input has nothing to
+		// report with and has not written to this document — so the only
+		// clock the sweep can trust is the one set by the thing doing the
+		// queueing.
+		{Path: "renderStartedAt", Value: nowMs()},
 	})
 }
 
-// SetBrandDesignChargedTokens records what the wallet just paid for this
+// ListStuckDesignRenders finds designs sitting in `status` since before
+// `cutoffMs`, so the reconcile cron can close them.
+//
+// Both unfinished statuses can strand a design, for different reasons:
+//
+//	"rendering" — a worker picked the job up and then vanished: killed after
+//	              its last Spot retry, OOM, a timeout.
+//	"queued"    — the job never started at all. Nothing in the pipeline has
+//	              written to the document, so only this sweep can close it.
+//
+// Without it such a design stays unfinished for ever: the studio shows a
+// spinner nobody can cancel, and the publish gate waits for a job that is
+// never coming back.
+//
+// A collection-group query over `designs`, which is now v3's alone — the
+// reason this function could not exist while v2 shared the id.
+func ListStuckDesignRenders(ctx context.Context, status string, cutoffMs int64, limit int) ([]StuckDesignRender, error) {
+	q := firestoredb.Client.CollectionGroup(designsSubcollection).
+		Where("renderStatus", "==", status).
+		Where("renderStartedAt", "<", cutoffMs)
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	iter := q.Documents(ctx)
+	defer iter.Stop()
+
+	out := []StuckDesignRender{}
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return out, err
+		}
+		// brands/{brandId}/designs/{designId} — anything else sharing this
+		// collection id is not ours to close.
+		parts := strings.Split(doc.Ref.Path, "/documents/")
+		if len(parts) != 2 {
+			continue
+		}
+		seg := strings.Split(parts[1], "/")
+		if len(seg) != 4 || seg[0] != "brands" || seg[2] != designsSubcollection {
+			continue
+		}
+		out = append(out, StuckDesignRender{BrandID: seg[1], DesignID: seg[3]})
+	}
+	return out, nil
+}
+
+// StuckDesignRender identifies a design whose render never reported back.
+type StuckDesignRender struct {
+	BrandID  string
+	DesignID string
+}
+
+// SetDesignChargedTokens records what the wallet just paid for this
 // render, so a failure in the worker can be repaid later.
 //
-// Bypasses UpdateBrandDesign for the same reason the progress writer does:
+// Bypasses UpdateDesign for the same reason the progress writer does:
 // this is render bookkeeping, not an edit, and it must not reorder the list
 // someone is reading.
-func SetBrandDesignChargedTokens(ctx context.Context, brandID, designID string, tokens int64) error {
+func SetDesignChargedTokens(ctx context.Context, brandID, designID string, tokens int64) error {
 	if brandID == "" || designID == "" {
-		return fmt.Errorf("SetBrandDesignChargedTokens: empty brandID or designID")
+		return fmt.Errorf("SetDesignChargedTokens: empty brandID or designID")
 	}
 	_, err := designDoc(brandID, designID).Update(ctx, []firestore.Update{
 		{Path: "chargedTokens", Value: tokens},
 	})
 	if err != nil {
-		return fmt.Errorf("SetBrandDesignChargedTokens: %w", err)
+		return fmt.Errorf("SetDesignChargedTokens: %w", err)
 	}
 	return nil
 }
 
-// ClaimBrandDesignRefund takes ownership of a failed render's unpaid debt,
+// ClaimDesignRefund takes ownership of a failed render's unpaid debt,
 // returning how many tokens the caller must now give back.
 //
 // ⚠️ THE CLEAR AND THE READ ARE ONE TRANSACTION, and that is the whole point.
@@ -497,7 +591,7 @@ func SetBrandDesignChargedTokens(ctx context.Context, brandID, designID string, 
 // Returns 0 when the design is missing, has no debt, or is not in a failed
 // state — a render still in flight has not failed yet, and refunding it would
 // pay for work that is about to succeed.
-func ClaimBrandDesignRefund(ctx context.Context, brandID, designID string) (int64, error) {
+func ClaimDesignRefund(ctx context.Context, brandID, designID string) (int64, error) {
 	if brandID == "" || designID == "" {
 		return 0, nil
 	}
@@ -524,18 +618,18 @@ func ClaimBrandDesignRefund(ctx context.Context, brandID, designID string) (int6
 		return tx.Update(ref, []firestore.Update{{Path: "chargedTokens", Value: firestore.Delete}})
 	})
 	if err != nil {
-		return 0, fmt.Errorf("ClaimBrandDesignRefund: %w", err)
+		return 0, fmt.Errorf("ClaimDesignRefund: %w", err)
 	}
 	return owed, nil
 }
 
-// MarkBrandDesignPreviewQueued starts a preview run.
+// MarkDesignPreviewQueued starts a preview run.
 //
 // The old frames are cleared with it. A filmstrip left over from the previous
 // version of the design, sitting next to a spinner, is the user approving
 // something that is no longer what would render.
-func MarkBrandDesignPreviewQueued(ctx context.Context, brandID, designID string) error {
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+func MarkDesignPreviewQueued(ctx context.Context, brandID, designID string) error {
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "previewStatus", Value: DesignPreviewQueued},
 		{Path: "previewProgress", Value: 0},
 		{Path: "previewError", Value: firestore.Delete},
@@ -548,12 +642,12 @@ func MarkBrandDesignPreviewQueued(ctx context.Context, brandID, designID string)
 	})
 }
 
-// SetBrandDesignPreviewProgress is the worker ticking as frames are captured.
-// Like the render's, it bypasses UpdateBrandDesign so a preview in flight does
+// SetDesignPreviewProgress is the worker ticking as frames are captured.
+// Like the render's, it bypasses UpdateDesign so a preview in flight does
 // not keep rewriting updatedAt and reordering the list someone is reading.
-func SetBrandDesignPreviewProgress(ctx context.Context, brandID, designID string, fraction float64) error {
+func SetDesignPreviewProgress(ctx context.Context, brandID, designID string, fraction float64) error {
 	if brandID == "" || designID == "" {
-		return fmt.Errorf("SetBrandDesignPreviewProgress: empty brandID or designID")
+		return fmt.Errorf("SetDesignPreviewProgress: empty brandID or designID")
 	}
 	if fraction < 0 {
 		fraction = 0
@@ -566,19 +660,19 @@ func SetBrandDesignPreviewProgress(ctx context.Context, brandID, designID string
 		{Path: "previewProgress", Value: fraction},
 	})
 	if err != nil {
-		return fmt.Errorf("SetBrandDesignPreviewProgress: %w", err)
+		return fmt.Errorf("SetDesignPreviewProgress: %w", err)
 	}
 	return nil
 }
 
-// SetBrandDesignPreviewFrames records a finished filmstrip.
-func SetBrandDesignPreviewFrames(ctx context.Context, brandID, designID string, frames []PreviewFrame) error {
+// SetDesignPreviewFrames records a finished filmstrip.
+func SetDesignPreviewFrames(ctx context.Context, brandID, designID string, frames []PreviewFrame) error {
 	if len(frames) == 0 {
 		// An empty filmstrip marked done would read as "your design is blank".
-		return MarkBrandDesignPreviewFailed(ctx, brandID, designID,
+		return MarkDesignPreviewFailed(ctx, brandID, designID,
 			"We could not capture any frames from this design.")
 	}
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "previewStatus", Value: DesignPreviewDone},
 		{Path: "previewProgress", Value: 1},
 		{Path: "previewFrames", Value: frames},
@@ -589,12 +683,12 @@ func SetBrandDesignPreviewFrames(ctx context.Context, brandID, designID string, 
 	})
 }
 
-// MarkBrandDesignPreviewFailed records a failure with a sentence the user reads.
-func MarkBrandDesignPreviewFailed(ctx context.Context, brandID, designID, reason string) error {
+// MarkDesignPreviewFailed records a failure with a sentence the user reads.
+func MarkDesignPreviewFailed(ctx context.Context, brandID, designID, reason string) error {
 	if reason == "" {
 		reason = "We could not preview this design. Please try again."
 	}
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "previewStatus", Value: DesignPreviewFailed},
 		{Path: "previewError", Value: reason},
 		// This path is only ever reached for OUR failures — a dispatch that
@@ -607,15 +701,15 @@ func MarkBrandDesignPreviewFailed(ctx context.Context, brandID, designID, reason
 }
 
 // SetDesignRenderProgress is called by the worker as frames land.
-// ⚠️ This deliberately does NOT go through UpdateBrandDesign, because that
-// stamps updatedAt — and updatedAt is the key ListBrandDesigns sorts on. A
+// ⚠️ This deliberately does NOT go through UpdateDesign, because that
+// stamps updatedAt — and updatedAt is the key ListDesigns sorts on. A
 // render reports progress many times over, so routing it through the normal
 // update would make a rendering design climb to the top of the index list
 // again and again while someone is reading it, and rewrite the sort key for
 // every live subscriber on each tick. Progress is render state, not an edit.
-func SetBrandDesignRenderProgress(ctx context.Context, brandID, designID string, fraction float64) error {
+func SetDesignRenderProgress(ctx context.Context, brandID, designID string, fraction float64) error {
 	if brandID == "" || designID == "" {
-		return fmt.Errorf("SetBrandDesignRenderProgress: empty brandID or designID")
+		return fmt.Errorf("SetDesignRenderProgress: empty brandID or designID")
 	}
 	if fraction < 0 {
 		fraction = 0
@@ -628,14 +722,14 @@ func SetBrandDesignRenderProgress(ctx context.Context, brandID, designID string,
 		{Path: "renderProgress", Value: fraction},
 	})
 	if err != nil {
-		return fmt.Errorf("SetBrandDesignRenderProgress: %w", err)
+		return fmt.Errorf("SetDesignRenderProgress: %w", err)
 	}
 	return nil
 }
 
 // SetDesignRenderResult records a finished render.
-func SetBrandDesignRenderResult(ctx context.Context, brandID, designID, url, posterURL string) error {
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+func SetDesignRenderResult(ctx context.Context, brandID, designID, url, posterURL string) error {
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "renderStatus", Value: DesignRenderDone},
 		{Path: "renderProgress", Value: 1},
 		{Path: "renderUrl", Value: url},
@@ -646,11 +740,11 @@ func SetBrandDesignRenderResult(ctx context.Context, brandID, designID, url, pos
 }
 
 // MarkDesignRenderFailed records a failure with a reason the app can show.
-func MarkBrandDesignRenderFailed(ctx context.Context, brandID, designID, reason string) error {
+func MarkDesignRenderFailed(ctx context.Context, brandID, designID, reason string) error {
 	if reason == "" {
 		reason = "The render failed."
 	}
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "renderStatus", Value: DesignRenderFailed},
 		{Path: "renderError", Value: reason},
 	})
@@ -658,39 +752,39 @@ func MarkBrandDesignRenderFailed(ctx context.Context, brandID, designID, reason 
 
 // DeleteDesign removes a design. The caller is responsible for its S3 project
 // prefix; this only touches Firestore.
-func DeleteBrandDesign(ctx context.Context, brandID, designID string) error {
+func DeleteDesign(ctx context.Context, brandID, designID string) error {
 	if brandID == "" || designID == "" {
-		return fmt.Errorf("DeleteBrandDesign: empty brandID or designID")
+		return fmt.Errorf("DeleteDesign: empty brandID or designID")
 	}
 	if _, err := designDoc(brandID, designID).Delete(ctx); err != nil {
-		return fmt.Errorf("DeleteBrandDesign: %w", err)
+		return fmt.Errorf("DeleteDesign: %w", err)
 	}
 	return nil
 }
 
-// MarkBrandDesignAuthoring moves a design into the authoring lifecycle and
+// MarkDesignAuthoring moves a design into the authoring lifecycle and
 // clears the previous attempt's error, so a retry does not show the old
 // failure beside a job that is working.
-// RenameBrandDesign sets a design's name and nothing else.
+// RenameDesign sets a design's name and nothing else.
 //
 // The name is the ONE field on a design a person owns. Everything else
 // here — the prefix, the statuses, the revision pointer — is written by
 // the backend and read by the client, which is why firestore.rules denies
 // client writes outright (see internal/trendlyapis/design/init.go). So a
 // rename needs a route, and the route needs this.
-func RenameBrandDesign(ctx context.Context, brandID, designID, name string) error {
-	// Just the name. UpdateBrandDesign stamps updatedAt itself, and
+func RenameDesign(ctx context.Context, brandID, designID, name string) error {
+	// Just the name. UpdateDesign stamps updatedAt itself, and
 	// Firestore refuses an update that names the same field path twice:
 	// "field path [updatedAt] cannot be used in the same update as
 	// [updatedAt]". It fails the whole write, so a rename that looked
 	// perfectly reasonable answered 502 every time.
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "name", Value: name},
 	})
 }
 
-func MarkBrandDesignAuthoring(ctx context.Context, brandID, designID, status string) error {
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+func MarkDesignAuthoring(ctx context.Context, brandID, designID, status string) error {
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "authorStatus", Value: status},
 		{Path: "authorError", Value: firestore.Delete},
 		// Reset here rather than left to the loop. This is where a run
@@ -700,7 +794,7 @@ func MarkBrandDesignAuthoring(ctx context.Context, brandID, designID, status str
 	})
 }
 
-// MarkBrandDesignRewriting puts a design back into authoring to fix what the
+// MarkDesignRewriting puts a design back into authoring to fix what the
 // gate refused.
 //
 // One write, because the three facts belong together. The status says a job is
@@ -712,11 +806,11 @@ func MarkBrandDesignAuthoring(ctx context.Context, brandID, designID, status str
 //
 // authorError is cleared with them. A rewrite that follows a failed attempt
 // must not show the old failure next to a job that is in flight.
-func MarkBrandDesignRewriting(ctx context.Context, brandID, designID string, attempt int) error {
+func MarkDesignRewriting(ctx context.Context, brandID, designID string, attempt int) error {
 	if attempt < 1 {
-		return fmt.Errorf("MarkBrandDesignRewriting: attempt must be at least 1, got %d", attempt)
+		return fmt.Errorf("MarkDesignRewriting: attempt must be at least 1, got %d", attempt)
 	}
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "authorStatus", Value: DesignAuthorWriting},
 		{Path: "authorError", Value: firestore.Delete},
 		{Path: "authorAttempt", Value: attempt},
@@ -728,39 +822,39 @@ func MarkBrandDesignRewriting(ctx context.Context, brandID, designID string, att
 	})
 }
 
-// QueueBrandDesignAuthoring marks a design as queued AND records the brief that
+// QueueDesignAuthoring marks a design as queued AND records the brief that
 // queued it, in one write.
 //
 // One write rather than two because the brief and the status it belongs to must
 // not be separable: a queued design whose brief failed to save would be written
 // from a brief the user can no longer see, and a saved brief with no queued
 // status would look like a design that was never asked for.
-func QueueBrandDesignAuthoring(ctx context.Context, brandID, designID, brief string) error {
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+func QueueDesignAuthoring(ctx context.Context, brandID, designID, brief string) error {
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "authorStatus", Value: DesignAuthorQueued},
 		{Path: "authorError", Value: firestore.Delete},
 		{Path: "brief", Value: brief},
 	})
 }
 
-// MarkBrandDesignAuthorFailed records a failure with a reason the app can
+// MarkDesignAuthorFailed records a failure with a reason the app can
 // show. `reason` is read by the user verbatim, so it must be a sentence.
-func MarkBrandDesignAuthorFailed(ctx context.Context, brandID, designID, reason string) error {
+func MarkDesignAuthorFailed(ctx context.Context, brandID, designID, reason string) error {
 	if reason == "" {
 		reason = "Writing this design did not work. Please try again."
 	}
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "authorStatus", Value: DesignAuthorFailed},
 		{Path: "authorError", Value: reason},
 	})
 }
 
-// SetBrandDesignProject records a freshly authored project.
+// SetDesignProject records a freshly authored project.
 //
 // Both fields together: a projectPrefix without a durationMs is a renderable
 // design the wallet cannot price, and a durationMs without the prefix prices
 // a design with nothing to render.
-func SetBrandDesignProject(
+func SetDesignProject(
 	ctx context.Context,
 	brandID, designID, prefix string,
 	durationMs int,
@@ -786,7 +880,7 @@ func SetBrandDesignProject(
 	if previewURL == "" {
 		preview = firestore.Delete
 	}
-	return UpdateBrandDesign(ctx, brandID, designID, []firestore.Update{
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
 		{Path: "projectPrefix", Value: prefix},
 		{Path: "durationMs", Value: durationMs},
 		{Path: "scenes", Value: scenes},
@@ -797,16 +891,16 @@ func SetBrandDesignProject(
 	})
 }
 
-// SetBrandDesignScore stores the judged quality of a design.
+// SetDesignScore stores the judged quality of a design.
 //
 // Takes an already-encoded map rather than a struct: Firestore ignores `json:`
 // tags and would otherwise store Go field names, and the score's own
 // FirestoreMap is what produces the shape the app reads. Keeping the encoding
 // at the caller also stops this package having to import the AI package, which
 // imports this one.
-func SetBrandDesignScore(ctx context.Context, brandID, designID string, doc map[string]any) error {
+func SetDesignScore(ctx context.Context, brandID, designID string, doc map[string]any) error {
 	if brandID == "" || designID == "" {
-		return fmt.Errorf("SetBrandDesignScore: empty brandID or designID")
+		return fmt.Errorf("SetDesignScore: empty brandID or designID")
 	}
 	// Direct, like the progress writers: a score is a judgement ABOUT the
 	// design, not an edit of it, and bumping updatedAt would reorder the list
@@ -816,7 +910,7 @@ func SetBrandDesignScore(ctx context.Context, brandID, designID string, doc map[
 		{Path: "scoredAt", Value: nowMs()},
 	})
 	if err != nil {
-		return fmt.Errorf("SetBrandDesignScore: %w", err)
+		return fmt.Errorf("SetDesignScore: %w", err)
 	}
 	return nil
 }

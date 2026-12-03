@@ -1,16 +1,11 @@
 package ai
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
-	"github.com/idivarts/backend-sls/pkg/designpreview"
-	"github.com/idivarts/backend-sls/pkg/openrouter"
-	"golang.org/x/net/html"
 )
 
 // Scoring a design rather than a script.
@@ -33,65 +28,6 @@ import (
 
 // designScoreTokens is generous: one call is carrying all five dimensions.
 const designScoreTokens = 3000
-
-// slideText is the visible copy of one slide, in reading order.
-type slideText struct {
-	Index int
-	Lines []string
-}
-
-// extractSlideText pulls the rendered copy out of the design, slide by slide.
-// Script and style contents are skipped — they are not read by anyone.
-func extractSlideText(doc string) []slideText {
-	root, err := html.Parse(strings.NewReader(doc))
-	if err != nil {
-		return nil
-	}
-
-	var slides []*html.Node
-	var findSlides func(*html.Node)
-	findSlides = func(n *html.Node) {
-		if n.Type == html.ElementNode {
-			for _, a := range n.Attr {
-				if a.Key == "data-slide" {
-					slides = append(slides, n)
-					return // nested slides are not a thing; stop descending
-				}
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			findSlides(c)
-		}
-	}
-	findSlides(root)
-	// A single-slide design may carry no data-slide at all; treat the document
-	// as one slide rather than returning nothing.
-	if len(slides) == 0 {
-		slides = []*html.Node{root}
-	}
-
-	out := make([]slideText, 0, len(slides))
-	for i, s := range slides {
-		st := slideText{Index: i + 1}
-		var walk func(*html.Node)
-		walk = func(n *html.Node) {
-			if n.Type == html.ElementNode && (n.Data == "script" || n.Data == "style") {
-				return
-			}
-			if n.Type == html.TextNode {
-				if t := strings.Join(strings.Fields(n.Data), " "); t != "" {
-					st.Lines = append(st.Lines, t)
-				}
-			}
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				walk(c)
-			}
-		}
-		walk(s)
-		out = append(out, st)
-	}
-	return out
-}
 
 func designJudgePrompt(docType string, slides int, platforms []trendlymodels.Platform, saw bool, evidence []string) string {
 	var sb strings.Builder
@@ -172,102 +108,12 @@ func designJudgePrompt(docType string, slides int, platforms []trendlymodels.Pla
 	return sb.String()
 }
 
-// ScoreDesign scores the content's current design against the virality rubric.
-// `saw` in the result's judge note records whether the model actually looked.
-func ScoreDesign(ctx context.Context, brandID, contentID, model string) (*ViralityScore, *openrouter.Usage, error) {
-	content, err := trendlymodels.GetContent(brandID, contentID)
-	if err != nil || content == nil {
-		return nil, nil, fmt.Errorf("content not found")
-	}
-	if content.DesignRef == nil || content.DesignRef.RevisionID == "" {
-		return nil, nil, fmt.Errorf("this content has no design yet")
-	}
-	rev, err := trendlymodels.GetDesignRevision(brandID, contentID, content.DesignRef.RevisionID)
-	if err != nil || rev == nil {
-		return nil, nil, fmt.Errorf("current design not found")
-	}
-
-	// Deterministic first, exactly as for a script: these cost nothing and they
-	// are facts rather than opinions, so they cap the score and pre-load the
-	// judge's evidence.
-	var problems []ScriptProblem
-	for _, p := range validateDesignHTML(rev.HTML, rev.DocType, 0) {
-		problems = append(problems, ScriptProblem{
-			ID: "G1", Severity: severityCap, Message: string(p),
-		})
-	}
-	evidence := make([]string, 0, len(problems))
-	for _, p := range problems {
-		evidence = append(evidence, p.Message)
-	}
-
-	// Look at it. A failure here degrades the score rather than failing it, but
-	// it is recorded — a score taken without seeing the design is a weaker
-	// claim and the caller is told which one they got.
-	var images []string
-	saw := false
-	if res, rerr := designpreview.Render(brandID, contentID, rev.ID, nil, previewMaxEdge); rerr == nil && res != nil && res.OK {
-		images = res.Images
-		saw = len(images) > 0
-	} else if rerr != nil && !errors.Is(rerr, designpreview.ErrNotConfigured) {
-		// Worth knowing about, but not worth refusing to score over.
-		fmt.Printf("design score: preview failed brand=%s content=%s: %v\n", brandID, contentID, rerr)
-	}
-
-	slides := extractSlideText(rev.HTML)
-	var body strings.Builder
-	for _, s := range slides {
-		body.WriteString(fmt.Sprintf("SLIDE %d\n", s.Index))
-		if len(s.Lines) == 0 {
-			body.WriteString("(no text)\n")
-		}
-		for _, l := range s.Lines {
-			body.WriteString("  " + l + "\n")
-		}
-		body.WriteString("\n")
-	}
-	if content.Caption != "" {
-		body.WriteString("CAPTION (published alongside it):\n" + content.Caption + "\n")
-	}
-
-	platforms := content.Platforms
-	sys := designJudgePrompt(rev.DocType, len(slides), platforms, saw, evidence)
-
-	user := openrouter.Message{Role: "user", Content: body.String()}
-	if saw {
-		user = openrouter.UserMessageWithImages(body.String(), images)
-	}
-
-	resp, err := openrouter.ChatCompletion(ctx, openrouter.ChatRequest{
-		Model:       model,
-		Temperature: 0,
-		MaxTokens:   designScoreTokens,
-		Messages: []openrouter.Message{
-			{Role: "system", Content: sys},
-			user,
-		},
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	usage := resp.Usage
-	if len(resp.Choices) > 0 && resp.Choices[0].FinishReason == "length" {
-		return nil, usage, fmt.Errorf("the judge's reply hit the token cap before closing its JSON")
-	}
-	verdicts, err := parseVerdicts(firstChoiceText(resp))
-	if err != nil {
-		return nil, usage, fmt.Errorf("%w (reply began %q)", err,
-			truncate(strings.TrimSpace(firstChoiceText(resp)), 120))
-	}
-
-	return assembleDesignScore(verdicts, problems, model, saw), usage, nil
-}
-
 // assembleDesignScore turns the judge's verdicts into a score.
 //
-// Shared by the v2 scorer above and the v3 one, so the two cannot drift: a
-// design scored through one path and the same design scored through the other
-// must land on the same number, or the band shown in the app means nothing.
+// This file is the judging half alone now: the rubric prompt, the token
+// budget and this assembly. The v2 scorer that called them read a content's
+// own HTML revision and went with v2, so design_score_v3.go is the only
+// caller left.
 func assembleDesignScore(verdicts []judgeVerdict, problems []ScriptProblem, model string, saw bool) *ViralityScore {
 	byID := map[string]judgeVerdict{}
 	for _, v := range verdicts {

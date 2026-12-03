@@ -77,7 +77,7 @@ func CreateDesign(c *gin.Context) {
 			FPS:    req.FPS,
 		},
 	}
-	id, err := trendlymodels.CreateBrandDesign(c.Request.Context(), brandID, d)
+	id, err := trendlymodels.CreateDesign(c.Request.Context(), brandID, d)
 	if err != nil {
 		log.Printf("design create failed for %s: %v", brandID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not create the design"})
@@ -123,9 +123,9 @@ func ListDesigns(c *gin.Context) {
 		err     error
 	)
 	if contentID := c.Query("contentId"); contentID != "" {
-		designs, err = trendlymodels.ListBrandDesignsForContent(ctx, brandID, contentID, 50)
+		designs, err = trendlymodels.ListDesignsForContent(ctx, brandID, contentID, 50)
 	} else {
-		designs, err = trendlymodels.ListBrandDesigns(ctx, brandID, 50)
+		designs, err = trendlymodels.ListDesigns(ctx, brandID, 50)
 	}
 	if err != nil {
 		log.Printf("design list failed for %s: %v", brandID, err)
@@ -142,7 +142,7 @@ func GetDesign(c *gin.Context) {
 	if !ok {
 		return
 	}
-	d, err := trendlymodels.GetBrandDesign(c.Request.Context(), brandID, designID)
+	d, err := trendlymodels.GetDesign(c.Request.Context(), brandID, designID)
 	if err != nil {
 		log.Printf("design get failed for %s/%s: %v", brandID, designID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
@@ -195,7 +195,7 @@ func RenameDesign(c *gin.Context) {
 		return
 	}
 
-	d, err := trendlymodels.GetBrandDesign(c.Request.Context(), brandID, designID)
+	d, err := trendlymodels.GetDesign(c.Request.Context(), brandID, designID)
 	if err != nil {
 		log.Printf("design rename read failed for %s/%s: %v", brandID, designID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
@@ -205,7 +205,7 @@ func RenameDesign(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
 		return
 	}
-	if err := trendlymodels.RenameBrandDesign(c.Request.Context(), brandID, designID, name); err != nil {
+	if err := trendlymodels.RenameDesign(c.Request.Context(), brandID, designID, name); err != nil {
 		log.Printf("design rename failed for %s/%s: %v", brandID, designID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not rename the design"})
 		return
@@ -237,7 +237,7 @@ func RenderDesign(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
 		return
@@ -293,11 +293,11 @@ func RenderDesign(c *gin.Context) {
 	// worst possible order. Repaying first can be the very thing that lets
 	// the retry through.
 	//
-	// The claim is transactional (see ClaimBrandDesignRefund): two retries
+	// The claim is transactional (see ClaimDesignRefund): two retries
 	// racing cannot both be handed the same debt. Whatever it hands back MUST
 	// be refunded — dropping it loses the user their tokens for good.
 	var refundedTokens int64
-	if refunded, cerr := trendlymodels.ClaimBrandDesignRefund(ctx, brandID, designID); cerr != nil {
+	if refunded, cerr := trendlymodels.ClaimDesignRefund(ctx, brandID, designID); cerr != nil {
 		// Not fatal to the render. Logged loudly because the debt is still
 		// recorded on the design and the next retry will claim it again.
 		log.Printf("design refund claim failed for %s/%s: %v", brandID, designID, cerr)
@@ -337,7 +337,7 @@ func RenderDesign(c *gin.Context) {
 			// minutes' time. Best-effort: a render is not worth refusing
 			// over the bookkeeping, but a failure here means a later worker
 			// failure goes unrefunded, so it is logged.
-			if serr := trendlymodels.SetBrandDesignChargedTokens(ctx, brandID, designID, int64(tokens)); serr != nil {
+			if serr := trendlymodels.SetDesignChargedTokens(ctx, brandID, designID, int64(tokens)); serr != nil {
 				log.Printf("design %s/%s: could not record the %d-token charge: %v", brandID, designID, tokens, serr)
 				mysentry.Capture(serr, map[string]string{"op": "design.render.recordCharge", "brandId": brandID, "designId": designID})
 			}
@@ -359,14 +359,14 @@ func RenderDesign(c *gin.Context) {
 		// repaid here AND claimed again by the next retry — paying the user
 		// twice for one failed render, which is the mirror of the bug this
 		// whole change exists to fix.
-		if cerr := trendlymodels.SetBrandDesignChargedTokens(ctx, brandID, designID, 0); cerr != nil {
+		if cerr := trendlymodels.SetDesignChargedTokens(ctx, brandID, designID, 0); cerr != nil {
 			log.Printf("design %s/%s: refunded in-request but could not clear the debt: %v", brandID, designID, cerr)
 		}
 	}
 
 	// Queued BEFORE dispatch, so the app shows the job the instant this
 	// returns rather than sitting on a stale state until a worker starts.
-	if err := trendlymodels.MarkBrandDesignRenderQueued(ctx, brandID, designID); err != nil {
+	if err := trendlymodels.MarkDesignRenderQueued(ctx, brandID, designID); err != nil {
 		refund()
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not queue the render"})
 		return
@@ -385,7 +385,7 @@ func RenderDesign(c *gin.Context) {
 			"designId": designID,
 		})
 		refund()
-		_ = trendlymodels.MarkBrandDesignRenderFailed(ctx, brandID, designID,
+		_ = trendlymodels.MarkDesignRenderFailed(ctx, brandID, designID,
 			"We couldn't start the render. Please try again.")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not start the render"})
 		return
@@ -426,7 +426,7 @@ func PreviewDesign(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
 		return
@@ -464,7 +464,7 @@ func PreviewDesign(c *gin.Context) {
 	// this button come out the same. The inline path below stays for a
 	// stage with no queue.
 	if studiojobs.Configured() {
-		if err := trendlymodels.MarkBrandDesignPreviewQueued(ctx, brandID, designID); err != nil {
+		if err := trendlymodels.MarkDesignPreviewQueued(ctx, brandID, designID); err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "could not queue the preview"})
 			return
 		}
@@ -475,7 +475,7 @@ func PreviewDesign(c *gin.Context) {
 		}); err != nil {
 			log.Printf("design preview enqueue failed for %s/%s: %v", brandID, designID, err)
 			mysentry.Capture(err, map[string]string{"op": "design.preview.enqueue", "brandId": brandID, "designId": designID})
-			_ = trendlymodels.MarkBrandDesignPreviewFailed(ctx, brandID, designID,
+			_ = trendlymodels.MarkDesignPreviewFailed(ctx, brandID, designID,
 				"We couldn't start the preview. Please try again.")
 			c.JSON(http.StatusBadGateway, gin.H{"error": "could not start the preview"})
 			return
@@ -486,7 +486,7 @@ func PreviewDesign(c *gin.Context) {
 
 	// Queued BEFORE dispatch, so the app shows the job the instant this
 	// returns rather than sitting on a stale filmstrip until a worker starts.
-	if err := trendlymodels.MarkBrandDesignPreviewQueued(ctx, brandID, designID); err != nil {
+	if err := trendlymodels.MarkDesignPreviewQueued(ctx, brandID, designID); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not queue the preview"})
 		return
 	}
@@ -501,7 +501,7 @@ func PreviewDesign(c *gin.Context) {
 		// No refund to make — nothing was charged — but the document must not
 		// be left at "queued" for a job that will never run, or the spinner
 		// never resolves and reads as slowness rather than breakage.
-		_ = trendlymodels.MarkBrandDesignPreviewFailed(ctx, brandID, designID,
+		_ = trendlymodels.MarkDesignPreviewFailed(ctx, brandID, designID,
 			"We couldn't start the preview. Please try again.")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not start the preview"})
 		return
@@ -559,7 +559,7 @@ func ScoreDesign(c *gin.Context) {
 	// `json:` tags and would store the Go field names.
 	if doc, derr := score.FirestoreMap(); derr != nil {
 		log.Printf("design score encode %s/%s: %v", brandID, designID, derr)
-	} else if derr := trendlymodels.SetBrandDesignScore(ctx, brandID, designID, doc); derr != nil {
+	} else if derr := trendlymodels.SetDesignScore(ctx, brandID, designID, doc); derr != nil {
 		log.Printf("design score persist %s/%s: %v", brandID, designID, derr)
 	}
 

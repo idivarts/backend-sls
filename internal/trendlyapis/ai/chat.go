@@ -102,20 +102,15 @@ func handleMessageWS(req WSRequest) {
 			}
 		}
 	}
-	// Tell the content chat there's a design and how to work with it — a small
-	// REFERENCE only (revision id + shape), not the HTML itself. The model fetches
-	// the full HTML on demand via get_design_html so a large design never truncates
-	// the prompt.
+	// The content chat edits the script. The design brief that used to sit
+	// beside this — a reference to the content's own HTML revision — went with
+	// v2; a film has its own surface and its own context, below.
 	if conv.Module == moduleContent && conv.ContextID != "" {
-		if design := currentDesignBrief(conv.BrandID, conv.ContextID); design != "" {
-			systemPrompt = systemPrompt + "\n\n" + design
-		}
 		systemPrompt = systemPrompt + "\n\n" + scriptEditBrief
 	}
 	// The studio chat's context IS a film: its shape, its timeline and how to
 	// change it. A reference only — the HTML comes from read_hyperframes_project
-	// when the model needs it, for the same reason the content surface fetches
-	// its design on demand rather than inlining it.
+	// when the model needs it, rather than being inlined.
 	if moduleIsDesignStudio(conv.Module) && conv.ContextID != "" {
 		if film := designStudioBrief(conv.BrandID, conv.ContextID); film != "" {
 			systemPrompt = systemPrompt + "\n\n" + film
@@ -254,7 +249,6 @@ func handleMessageWS(req WSRequest) {
 	// are handed to the model as a following user turn, not stored on the
 	// message: they are the model's working view of its own output, not content
 	// the brand manager asked for.
-	var previewFrames []string
 	// completed is set by a terminal server tool (complete_onboarding /
 	// generate_strategy_doc); the matching WS signal is chosen by module below.
 	completed := false
@@ -366,10 +360,6 @@ func handleMessageWS(req WSRequest) {
 					var urls []string
 					result, urls, derr = runChatImageTool(ctx, conv.BrandID, orgID, conv.ContextID, req.ConnectionID, conv.ID, req.Model, sc.Function.Arguments)
 					genImages = append(genImages, urls...)
-				} else if sc.Function.Name == toolRenderDesignPreview {
-					// The frames are collected here and appended as a user turn
-					// below, because a tool message carries text only.
-					result, previewFrames, derr = runRenderDesignPreview(ctx, conv.BrandID, conv.ContextID, sc.Function.Arguments)
 				} else {
 					result, complete, derr = dispatchServerTool(ctx, conv.BrandID, conv.UserID, conv.ContextID, sc.Function.Name, sc.Function.Arguments)
 				}
@@ -385,36 +375,6 @@ func handleMessageWS(req WSRequest) {
 					Name:       sc.Function.Name,
 					Content:    result,
 				})
-			}
-			// Rendered design frames can't travel on the tool message — the
-			// OpenAI-compatible tool role is text-only — so they follow as a user
-			// turn carrying image parts. Without this the model gets a tool
-			// result that says "here are the frames" and no frames, and
-			// cheerfully reports on a design it has not seen.
-			//
-			// This runs AFTER every tool result is appended, not beside the one
-			// that produced the frames: a provider requires one tool message per
-			// tool_call_id contiguously after the assistant message, and slipping
-			// a user turn into the middle of that block is a 400.
-			if len(previewFrames) > 0 {
-				msgs = append(msgs, openrouter.UserMessageWithImages(
-					"Rendered frames of the current design, in the order listed by "+
-						toolRenderDesignPreview+". Inspect them and fix anything wrong.",
-					previewFrames,
-				))
-				previewFrames = nil
-				// Looking is only worth anything on a model that can see. The
-				// design lane is all vision-capable, so this is normally a no-op
-				// — but it is NOT unconditional, because the multimodal lane is
-				// not always the better model. Swapping a Pro brand's Opus for
-				// the multimodal fallback would buy sight at the cost of the
-				// reasoning that made the design good. Only rescue a model that
-				// genuinely cannot see.
-				if !openrouter.SupportsVision(model) {
-					if visionModel, locked := pickModel(ctx, conv.BrandID, openrouter.TaskMultimodal, ""); !locked && visionModel != model {
-						model = visionModel
-					}
-				}
 			}
 		}
 
@@ -522,29 +482,19 @@ func toolsForModule(module string) []openrouter.Tool {
 	if moduleHasImageGen(module) {
 		tools = append(tools, imageGenServerTools()...)
 	}
-	// The AI-Studio HTML design editor + audio generation live on the content module.
-	if moduleHasStudio(module) {
-		tools = append(tools, designServerTools()...)
-		// Design Studio v3 authoring, offered alongside v2 rather than in
-		// place of it. Both are live until Phase 6, and the model picks by
-		// which it was given: write_hyperframes_project takes a designId,
-		// generate_design works on the content's own design revision.
-		tools = append(tools, hyperframesServerTools()...)
-		tools = append(tools, audioServerTools()...)
-		// The timeline. `get_footage` could already say which part of a take
-		// was the good part and then do nothing about it; these two let the
-		// model place it.
-		tools = append(tools, timelineServerTools()...)
-		// The script lives on the same surface as the design and had no way to
-		// be edited from the chat, so asking for a tighter hook produced a good
-		// revision in the conversation and nothing in the editor.
+	// The script lives on the content, so the content chat can revise it:
+	// asking for a tighter hook used to produce a good revision in the
+	// conversation and nothing in the editor.
+	//
+	// This gate used to open four more tool sets — the v2 HTML design editor,
+	// its audio, its timeline, and v3's authoring offered alongside them. The
+	// first three went with v2. The fourth moved to the gate below, where it
+	// belongs: a film is authored in Design Studio, by Design Studio's chat,
+	// which is the only surface that has a designId to hand.
+	if moduleHasScript(module) {
 		tools = append(tools, scriptServerTools()...)
 	}
 	// ── The Design Studio's own film ─────────────────────────────────────
-	// Deliberately NOT the v2 design tools above: those work on a content's
-	// own HTML design revision, this works on a v3 Hyperframes project, and
-	// a model handed both would call generate_design on a designId it has no
-	// business with and quietly replace a film with a slide.
 	if moduleIsDesignStudio(module) {
 		tools = append(tools, designStudioTools()...)
 	}

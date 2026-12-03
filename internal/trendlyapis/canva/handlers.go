@@ -311,8 +311,10 @@ func HandleReturn(c *gin.Context) {
 // ---- helpers ----
 
 func renderURLFor(content *trendlymodels.Content) string {
-	if content.DesignRef != nil && content.DesignRef.RenderURL != "" {
-		return content.DesignRef.RenderURL
+	// The film's export first, as v2's designRef render used to be: it is
+	// what the post actually publishes when a film made it.
+	if content.DesignV3Ref != nil && content.DesignV3Ref.RenderURL != "" {
+		return content.DesignV3Ref.RenderURL
 	}
 	for _, a := range content.Attachments {
 		if a.ImageURL != "" {
