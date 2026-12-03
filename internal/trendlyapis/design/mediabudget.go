@@ -31,12 +31,25 @@ import (
 // defaultDesignCreditCeiling is what one design may spend if nothing says
 // otherwise.
 //
-// Deliberately small. A catalogue search — which is what the common case
-// resolves to, and what every design on dev has used so far — costs nothing,
-// so this ceiling only ever binds on generation. Twenty is enough for a
-// couple of generated assets in one film and nowhere near enough for a
-// runaway job to matter.
-const defaultDesignCreditCeiling = 20
+// A catalogue search — the common case — costs nothing, so this only ever
+// binds on generation.
+//
+// ── Raised from 20 to 250 on 3 December 2026 ───────────────────────────
+// Twenty was sized when "generated" meant a picture, and it silently made
+// the talking-photo feature impossible: HeyGen prices one avatar at 77
+// credits for nine words (about four seconds, at $4.83 a minute), so
+// EVERY avatar was refused by our own ceiling before it reached the
+// provider. The refusal took 587ms and arrived as pretty-printed JSON
+// whose first line was "{", which is all that was logged.
+//
+// 250 buys one short avatar plus a few images, which is what a film with
+// a person in it actually needs, and is still an order of magnitude below
+// anything that would matter if a job ran away. Roughly $1.07 at the
+// avatar rate.
+//
+// Lower it without a deploy with DESIGN_MEDIA_CREDIT_CEILING; that is
+// what the override below is for.
+const defaultDesignCreditCeiling = 250
 
 // MediaCreditCeiling is what to pass the worker for this org's design.
 //
