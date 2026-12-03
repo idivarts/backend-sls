@@ -67,3 +67,52 @@ func TestUnusedUploadsIsSilentWithNothingAttached(t *testing.T) {
 		t.Fatalf("an empty upload set is nothing to miss: %s", got)
 	}
 }
+
+// The avatar example in the attachment prompt must be one a model can copy
+// verbatim and have the film render.
+//
+// ── Why this is pinned ───────────────────────────────────────────────────
+// It has shipped broken twice. First with no data-has-audio: the model
+// copied it, HeyGen was paid to make the clip, and Hyperframes' check then
+// refused the whole film for a timed <video> that declared neither
+// data-has-audio nor muted. Then with no voice: the clip was read by
+// whichever voice HeyGen lists first — one particular woman — so a man who
+// attached his own photograph was voiced as her.
+//
+// Both were a paraphrase of the authoring contract drifting away from it.
+// The contract has its own tests; this is the paraphrase's.
+func TestTheAttachmentPromptsAvatarIsCopyable(t *testing.T) {
+	p := uploadsPrompt([]string{"assets/upload-1.jpg", "assets/upload-2.png"})
+
+	// It names every file, and the example is built on the first.
+	for _, path := range []string{"assets/upload-1.jpg", "assets/upload-2.png"} {
+		if !strings.Contains(p, path) {
+			t.Errorf("the prompt never names %s", path)
+		}
+	}
+
+	block := p[strings.Index(p, "<video id=\"speaker\""):]
+	block = block[:strings.Index(block, "</video>")]
+	for _, attr := range []string{
+		`data-media="avatar"`,
+		`data-media-photo="assets/upload-1.jpg"`,
+		`data-has-audio="true"`,   // or the gate refuses the film, after paying
+		`data-media-voice="male"`, // or whoever is in the picture speaks as a woman
+		`data-start="0"`,
+		`data-duration="6"`,
+	} {
+		if !strings.Contains(block, attr) {
+			t.Errorf("the avatar example has no %s:\n  %s", attr, strings.Join(strings.Fields(block), " "))
+		}
+	}
+
+	// And the two traps in words, for a model that writes its own element.
+	for _, marker := range []string{
+		"DIRECTLY UNDER THE ROOT",
+		"data-media-voice is the one attribute whose default is WRONG",
+	} {
+		if !strings.Contains(p, marker) {
+			t.Errorf("the prompt never says %q", marker)
+		}
+	}
+}

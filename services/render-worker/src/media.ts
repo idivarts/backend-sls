@@ -50,6 +50,7 @@ import {
     type FoundElement,
 } from "./html-edit";
 import { TTS_MODEL_IS_FREE, synthesizeVoice } from "./tts";
+import { chooseVoice } from "./voices";
 
 /** The media kinds `media-use resolve --type` accepts. */
 const MEDIA_TYPES = new Set(["bgm", "sfx", "image", "icon", "logo", "voice", "avatar"]);
@@ -147,7 +148,7 @@ export function readDeclarations(html: string): Declaration[] {
         // editor clears them, which is exactly how it asks for the line to
         // be spoken again.
         const resolved = (el.attrs["data-media-resolved"] || "").trim();
-        if (resolved !== "" && resolved === (el.attrs["src"] || "").trim()) continue;
+        if (resolved !== "" && resolved === (el.attrs["src"] || "").trim() && !voiceChanged(el)) continue;
         out.push({
             type,
             intent,
@@ -159,6 +160,58 @@ export function readDeclarations(html: string): Declaration[] {
         });
     }
     return out;
+}
+
+/**
+ * What makes two declarations the same request.
+ *
+ * One run resolves a request once and gives every element asking for it the
+ * same file — which is right for a music bed named twice, and the reason a
+ * film does not pay for the same photograph in two scenes.
+ *
+ * ⚠️ The VOICE is part of the request. Two clips that say the same words in
+ * different voices are two different recordings, and a key that left the
+ * voice out handed the second one the first one's file — then stamped it as
+ * served, so it could never be put right. Every place that keys a
+ * declaration uses this, or they silently disagree.
+ */
+export function declarationKey(parts: {
+    type: string;
+    intent: string;
+    entity?: string;
+    voice?: string;
+}): string {
+    return [
+        (parts.type || "").trim().toLowerCase(),
+        (parts.intent || "").trim(),
+        (parts.entity || "").trim(),
+        (parts.voice || "").trim(),
+    ].join("\u0000");
+}
+
+/**
+ * Whether this clip was made in a voice it no longer asks for.
+ *
+ * ── The silent change this exists for ───────────────────────────────────
+ * A clip counts as served when data-media-resolved agrees with its src, and
+ * that is all it used to check. So asking for a different voice — the whole
+ * point of search_voices, and the first thing anyone does after hearing the
+ * wrong one — rewrote data-media-voice, resolved nothing, and left the film
+ * sounding exactly as it did. A change that does nothing is worse than a
+ * refusal: there is nothing to read and nothing to try.
+ *
+ * data-media-voice-used is stamped beside data-media-resolved, so the file
+ * carries the voice that made it.
+ *
+ * ⚠️ A clip with NO data-media-voice-used is NOT stale. Every avatar made
+ * before this existed is in that state, and treating it as stale would
+ * re-generate — and re-charge for — work already paid for, on the next
+ * preview of a film nobody had changed.
+ */
+export function voiceChanged(el: FoundElement): boolean {
+    const used = el.attrs["data-media-voice-used"];
+    if (typeof used !== "string") return false;
+    return used.trim() !== (el.attrs["data-media-voice"] || "").trim();
 }
 
 /**
@@ -270,7 +323,7 @@ export async function resolveProjectMedia(
     const failedVoiceIDs = new Set<string>();
 
     for (const d of declarations) {
-        const key = `${d.type}\u0000${d.intent}\u0000${d.entity ?? ""}`;
+        const key = declarationKey(d);
         let rel = resolvedFor.get(key) ?? null;
 
         if (rel === null && d.type === "voice") {
@@ -288,20 +341,25 @@ export async function resolveProjectMedia(
                 if (d.elementId) failedVoiceIDs.add(d.elementId);
                 continue;
             }
+            // ── Who is reading it ────────────────────────────────────────
+            // data-media-voice, so "a male narrator" is something a film can
+            // actually ask for; see voices.ts. An id goes straight through.
+            // data-media-entity stays a fallback because that is where a
+            // voice id was documented before this existed — but only as an
+            // id: the contract documents data-media-entity as the BRAND for
+            // a logo, so a model may well write entity="narrator" out of
+            // symmetry, and passing that through as a voice_id would turn a
+            // working voiceover into a 400.
+            const reader = await chooseVoice(d.voice, {
+                apiKey: opts.heygenApiKey,
+            });
+            if (d.voice) console.log(`[media] voice ${d.elementId || ""}: ${reader.note}`);
             try {
                 const spoken = await synthesizeVoice({
                     projectDir,
                     apiKey: opts.heygenApiKey as string,
                     text: d.intent,
-                    // A film may name the voice it wants — but only as a real
-                    // HeyGen id. The authoring contract documents
-                    // data-media-entity as the BRAND for a logo, so a model
-                    // may well write data-media-entity="narrator" on a voice
-                    // out of symmetry, and passing that through as a voice_id
-                    // would turn a working voiceover into a 400. Anything
-                    // that is not an id shape is ignored and the default
-                    // voice speaks.
-                    voiceId: voiceIdFromEntity(d.entity),
+                    voiceId: reader.isId ? reader.value : voiceIdFromEntity(d.entity),
                 });
                 rel = spoken.path;
                 resolvedFor.set(key, rel);
@@ -327,13 +385,23 @@ export async function resolveProjectMedia(
             const outRel = generated
                 ? `.media/video/${d.type}_${String(++generatedCount).padStart(3, "0")}.mp4`
                 : "";
+            // ── Who the person in the photograph sounds like ─────────────
+            // A language is not a voice: `media-use` reads "English" as
+            // HeyGen's FIRST English voice, which is female, so every
+            // talking photo spoke as Leanne whoever was in it. A register
+            // — "male", "female" — becomes a real voice id here. See
+            // voices.ts.
+            const speaker = generated
+                ? await chooseVoice(d.voice, { apiKey: opts.heygenApiKey })
+                : null;
+            if (speaker) console.log(`[media] ${d.type} voice: ${speaker.note}`);
             const args = generated
                 ? [
                       "media-use", "generate",
                       "--type", d.type,
                       "--photo", d.photo as string,
                       "--script", d.intent,
-                      "--voice", d.voice || "English",
+                      "--voice", speaker?.value ?? "English",
                       "--out", outRel,
                   ]
                 : ["media-use", "resolve", "--type", d.type, "--intent", d.intent, "--project", projectDir, "--json"];
@@ -425,9 +493,12 @@ export async function resolveProjectMedia(
     const els = findElements(original, (el) => typeof el.attrs["data-media"] === "string");
     for (const el of els) {
         const type = (el.attrs["data-media"] || "").trim().toLowerCase();
-        const intent = (el.attrs["data-media-intent"] || "").trim();
-        const entity = (el.attrs["data-media-entity"] || "").trim();
-        const key = `${type}\u0000${intent}\u0000${entity}`;
+        const key = declarationKey({
+            type,
+            intent: el.attrs["data-media-intent"] || "",
+            entity: el.attrs["data-media-entity"] || "",
+            voice: el.attrs["data-media-voice"] || "",
+        });
         const rel = resolvedFor.get(key);
         if (!rel) {
             // ── A declaration nobody could serve takes its element with it ──
@@ -456,6 +527,12 @@ export async function resolveProjectMedia(
         // film that threw them away could show a script of its on-screen
         // text and nothing of what it SAYS.
         edits.push(setAttribute(el, "data-media-resolved", rel));
+        // Which voice spoke it, so asking for a different one re-makes the
+        // clip instead of silently keeping this file. See voiceChanged.
+        const asked = el.attrs["data-media-voice"];
+        if (typeof asked === "string") {
+            edits.push(setAttribute(el, "data-media-voice-used", asked.trim()));
+        }
     }
 
     edits.push(...(await rebuildCaptions(projectDir, original, env, voiceFor, failedVoiceIDs, result)));
@@ -496,7 +573,12 @@ export function soundDeclarations(html: string, resolvedNow: Set<string> = new S
         // Only a clip that HAS a file, or is about to: an unresolved
         // declaration has no sound yet and may still be removed, and an
         // element with no file is one check will refuse for other reasons.
-        const key = `${type}\u0000${(el.attrs["data-media-intent"] || "").trim()}\u0000${(el.attrs["data-media-entity"] || "").trim()}`;
+        const key = declarationKey({
+            type,
+            intent: el.attrs["data-media-intent"] || "",
+            entity: el.attrs["data-media-entity"] || "",
+            voice: el.attrs["data-media-voice"] || "",
+        });
         const has = el.attrs["data-media-resolved"] || el.attrs["src"] || resolvedNow.has(key);
         if (!has) continue;
         const edit = soundDeclaration(el, type);

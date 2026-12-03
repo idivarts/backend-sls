@@ -128,7 +128,15 @@ func designStudioTools() []openrouter.Tool {
 				"a description is answered with a STOCK photograph, so a person who "+
 				"attached their own face would be handed a stranger. Say what should "+
 				"happen with their picture — \"the attached photo of the founder "+
-				"speaking this line\" — and let the writer reference the file.",
+				"speaking this line\" — and let the writer reference the file.\n\n"+
+				"⚠️ If the person in that picture is going to SPEAK, the brief must "+
+				"say in what voice. You can see the picture and the writer cannot, so "+
+				"this casting is yours: call search_voices for a voice that fits them "+
+				"and pass its id — \"...speaking this line, in voice "+
+				"910d15fbaf0c43edb2df86d64c4dfeff\" — or at the very least say the "+
+				"register (\"a male voice\"). Say nothing and the film is read by "+
+				"whichever voice HeyGen lists first, which is one particular woman, "+
+				"whoever is in the photograph.",
 			openrouter.ObjectSchema(map[string]any{
 				"designId": openrouter.StringProp("The design to write."),
 				"brief": openrouter.StringProp(
@@ -572,6 +580,20 @@ func designStudioBrief(brandID, designID string) string {
 		"write_hyperframes_project with the WHOLE project, the changed file(s) " +
 		"rewritten and every other file passed back unchanged. Writing saves a " +
 		"revision, so a change the user dislikes is one click back.\n")
+
+	// ── Who speaks ───────────────────────────────────────────────────────
+	// Said on every turn because it is the one attribute whose default is
+	// actively wrong: a film that names a language gets HeyGen's first voice
+	// in it, and that is a woman regardless of who is in the photograph.
+	sb.WriteString("\nVOICES. A talking photo (data-media=\"avatar\") and a " +
+		"voiceover both speak in whatever data-media-voice says, and a LANGUAGE " +
+		"there is not a voice: HeyGen reads it with the first voice in that " +
+		"language, which is one particular woman. Call search_voices with words " +
+		"— \"warm deep indian\", \"bright young woman\" — and put the voice_id " +
+		"it returns in data-media-voice. Every result carries a preview URL, so " +
+		"you can offer the user a listen before changing the film. Re-fetching " +
+		"the clip is what makes a new voice audible: prepare_design after the " +
+		"change.\n")
 	return sb.String()
 }
 

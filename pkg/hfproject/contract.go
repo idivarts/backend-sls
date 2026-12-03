@@ -123,7 +123,7 @@ and the intent is the LINE THEY SAY, word for word:
 
   <video id="founder" class="clip" data-start="0" data-duration="6"
          data-media="avatar" data-media-photo="assets/upload-1.jpg"
-         data-media-voice="English" data-has-audio="true"
+         data-media-voice="male" data-has-audio="true"
          data-media-intent="Hey, I am Rahul. Founder and CEO of Trendly"></video>
 
 Use this whenever someone asks to make a person talk, rather than placing the
@@ -131,7 +131,19 @@ photograph as a still with a separate voiceover over it: a still with a
 voiceover is a slideshow, and what they asked for was the person speaking.
 data-media-photo is REQUIRED and must name a real file in the project — an
 avatar with no photograph is ignored, because the whole point is that person.
-data-media-voice is optional and takes a language or a HeyGen voice id.
+data-media-voice SAYS WHO THEY SOUND LIKE, and it is the one attribute whose
+default is WRONG. A language on its own ("English") is NOT a voice: HeyGen
+answers it with the first voice in that language, which is one particular
+woman — so a man whose clip says data-media-voice="English" comes out
+speaking as her. Write instead:
+
+  · a HeyGen voice id (32 hex characters) when you have been given one —
+    the brief may name one, and then it is used exactly as written;
+  · or the voice in WORDS, which are searched against HeyGen's catalogue and
+    answered with the closest fit: "male", "female", "warm deep indian male",
+    "bright young woman", "male Hindi", "female Spanish". Lead with the
+    register, because that is the part that must not be guessed.
+
 data-has-audio="true" is REQUIRED on an avatar: the person is talking, so the
 clip has sound, and check refuses a timed <video> that says neither
 data-has-audio nor muted.
@@ -156,8 +168,13 @@ This is the single most common reason a film is refused.
 VOICEOVER AND CAPTIONS. A voiceover is media like any other, and its intent
 is the words to be spoken:
 
-  <audio id="vo" data-start="0.5" data-duration="8"
+  <audio id="vo" data-start="0.5" data-duration="8" data-media-voice="female"
          data-media="voice" data-media-intent="Hit the 2 PM wall? Not any more."></audio>
+
+A voiceover takes the same data-media-voice as an avatar — "male", "female",
+optionally with a language — and without one it is read by the default voice,
+whoever that is. Say which when the film has a narrator the viewer will
+picture.
 
 For word-synced captions against it, add an empty container pointing at that
 audio by id. It is filled with one timed span per word, from a real

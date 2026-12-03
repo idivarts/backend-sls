@@ -106,6 +106,9 @@ var curatedToolLabels = map[string]string{
 	"generate_image":            "Generating an image…",
 	"generate_music":            "Composing music…",
 	"generate_voiceover":        "Recording the voiceover…",
+	// "Reading your voices…" is what the fallback makes of this, and they
+	// are not the brand's voices — they are HeyGen's catalogue.
+	"search_voices": "Listening for the right voice…",
 }
 
 // humanizeToolName turns a snake_case tool name into a friendly progress phrase
