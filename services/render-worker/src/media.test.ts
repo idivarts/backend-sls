@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { applyEdits, findElements, removeAttribute, setAttribute } from "./html-edit";
 import { stripPlayerRuntime } from "./hyperframes";
 import {
@@ -10,6 +14,7 @@ import {
     readDeclarations,
     soundDeclaration,
     soundDeclarations,
+    resolveProjectMedia,
     durationSeconds,
     startSeconds,
     transcriptPathFromJSON,
@@ -648,5 +653,51 @@ describe("soundDeclarations, over a whole film", () => {
             soundDeclarations(`<audio id="s" src="a.wav" data-media="bgm" data-media-intent="lo-fi"></audio>`),
             []
         );
+    });
+});
+
+// ⚠️ A fix below a return it never reaches is not a fix.
+//
+// The avatar generated, the film was refused for want of data-has-audio,
+// the attribute-writing pass shipped — and the SAME refusal came back on
+// the next run. A film whose media is all resolved has no declarations and
+// no caption tracks, so resolveProjectMedia returned at the top and never
+// looked at the document at all. Measured twice on dev, with the same
+// message both times.
+//
+// This is the only path that matters for a stuck film: the generation is
+// paid for and will never run again, so if this run does not repair the
+// document, nothing will.
+describe("a film whose media is all already resolved", () => {
+    async function project(index: string) {
+        const dir = await mkdtemp(join(tmpdir(), "media-"));
+        await writeFile(join(dir, "index.html"), index, "utf8");
+        return dir;
+    }
+
+    const RESOLVED_AVATAR = `<div id="root" data-composition-id="main" data-duration="10">
+      <video data-media-resolved=".media/video/avatar_001.mp4" src=".media/video/avatar_001.mp4"
+             id="founder-talk" class="clip" data-start="4" data-duration="6" data-media="avatar"
+             data-media-photo="assets/upload-1.jpg" data-media-intent="Hey, I am Rahul"></video>
+    </div>`;
+
+    it("still declares the sound of a clip that was generated earlier", async () => {
+        const dir = await project(RESOLVED_AVATAR);
+        const out = await resolveProjectMedia(dir);
+        assert.equal(out.changed, true, "the document had to be repaired");
+        assert.match(await readFile(join(dir, "index.html"), "utf8"), /data-has-audio="true"/);
+        // Nothing was fetched: there was nothing left to fetch.
+        assert.equal(out.found, 0);
+        assert.equal(out.resolved, 0);
+    });
+
+    it("leaves a film that needs nothing completely alone", async () => {
+        const dir = await project(
+            `<div id="root"><img id="hero" src="a.png" data-media-resolved="a.png" data-media="image" data-media-intent="ice" /></div>`
+        );
+        const before = await readFile(join(dir, "index.html"), "utf8");
+        const out = await resolveProjectMedia(dir);
+        assert.equal(out.changed, false);
+        assert.equal(await readFile(join(dir, "index.html"), "utf8"), before);
     });
 });
