@@ -728,18 +728,6 @@ functions:
   t_websocket:
     handler: functions/websocket/main.go
     environment:
-      # The AI design loop renders the design it just authored and looks at the
-      # frames before telling the user it is ready — see pkg/designpreview. The
-      # whole loop runs inside this lambda, so this is the function that needs it.
-      #
-      # The name is spelled out rather than Ref'd on purpose: a Ref would put
-      # this function behind the preview function in the dependency graph, and
-      # the preview function is already behind the shared execution role that
-      # grants this one permission to invoke it.
-      #
-      # Unset ⇒ pkg/designpreview reports "not configured" and the model is told
-      # to carry on without looking, rather than the turn failing.
-      DESIGN_PREVIEW_FUNCTION: ${self:service}-${sls:stage}-render_preview
       # Design Studio v3's chat runs here (internal/websocket receive.go →
       # ai.HandleWS), and its start_design_authoring tool queues the film.
       # See the note on trendly_ai_apis: this is the function the studio's
@@ -857,6 +845,16 @@ functions:
   # the same memory: a cold 1 GB function would spend longer booting the browser
   # than rendering the frames.
   render_preview:
+    # ⚠️ ORPHANED. Its only caller was pkg/designpreview, which v2's design
+    # scorer used to look at a content's HTML design before judging it. Both
+    # are gone, so nothing invokes this function and no env var points at it
+    # any more. It is left standing deliberately rather than removed in a
+    # cleanup change: it is a CONTAINER function with a resources.extensions
+    # override, an IAM invoke statement and an ECR image, and unpicking all
+    # four belongs in a change whose deploy is the thing being watched. Delete
+    # it, its extensions block, the IAM statement at the top of this file and
+    # src/preview.ts together.
+    #
     # Container function — see render_image above for why `runtime` is declared.
     runtime: nodejs20.x
     image:

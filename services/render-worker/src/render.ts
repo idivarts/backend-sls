@@ -20,7 +20,6 @@
  */
 import { closeBrowser, getBrowser } from "./browser";
 import { config } from "./config";
-import { renderComposition } from "./composition";
 import { extractFrame } from "./frame";
 import { ingestVideo } from "./ingest";
 import { captureSlides } from "./image";
@@ -36,20 +35,9 @@ import {
     setDesignV3PreviewProgress,
     setDesignV3Progress,
     setDesignV3Result,
-    getComposition,
-    getContentAudio,
     getRevision,
-    getStudioForRender,
-    markFailed,
-    markStarted,
-    markStudioRenderAlreadyDone,
-    markStudioRenderFailed,
-    markStudioRenderStarted,
     recordFrameAsset,
     setIngest,
-    setProgress,
-    setResult,
-    setStudioRenderResult,
 } from "./firestore";
 import { renderFailed, renderSucceeded } from "./metrics";
 import { makeThumbnail } from "./thumbnail";
@@ -118,22 +106,21 @@ async function withJobTimeout<T>(work: Promise<T>, revisionId: string): Promise<
     }
 }
 
-/** Which document this job reports into. */
-function jobTarget(job: RenderJob): RenderTarget {
-    return {
-        brandId: job.brandId,
-        contentId: job.contentId,
-        revisionId: job.revisionId,
-        kind: job.docType === "composition" ? "composition" : "design",
-    };
-}
-
 export async function runJob(job: RenderJob): Promise<void> {
-    // v3 is handled before anything else, because every path below assumes a
-    // CONTENT-SCOPED target: jobTarget() builds brands/{b}/contents/{c}/… and
-    // a v3 design has no contentId at all. Falling through would write the
-    // failure to brands/{b}/contents//designs/{id} — an invalid path, so the
-    // error handler itself would throw and the real reason would be lost.
+    // ── Four job types, and none of them is content-scoped ──────────────
+    //
+    // There used to be three more — `design`, `composition` and `studio` —
+    // and they are why this function had a two-layer shape: they reported
+    // into a document under a CONTENT (brands/{b}/contents/{c}/…), so a
+    // `jobTarget()` was built up front and a `runJobInner` wrapped them to
+    // mark that target failed. v3 had to be intercepted before all of it,
+    // because a film has no contentId and falling through wrote failures to
+    // brands/{b}/contents//designs/{id} — an invalid path, so the error
+    // handler threw and the real reason was lost.
+    //
+    // All three are retired with v2. What is left reports into its own
+    // document and marks its own failures, so the wrapper has nothing to
+    // wrap and the interception has nothing to intercept.
     if (job.docType === "hfdesign") {
         await runHyperframesDesignJob(job);
         return;
@@ -142,308 +129,56 @@ export async function runJob(job: RenderJob): Promise<void> {
         await runHyperframesPreviewJob(job);
         return;
     }
-    try {
-        await withJobTimeout(runJobInner(job), job.revisionId);
-    } catch (err) {
-        // runJobInner marks its own failures, but the ceiling fires OUTSIDE it,
-        // so without this the revision would sit in "rendering" until the
-        // reconcile cron swept it 45 minutes later.
-        if (err instanceof Error && err.message.startsWith("render timeout")) {
-            await markFailed(jobTarget(job), userFacing(err)).catch(() => undefined);
-        }
-        throw err;
+    if (job.docType === "ingest") {
+        await runMediaJob(job, () => runIngestJob(job));
+        return;
     }
+    if (job.docType === "frame") {
+        await runMediaJob(job, () => runFrameJob(job));
+        return;
+    }
+    // Not a default-to-something: an unknown type is a deploy skew (a newer
+    // producer, an older worker), and guessing which job was meant would
+    // spend real compute on the wrong one.
+    throw new Error(`render: unknown job type ${job.docType}`);
 }
 
-async function runJobInner(job: RenderJob): Promise<void> {
-    const target = jobTarget(job);
+/**
+ * The ceiling and the metric, for the two jobs that have neither of their own.
+ *
+ * ⚠️ BOTH OF THESE WERE INHERITED, and that is why this function exists. The
+ * v2 job types reported into a document under a content, so they shared a
+ * `runJobInner` that wrapped everything in `withJobTimeout` and emitted
+ * `renderFailed` from one catch. Ingest and frame rode along inside it.
+ * Deleting the v2 types took the wrapper with them and would have quietly
+ * taken the ceiling and the metric off these two as well.
+ *
+ * The ceiling matters most for ingest: an ffmpeg read of a large or
+ * slow-serving source can hang, and without this it runs until Batch or
+ * Lambda kills it from outside — which skips the teardown that unwedges a
+ * warm browser. The metric matters because these fail in a way the user only
+ * sees one asset at a time; without it a systemic failure never shows as a
+ * spike.
+ *
+ * It deliberately does NOT mark a document. `runIngestJob` reports through
+ * `failIngest`, and a frame job has no document of its own — the old shared
+ * catch marked one anyway, writing a failure to
+ * `brands/{b}/contents/{c}/designs/{mediaId}` with a media id where a design
+ * revision belonged.
+ */
+async function runMediaJob(job: RenderJob, work: () => Promise<void>): Promise<void> {
     const startedAt = Date.now();
-
     try {
-        if (job.docType === "ingest") {
-            await runIngestJob(job);
-            return;
-        }
-        if (job.docType === "frame") {
-            await runFrameJob(job);
-            return;
-        }
-        if (job.docType === "studio") {
-            await runStudioJob(job, startedAt);
-            return;
-        }
-        if (job.docType === "composition") {
-            await runCompositionJob(job, target, startedAt);
-            return;
-        }
-        await runDesignJob(job, target, startedAt);
+        await withJobTimeout(work(), job.revisionId);
     } catch (err) {
-        console.error(`[render] ${job.revisionId} failed:`, err);
         renderFailed({
             docType: job.docType,
             durationMs: Date.now() - startedAt,
             revisionId: job.revisionId,
             reason: err instanceof Error ? err.message : String(err),
         });
-        await markFailed(target, userFacing(err)).catch(() => undefined);
         throw err;
     }
-}
-
-/** An authored timeline. */
-async function runCompositionJob(
-    job: RenderJob,
-    target: RenderTarget,
-    startedAt: number
-): Promise<void> {
-    const { brandId, contentId, revisionId } = job;
-
-    const stored = await getComposition(brandId, contentId, revisionId);
-    if (!stored) throw new Error(`composition ${revisionId} not found`);
-
-    // A duplicate queue delivery must not re-render (or re-charge). Only an
-    // explicit force re-renders something already done.
-    if (stored.renderUrl && !job.force) {
-        console.log(`[render] ${revisionId} already rendered, skipping`);
-        return;
-    }
-
-    await markStarted(target, job.jobId);
-    const audio = await getContentAudio(brandId, contentId);
-    const browser = await getBrowser();
-
-    const { mp4, poster } = await renderComposition({
-        browser,
-        composition: stored.composition,
-        loadRevision: async (designRevisionId) => {
-            const revision = await getRevision(brandId, contentId, designRevisionId);
-            if (!revision) throw new Error(`design revision ${designRevisionId} not found`);
-            if (!revision.html) throw new Error(`design revision ${designRevisionId} has no html`);
-            return { html: revision.html, width: revision.width, height: revision.height };
-        },
-        audio,
-        onProgress: (f) => void setProgress(target, f).catch(() => undefined),
-    });
-
-    const videoUrl = await upload(mp4, "mp4", "video/mp4");
-    const posterUrl = poster.length ? await upload(poster, "png", "image/png") : undefined;
-
-    await setResult(target, [videoUrl], "video", posterUrl, config.scale);
-    renderSucceeded({
-        docType: "composition",
-        durationMs: Date.now() - startedAt,
-        outputs: 1,
-        bytes: mp4.length,
-        revisionId,
-    });
-}
-
-/** A design revision: one MP4 for a video, one PNG per slide for an image. */
-async function runDesignJob(job: RenderJob, target: RenderTarget, startedAt: number): Promise<void> {
-    const { brandId, contentId, revisionId } = job;
-
-    const revision = await getRevision(brandId, contentId, revisionId);
-    if (!revision) throw new Error(`revision ${revisionId} not found`);
-    if (!revision.html) throw new Error(`revision ${revisionId} has no html`);
-
-    if (revision.renderUrl && !job.force) {
-        console.log(`[render] ${revisionId} already rendered, skipping`);
-        return;
-    }
-
-    await markStarted(target, job.jobId);
-
-    if (job.docType === "video") {
-        const audio = await getContentAudio(brandId, contentId);
-        const browser = await getBrowser();
-
-        // The implicit composition. Its durationMs only has to be positive for
-        // validation — the passthrough reads the design's own measurement for
-        // the real length, exactly as the pre-composition path did.
-        const composition = compositionFromDesign({
-            revisionId,
-            width: revision.width,
-            height: revision.height,
-            fps: config.fps,
-            durationMs: revision.durationMs ?? 0,
-        });
-
-        const { mp4, poster } = await renderComposition({
-            browser,
-            composition,
-            loadRevision: async () => ({
-                html: revision.html,
-                width: revision.width,
-                height: revision.height,
-            }),
-            audio,
-            onProgress: (f) => void setProgress(target, f).catch(() => undefined),
-        });
-
-        const videoUrl = await upload(mp4, "mp4", "video/mp4");
-        const posterUrl = poster.length ? await upload(poster, "png", "image/png") : undefined;
-
-        await setResult(target, [videoUrl], "video", posterUrl, config.scale);
-        renderSucceeded({
-            docType: "video",
-            durationMs: Date.now() - startedAt,
-            outputs: 1,
-            bytes: mp4.length,
-            revisionId,
-        });
-        return;
-    }
-
-    const browser = await getBrowser();
-    const loaded = await loadDesign(browser, revision.html, revision.width, revision.height);
-    try {
-        const slides = await captureSlides(loaded.page, (done, total) =>
-            void setProgress(target, done / total).catch(() => undefined)
-        );
-        if (!slides.length) throw new Error("the design produced no slides");
-
-        const urls: string[] = [];
-        const thumbUrls: (string | undefined)[] = [];
-        for (const png of slides) {
-            urls.push(await upload(png, "png", "image/png"));
-            const thumb = await makeThumbnail(png);
-            thumbUrls.push(thumb ? await upload(thumb, "webp", "image/webp") : undefined);
-        }
-
-        await setResult(target, urls, "image", undefined, config.scale, thumbUrls);
-        renderSucceeded({
-            docType: "image",
-            durationMs: Date.now() - startedAt,
-            outputs: urls.length,
-            bytes: slides.reduce((n, b) => n + b.length, 0),
-            revisionId,
-        });
-    } finally {
-        await loaded.close();
-    }
-}
-
-/**
- * Ingest one uploaded video: measure it, pull a poster, sample frames.
- *
- * Reports its own failure onto the asset rather than only throwing. Footage is
- * usable without ingest — it can still be trimmed and placed by hand — so a
- * failed ingest must degrade to "we could not read this one" rather than
- * looking like a lost upload.
- */
-/**
- * Render a Design Studio.
- *
- * The studio is CONVERTED into a Composition and handed to the existing
- * renderer. `studioToComposition` is shared with the app, so the timeline the
- * user scrubbed and the one that encodes are the same arithmetic — including
- * how much time a transition takes off its two neighbours.
- *
- * ⚠️ A non-empty `problems` list REFUSES the render rather than rendering what
- * it can. A layered scene cannot export yet (a composition clip is one
- * full-frame source with no concept of a slot), and rendering only the base
- * layer would publish something nobody approved. The backend checks the same
- * conditions before charging; this is the backstop for a studio edited between
- * the request and the job starting.
- */
-async function runStudioJob(job: RenderJob, startedAt: number): Promise<void> {
-    const { brandId, contentId } = job;
-    const studioId = job.studioId ?? job.revisionId;
-    if (!studioId) throw new Error("a studio job needs a studio id");
-
-    const loaded = await getStudioForRender(brandId, contentId, studioId);
-    if (!loaded) throw new Error(`studio ${studioId} not found`);
-
-    // A duplicate queue delivery must not re-render, or re-charge. But it must
-    // also not leave the studio claiming to be working: the caller marks it
-    // `queued` before dispatching, so returning here without settling the
-    // status stranded it on "queued" with a finished video beside it.
-    if (loaded.studio.renderUrl && !job.force) {
-        console.log(`[render] studio ${studioId} already rendered, skipping`);
-        await markStudioRenderAlreadyDone(brandId, contentId, studioId).catch(() => undefined);
-        return;
-    }
-
-    const { composition, audio: studioAudio, problems, notes } = studioToComposition(
-        loaded.studio as never,
-        loaded.scenes as never,
-        loaded.media
-    );
-    if (problems.length) {
-        // The user's own words back, not a stack trace: the first problem is
-        // the one to fix, and listing all of them turns a fixable state into a
-        // wall of text.
-        await markStudioRenderFailed(brandId, contentId, studioId, problems[0]);
-        throw new Error(`studio ${studioId} is not renderable: ${problems.join("; ")}`);
-    }
-    if (notes.length) console.log(`[render] studio ${studioId}: ${notes.join(" ")}`);
-
-    await markStudioRenderStarted(brandId, contentId, studioId, job.jobId);
-    const browser = await getBrowser();
-
-    const { mp4, poster } = await renderComposition({
-        browser,
-        composition,
-        // A studio scene carries its HTML on the layer rather than in a
-        // `designs` revision, so the synthetic id is resolved from the scenes
-        // already in hand. An ordinary revision id still falls through to
-        // Firestore, which is what lets a studio mix in an older design.
-        loadRevision: async (ref) => {
-            const parsed = parseSceneHtmlRef(ref);
-            if (parsed) {
-                const scene = loaded.scenes[parsed.sceneId] as
-                    | { layers?: { kind?: string; html?: string }[] }
-                    | undefined;
-                const layers = scene?.layers ?? [];
-                const { width, height } = loaded.studio;
-                // A STACK is composed into one document, by the same shared
-                // function the conversion vetted it with — so the layout the
-                // export draws is the layout the preview measured. A single
-                // html layer still takes its own html verbatim: composing it
-                // would wrap a document that is already a whole document.
-                if (layers.length > 1) {
-                    return {
-                        html: composeStackHtml(layers as never, loaded.media, width, height),
-                        width,
-                        height,
-                    };
-                }
-                const html = layers.find((l) => l.kind === "html")?.html;
-                if (!html) throw new Error(`scene ${parsed.sceneId} has no html`);
-                return { html, width, height };
-            }
-            const revision = await getRevision(brandId, contentId, ref);
-            if (!revision?.html) throw new Error(`design revision ${ref} has no html`);
-            return { html: revision.html, width: revision.width, height: revision.height };
-        },
-        // The studio's own sound wins outright. The content-level soundtrack
-        // is only consulted when the studio declares none at all — it belongs
-        // to the OLD design stage, which has its own audio panel, and a studio
-        // that has been given a bed must not also inherit one the user set
-        // somewhere else. (That fallback goes away with the old stage.)
-        audio: loaded.hasOwnAudio ? studioAudio : await getContentAudio(brandId, contentId),
-    });
-
-    const videoUrl = await upload(mp4, "mp4", "video/mp4");
-    const posterUrl = poster.length ? await upload(poster, "png", "image/png") : undefined;
-
-    const measured = measureComposition(composition);
-    await setStudioRenderResult(
-        brandId,
-        contentId,
-        studioId,
-        videoUrl,
-        posterUrl,
-        measured.clips.length,
-        measured.totalMs
-    );
-    renderSucceeded({
-        docType: "studio",
-        durationMs: Date.now() - startedAt,
-        outputs: 1,
-        bytes: mp4.length,
-        revisionId: studioId,
-    });
 }
 
 /**
