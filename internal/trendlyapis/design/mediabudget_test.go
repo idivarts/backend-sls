@@ -85,7 +85,6 @@ func TestATinyCeilingDegradesToFreeOnly(t *testing.T) {
 	}
 }
 
-
 // The ceiling has to cover what a film can legitimately need, not what the
 // first clip anyone measured happened to cost.
 //

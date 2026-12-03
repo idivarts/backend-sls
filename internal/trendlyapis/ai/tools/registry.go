@@ -66,6 +66,7 @@ var registry = []Registered{
 	searchMedia(),
 	footageLibrary(),
 	generatedAssets(),
+	searchVoices(),
 
 	// Ops & scheduling intelligence
 	publishFailures(),

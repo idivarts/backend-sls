@@ -9,6 +9,7 @@ import { applyEdits, findElements, removeAttribute, setAttribute } from "./html-
 import { stripPlayerRuntime } from "./hyperframes";
 import {
     captionSpans,
+    declarationKey,
     cliFailure,
     pathFromResolveJSON,
     readDeclarations,
@@ -18,6 +19,7 @@ import {
     durationSeconds,
     startSeconds,
     transcriptPathFromJSON,
+    voiceChanged,
     voiceIdFromEntity,
     wordsFromTranscribeJSON,
 } from "./media";
@@ -371,6 +373,40 @@ describe("a declaration that has already been served", () => {
     });
 });
 
+describe("a clip whose voice was changed", () => {
+    const made = (voice: string, used: string) =>
+        `<video id="host" data-media="avatar" data-media-photo="assets/p.jpg"
+            data-media-intent="Hello" data-media-voice="${voice}" data-media-voice-used="${used}"
+            data-media-resolved=".media/video/avatar_001.mp4" src=".media/video/avatar_001.mp4"></video>`;
+
+    it("is made again, because the file it has was spoken by the old voice", () => {
+        const found = readDeclarations(made("910d15fbaf0c43edb2df86d64c4dfeff", "male"));
+        assert.equal(found.length, 1);
+        assert.equal(found[0].voice, "910d15fbaf0c43edb2df86d64c4dfeff");
+        assert.equal(voiceChanged(findElements(made("x", "male"), (e) => e.attrs["id"] === "host")[0]), true);
+    });
+
+    it("is left alone when the voice is the one that spoke it", () => {
+        assert.deepEqual(readDeclarations(made("male", "male")), []);
+    });
+
+    // ⚠️ The expensive mistake this prevents: every avatar made before
+    // data-media-voice-used existed has a voice and no record of it, and
+    // calling those stale would re-charge HeyGen for work already paid for,
+    // on the next preview of a film nobody touched.
+    it("leaves a clip made before this existed exactly as it is", () => {
+        const old = `<video id="host" data-media="avatar" data-media-photo="assets/p.jpg"
+            data-media-intent="Hello" data-media-voice="English"
+            data-media-resolved=".media/video/avatar_001.mp4" src=".media/video/avatar_001.mp4"></video>`;
+        assert.deepEqual(readDeclarations(old), []);
+        assert.equal(voiceChanged(findElements(old, (e) => e.attrs["id"] === "host")[0]), false);
+    });
+
+    it("is not stale over whitespace alone", () => {
+        assert.deepEqual(readDeclarations(made("male", " male ")), []);
+    });
+});
+
 describe("a caption track follows its voiceover", () => {
     // What marks a track done is the AUDIO it was built from, not the
     // absence of an attribute. The first version removed data-captions
@@ -644,7 +680,9 @@ describe("soundDeclarations, over a whole film", () => {
         const fresh = `<video id="f" data-start="0" data-duration="6" data-media="avatar"
                data-media-intent="Hey, I am Rahul"></video>`;
         assert.deepEqual(soundDeclarations(fresh), [], "nothing to play yet");
-        const key = `avatar\u0000Hey, I am Rahul\u0000`;
+        // Through declarationKey rather than spelled out: the two must agree,
+        // and a key written by hand here is one that can agree by accident.
+        const key = declarationKey({ type: "avatar", intent: "Hey, I am Rahul" });
         assert.equal(soundDeclarations(fresh, new Set([key])).length, 1);
     });
 
@@ -699,5 +737,37 @@ describe("a film whose media is all already resolved", () => {
         const out = await resolveProjectMedia(dir);
         assert.equal(out.changed, false);
         assert.equal(await readFile(join(dir, "index.html"), "utf8"), before);
+    });
+});
+
+describe("declarationKey", () => {
+    it("is one request however many elements ask for it", () => {
+        assert.equal(
+            declarationKey({ type: "bgm", intent: "upbeat lo-fi" }),
+            declarationKey({ type: "BGM", intent: " upbeat lo-fi " })
+        );
+    });
+
+    // ⚠️ The collision this closes: the key used to be type + intent +
+    // entity, so a line said twice in two voices was ONE request — the
+    // second clip was handed the first one's recording and then stamped as
+    // served, which made it unfixable.
+    it("tells two voices of the same line apart", () => {
+        const male = declarationKey({ type: "avatar", intent: "Hello", voice: "male" });
+        const female = declarationKey({ type: "avatar", intent: "Hello", voice: "female" });
+        assert.notEqual(male, female);
+        assert.notEqual(male, declarationKey({ type: "avatar", intent: "Hello" }));
+    });
+});
+
+// ⚠️ And the photograph: an avatar IS this person, so the same line from two
+// faces is two clips. Keyed without it, the second face was handed the first
+// one's video — the wrong person, saying the right words.
+describe("declarationKey, over two faces", () => {
+    it("tells two photographs of the same line apart", () => {
+        assert.notEqual(
+            declarationKey({ type: "avatar", intent: "Welcome", photo: "assets/upload-1.jpg" }),
+            declarationKey({ type: "avatar", intent: "Welcome", photo: "assets/upload-2.jpg" })
+        );
     });
 });

@@ -158,7 +158,6 @@ func TestTheContractsAvatarDeclaresItsSound(t *testing.T) {
 	}
 }
 
-
 // A timed <video> may not live inside a timed scene.
 //
 // ── Why this is pinned ───────────────────────────────────────────────────
@@ -187,5 +186,43 @@ func TestTheContractKeepsATimedVideoOutOfATimedScene(t *testing.T) {
 	// photograph in it nests one, and they pass.
 	if !strings.Contains(c, "An <img> has no source timeline") {
 		t.Error("the contract does not say images are still nested, so the model will hoist them too")
+	}
+}
+
+// A language is not a voice.
+//
+// ── Why this is pinned ───────────────────────────────────────────────────
+// The first working talking photo on dev (3 December 2026) was a man, and
+// he spoke as a woman. Nothing failed: the film said
+// data-media-voice="English", which this contract had offered as one of the
+// two things that attribute takes, and `media-use` reads a language as
+// "HeyGen's FIRST public voice in it" — Leanne, female. Every avatar in
+// every film, whoever was in the picture, was Leanne.
+//
+// The other thing it offered — "a HeyGen voice id" — was a field nothing
+// could fill, because no catalogue was ever in front of the model. So the
+// contract now asks for the voice in WORDS, which the worker searches
+// (services/render-worker/src/voices.ts), and the chat has search_voices
+// for picking a specific one.
+func TestTheContractAsksWhoTheAvatarSoundsLike(t *testing.T) {
+	c := AuthoringContract
+
+	// The example is what gets copied, so the example must carry a register.
+	block := c[strings.Index(c, `<video id="founder"`):]
+	block = block[:strings.Index(block, "</video>")]
+	if !strings.Contains(block, `data-media-voice="male"`) {
+		t.Errorf("the avatar example names no register:\n  %s", strings.Join(strings.Fields(block), " "))
+	}
+
+	// And the trap in words, because a model that writes its own element
+	// will otherwise reach for the language it knows the film is in.
+	for _, marker := range []string{
+		`A language on its own ("English") is NOT a voice`,
+		"searched against HeyGen's catalogue",
+		"register, because that is the part that must not be guessed",
+	} {
+		if !strings.Contains(c, marker) {
+			t.Errorf("the contract never says %q, so a language will be written again", marker)
+		}
 	}
 }

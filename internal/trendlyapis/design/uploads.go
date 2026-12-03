@@ -78,7 +78,26 @@ func buildUploads(ctx context.Context, urls []string) *uploadSet {
 		return nil
 	}
 
-	firstPath := files[0].Path
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
+	return &uploadSet{Prompt: uploadsPrompt(paths), Files: files}
+}
+
+// uploadsPrompt is what the attachments add to the authoring prompt.
+//
+// Separate from the fetching so it can be tested: this text has shipped a
+// stale example twice — once with no data-has-audio, which the gate refused
+// AFTER the generation had been paid for, and once with no voice, which cast
+// a man as a woman. A prompt nothing can assert on drifts away from the
+// contract it is paraphrasing.
+func uploadsPrompt(paths []string) string {
+	firstPath := paths[0]
+	lines := make([]string, 0, len(paths))
+	for _, p := range paths {
+		lines = append(lines, "  "+p)
+	}
 
 	var sb strings.Builder
 	sb.WriteString("\n\nTHE USER'S OWN PICTURES — THE FILM MUST USE THEM\n")
@@ -100,11 +119,22 @@ func buildUploads(ctx context.Context, urls []string) *uploadSet {
 		"the line:\n\n" +
 		"  <video id=\"speaker\" class=\"clip\" data-start=\"0\" data-duration=\"6\"\n" +
 		"         data-media=\"avatar\" data-media-photo=\"" + firstPath + "\"\n" +
+		"         data-media-voice=\"male\" data-has-audio=\"true\" data-track-index=\"1\"\n" +
 		"         data-media-intent=\"the exact words they should say\"></video>\n\n" +
 		"That is a person speaking. A still of them with a voiceover over it is a " +
-		"slideshow, and is not what was asked for.\n")
+		"slideshow, and is not what was asked for.\n\n" +
+		"It goes DIRECTLY UNDER THE ROOT, beside the scenes — never inside a " +
+		"<section> that has its own data-start — and data-has-audio=\"true\" is " +
+		"required, because the person is talking.\n\n" +
+		"⚠️ data-media-voice is the one attribute whose default is WRONG. Left off " +
+		"— or set to a language — the clip is read by whichever voice HeyGen lists " +
+		"first, which is one particular woman, whoever is in the picture. If the " +
+		"brief names a voice id (32 hex characters), use it exactly as written. " +
+		"If it says who is speaking, write the register: \"male\" or \"female\", " +
+		"and add words if the brief gives you any — \"warm deep indian male\" is " +
+		"searched against HeyGen's catalogue and gets a voice that fits.\n")
 
-	return &uploadSet{Prompt: sb.String(), Files: files}
+	return sb.String()
 }
 
 // unusedUploads is the finding for a film that ignored the user's pictures,
