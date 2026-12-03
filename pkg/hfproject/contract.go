@@ -123,7 +123,7 @@ and the intent is the LINE THEY SAY, word for word:
 
   <video id="founder" class="clip" data-start="0" data-duration="6"
          data-media="avatar" data-media-photo="assets/upload-1.jpg"
-         data-media-voice="English"
+         data-media-voice="English" data-has-audio="true"
          data-media-intent="Hey, I am Rahul. Founder and CEO of Trendly"></video>
 
 Use this whenever someone asks to make a person talk, rather than placing the
@@ -132,6 +132,9 @@ voiceover is a slideshow, and what they asked for was the person speaking.
 data-media-photo is REQUIRED and must name a real file in the project — an
 avatar with no photograph is ignored, because the whole point is that person.
 data-media-voice is optional and takes a language or a HeyGen voice id.
+data-has-audio="true" is REQUIRED on an avatar: the person is talking, so the
+clip has sound, and check refuses a timed <video> that says neither
+data-has-audio nor muted.
 
 EVERY <audio> AND <video> NEEDS data-start AND data-duration, in seconds, even
 when it runs the whole film — use the root's duration for a score that does.
