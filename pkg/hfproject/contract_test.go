@@ -157,3 +157,35 @@ func TestTheContractsAvatarDeclaresItsSound(t *testing.T) {
 		t.Error("the contract shows the attribute but never says it is required")
 	}
 }
+
+
+// A timed <video> may not live inside a timed scene.
+//
+// ── Why this is pinned ───────────────────────────────────────────────────
+// Rule 2 tells the model that every timed element goes INSIDE a scene, and
+// for text and images that is right. A <video> is the exception, because it
+// carries a source timeline of its own: check refuses it with
+//
+//	<video> with data-start is nested inside <section id="founder"> which
+//	also has data-start
+//
+// and explains that the frame extractor reads the video's data-start as an
+// offset into the FILE while the wrapper decides visibility. Measured on
+// dev, on the run straight after the avatar's audio was fixed — the film a
+// model would naturally build, scene by scene, cannot hold an avatar.
+func TestTheContractKeepsATimedVideoOutOfATimedScene(t *testing.T) {
+	c := AuthoringContract
+	if !strings.Contains(c, "A TIMED <video> GOES DIRECTLY UNDER THE ROOT") {
+		t.Fatal("the contract never says where a timed video goes, and rule 2 sends it into a scene")
+	}
+	// Rule 2 is the thing being excepted, so the exception has to name it:
+	// a model reading two rules that contradict each other picks one.
+	if !strings.Contains(c, "rule 2 does not apply") {
+		t.Error("the exception does not say which rule it is an exception to")
+	}
+	// And an <img> must NOT be swept up in it — every scene with a
+	// photograph in it nests one, and they pass.
+	if !strings.Contains(c, "An <img> has no source timeline") {
+		t.Error("the contract does not say images are still nested, so the model will hoist them too")
+	}
+}

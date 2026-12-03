@@ -136,6 +136,17 @@ data-has-audio="true" is REQUIRED on an avatar: the person is talking, so the
 clip has sound, and check refuses a timed <video> that says neither
 data-has-audio nor muted.
 
+A TIMED <video> GOES DIRECTLY UNDER THE ROOT, beside the scenes and the
+score — NEVER inside a <section> that has its own data-start. This is the
+one place rule 2 does not apply, and check refuses the nesting: a video
+carries its own source timeline, so the frame extractor reads its data-start
+as an offset into the FILE while the wrapper's window decides when it is
+visible, and the two disagree — wrong frames, then the clip vanishing
+partway through its slot. An <img> has no source timeline and may be nested
+as usual. To put words over a talking head, give the <video> and the text
+the same data-start and data-duration and leave them siblings at the root,
+with the text on a higher data-track-index.
+
 EVERY <audio> AND <video> NEEDS data-start AND data-duration, in seconds, even
 when it runs the whole film — use the root's duration for a score that does.
 check refuses untimed media the moment it has a file to play, because nothing
