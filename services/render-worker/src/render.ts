@@ -130,17 +130,55 @@ export async function runJob(job: RenderJob): Promise<void> {
         return;
     }
     if (job.docType === "ingest") {
-        await runIngestJob(job);
+        await runMediaJob(job, () => runIngestJob(job));
         return;
     }
     if (job.docType === "frame") {
-        await runFrameJob(job);
+        await runMediaJob(job, () => runFrameJob(job));
         return;
     }
     // Not a default-to-something: an unknown type is a deploy skew (a newer
     // producer, an older worker), and guessing which job was meant would
     // spend real compute on the wrong one.
     throw new Error(`render: unknown job type ${job.docType}`);
+}
+
+/**
+ * The ceiling and the metric, for the two jobs that have neither of their own.
+ *
+ * ⚠️ BOTH OF THESE WERE INHERITED, and that is why this function exists. The
+ * v2 job types reported into a document under a content, so they shared a
+ * `runJobInner` that wrapped everything in `withJobTimeout` and emitted
+ * `renderFailed` from one catch. Ingest and frame rode along inside it.
+ * Deleting the v2 types took the wrapper with them and would have quietly
+ * taken the ceiling and the metric off these two as well.
+ *
+ * The ceiling matters most for ingest: an ffmpeg read of a large or
+ * slow-serving source can hang, and without this it runs until Batch or
+ * Lambda kills it from outside — which skips the teardown that unwedges a
+ * warm browser. The metric matters because these fail in a way the user only
+ * sees one asset at a time; without it a systemic failure never shows as a
+ * spike.
+ *
+ * It deliberately does NOT mark a document. `runIngestJob` reports through
+ * `failIngest`, and a frame job has no document of its own — the old shared
+ * catch marked one anyway, writing a failure to
+ * `brands/{b}/contents/{c}/designs/{mediaId}` with a media id where a design
+ * revision belonged.
+ */
+async function runMediaJob(job: RenderJob, work: () => Promise<void>): Promise<void> {
+    const startedAt = Date.now();
+    try {
+        await withJobTimeout(work(), job.revisionId);
+    } catch (err) {
+        renderFailed({
+            docType: job.docType,
+            durationMs: Date.now() - startedAt,
+            revisionId: job.revisionId,
+            reason: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+    }
 }
 
 /**
