@@ -84,3 +84,37 @@ func TestATinyCeilingDegradesToFreeOnly(t *testing.T) {
 		t.Fatalf("got %d, expected 0 rather than a rounded-up credit", got)
 	}
 }
+
+
+// The ceiling has to cover what a film can legitimately need, not what the
+// first clip anyone measured happened to cost.
+//
+// ── Both times this was wrong, it was wrong the same way ─────────────────
+// 20 was sized for a picture and refused every avatar. 250 was sized from
+// one nine-word clip (77 credits) and refused the next one measured — 20
+// words at 7.5 seconds, 154 credits, against a per-attempt share of 125.
+// Each time the number came from a sample instead of from the bound.
+//
+// The bound is the film: an avatar runs about 20 credits a second, so a
+// 60-second reel that is nothing but a talking head is ~1230 credits, and
+// ONE attempt must be able to buy it.
+func TestOneAttemptCanBuyAFullLengthTalkingHead(t *testing.T) {
+	const creditsPerSecond = 20.5 // measured: 154 credits for ~7.5s
+	const longestReelSeconds = 60
+	need := int(creditsPerSecond * longestReelSeconds) // ≈ 1230
+
+	got := splitCeiling(defaultDesignCreditCeiling, maxAuthorAttempts)
+	if got < need {
+		t.Fatalf("one attempt may spend %d credits, but a full-length talking head costs about %d; "+
+			"the ceiling refuses a film a user can legitimately ask for", got, need)
+	}
+}
+
+// And the other direction, so the number cannot drift into "no ceiling at
+// all" the next time something is refused. At $4.83 a minute an avatar
+// credit is about $0.0043, so this holds one design under roughly $13.
+func TestTheCeilingStillBoundsOneDesign(t *testing.T) {
+	if defaultDesignCreditCeiling > 3000 {
+		t.Fatalf("a ceiling of %d is no longer bounding anything", defaultDesignCreditCeiling)
+	}
+}

@@ -34,22 +34,33 @@ import (
 // A catalogue search — the common case — costs nothing, so this only ever
 // binds on generation.
 //
-// ── Raised from 20 to 250 on 3 December 2026 ───────────────────────────
-// Twenty was sized when "generated" meant a picture, and it silently made
-// the talking-photo feature impossible: HeyGen prices one avatar at 77
-// credits for nine words (about four seconds, at $4.83 a minute), so
-// EVERY avatar was refused by our own ceiling before it reached the
-// provider. The refusal took 587ms and arrived as pretty-printed JSON
-// whose first line was "{", which is all that was logged.
+// ── Sized for a reel, on 3 December 2026 ───────────────────────────────
+// It was 20, from when "generated" meant a picture, and that silently
+// made the talking-photo feature impossible: every avatar was refused by
+// our own ceiling before it ever reached HeyGen. Raised to 250 the same
+// day — and that was still too small, which is the part worth writing
+// down, because the second number was guessed from the first measurement
+// instead of from the thing being bought.
 //
-// 250 buys one short avatar plus a few images, which is what a film with
-// a person in it actually needs, and is still an order of magnitude below
-// anything that would matter if a job ran away. Roughly $1.07 at the
-// avatar rate.
+// Both measurements, from real runs against the live API:
+//
+//	 9 words, ~4s  →  77 credits
+//	20 words, ~7.5s → 154 credits   (refused at a per-attempt share of 125)
+//
+// So an avatar costs about 20 credits a second, at $4.83 a minute. The
+// right question is not "what does one short clip cost" but "what is the
+// most a legitimate film can need", and that is bounded by the film: a
+// 60-second reel that is nothing but a talking head is ~1230 credits.
+//
+// The per-attempt SHARE has to cover that (see MediaCreditCeilingPerAttempt),
+// so the base is twice it. 2500 ≈ $10.75 for a design in the worst case,
+// and about $0.67 for the 10-second film this was measured on — the
+// ceiling only ever binds a runaway, never a film that is the size it
+// says it is.
 //
 // Lower it without a deploy with DESIGN_MEDIA_CREDIT_CEILING; that is
 // what the override below is for.
-const defaultDesignCreditCeiling = 250
+const defaultDesignCreditCeiling = 2500
 
 // MediaCreditCeiling is what to pass the worker for this org's design.
 //
