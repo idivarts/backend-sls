@@ -41,7 +41,7 @@ const MaxScoreFrames = 6
 
 // ScoreDesignV3 judges a v3 design from the frames its preview captured.
 func ScoreDesignV3(ctx context.Context, brandID, designID, model string) (*ViralityScore, *openrouter.Usage, error) {
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not read the design")
 	}

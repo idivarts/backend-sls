@@ -39,7 +39,7 @@ import (
 func ExecuteDesignPrepareJob(ctx context.Context, msg studiojobs.Message) error {
 	brandID, designID := msg.BrandID, msg.DesignID
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ var assetRef = regexp.MustCompile(`assets/[A-Za-z0-9._/-]+`)
 // film, and failing the preparation over it would replace a typography
 // warning with a hard stop.
 func restoreBrandAssets(ctx context.Context, brandID, designID string) int {
-	d, derr := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, derr := trendlymodels.GetDesign(ctx, brandID, designID)
 	if derr != nil || d == nil || d.ProjectPrefix == "" {
 		return 0
 	}

@@ -220,7 +220,7 @@ func CommitDesignRevision(
 			updates = append(updates, firestore.Update{Path: "clips", Value: rev.Clips})
 		}
 		// An empty previewUrl CLEARS the old one, on the same reasoning as
-		// SetBrandDesignProject: a revision whose player could not be
+		// SetDesignProject: a revision whose player could not be
 		// written must not leave the app playing the previous film.
 		if rev.PreviewURL != "" {
 			updates = append(updates, firestore.Update{Path: "previewUrl", Value: rev.PreviewURL})

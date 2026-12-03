@@ -14,7 +14,7 @@ import (
 // this package that talks to Firestore for real is how the Auth pool got wiped
 // once before. Keep it that way: validation in, I/O out.
 
-func TestCreateBrandDesignRejectsBadInput(t *testing.T) {
+func TestCreateDesignRejectsBadInput(t *testing.T) {
 	ctx := context.Background()
 
 	cases := []struct {
@@ -32,7 +32,7 @@ func TestCreateBrandDesignRejectsBadInput(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := CreateBrandDesign(ctx, tc.brandID, tc.design)
+			_, err := CreateDesign(ctx, tc.brandID, tc.design)
 			if err == nil {
 				t.Fatalf("expected an error, got nil")
 			}
@@ -45,7 +45,7 @@ func TestCreateBrandDesignRejectsBadInput(t *testing.T) {
 
 // A design with no contentId is a standalone design, which is the whole point
 // of v3 — it must not be rejected as invalid input.
-func TestCreateBrandDesignDoesNotRequireAContentID(t *testing.T) {
+func TestCreateDesignDoesNotRequireAContentID(t *testing.T) {
 	d := &Design{Name: "standalone", Format: DesignFormat{Width: 1080, Height: 1920}}
 	if d.ContentID != "" {
 		t.Fatalf("expected no contentId")
@@ -59,29 +59,29 @@ func TestCreateBrandDesignDoesNotRequireAContentID(t *testing.T) {
 				err = nil // reached Firestore, so validation passed
 			}
 		}()
-		return CreateBrandDesign(context.Background(), "b1", d)
+		return CreateDesign(context.Background(), "b1", d)
 	}()
 	if err != nil && strings.Contains(err.Error(), "contentId") {
 		t.Fatalf("validation rejected a standalone design: %v", err)
 	}
 }
 
-func TestGetBrandDesignRejectsEmptyIDs(t *testing.T) {
+func TestGetDesignRejectsEmptyIDs(t *testing.T) {
 	ctx := context.Background()
-	if _, err := GetBrandDesign(ctx, "", "d1"); err == nil {
+	if _, err := GetDesign(ctx, "", "d1"); err == nil {
 		t.Fatal("expected an error for an empty brandID")
 	}
-	if _, err := GetBrandDesign(ctx, "b1", ""); err == nil {
+	if _, err := GetDesign(ctx, "b1", ""); err == nil {
 		t.Fatal("expected an error for an empty designID")
 	}
 }
 
 func TestUnlinkRejectsEmptyIDs(t *testing.T) {
 	ctx := context.Background()
-	if _, err := UnlinkBrandDesignsFromContent(ctx, "", "c1"); err == nil {
+	if _, err := UnlinkDesignsFromContent(ctx, "", "c1"); err == nil {
 		t.Fatal("expected an error for an empty brandID")
 	}
-	if _, err := UnlinkBrandDesignsFromContent(ctx, "b1", ""); err == nil {
+	if _, err := UnlinkDesignsFromContent(ctx, "b1", ""); err == nil {
 		t.Fatal("expected an error for an empty contentID")
 	}
 }
@@ -112,7 +112,7 @@ func TestZeroFPSGetsADefault(t *testing.T) {
 	d := &Design{Format: DesignFormat{Width: 1080, Height: 1080}}
 	func() {
 		defer func() { _ = recover() }()
-		_, _ = CreateBrandDesign(context.Background(), "b1", d)
+		_, _ = CreateDesign(context.Background(), "b1", d)
 	}()
 	if d.Format.FPS != 30 {
 		t.Fatalf("FPS = %d, want the 30 default", d.Format.FPS)
@@ -144,7 +144,7 @@ func TestAQueuedRenderStampsTheClockTheSweepReads(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("Design has no renderStartedAt, so ListStuckBrandDesignRenders can never see anything")
+		t.Fatal("Design has no renderStartedAt, so ListStuckDesignRenders can never see anything")
 	}
 
 	// The queue marker must set it. Read off the update list rather than a
@@ -154,9 +154,9 @@ func TestAQueuedRenderStampsTheClockTheSweepReads(t *testing.T) {
 		t.Skipf("cannot read design.go: %v", err)
 	}
 	fn := string(src)
-	i := strings.Index(fn, "func MarkBrandDesignRenderQueued(")
+	i := strings.Index(fn, "func MarkDesignRenderQueued(")
 	if i < 0 {
-		t.Fatal("MarkBrandDesignRenderQueued is gone; the sweep's clock is never set")
+		t.Fatal("MarkDesignRenderQueued is gone; the sweep's clock is never set")
 	}
 	body := fn[i:]
 	if end := strings.Index(body, "\n}"); end > 0 {
@@ -276,7 +276,7 @@ func TestDesignRecordsWhatTheRenderWasChargedFor(t *testing.T) {
 	}
 }
 
-// ClaimBrandDesignRefund only ever hands the debt to ONE caller. These lock in
+// ClaimDesignRefund only ever hands the debt to ONE caller. These lock in
 // the conditions it checks, which are what stop it paying out when it should
 // not — the transaction itself needs a live Firestore and is covered on dev.
 func TestRefundIsOnlyOwedByAFailedRenderThatWasCharged(t *testing.T) {
@@ -315,7 +315,7 @@ func TestRefundIsOnlyOwedByAFailedRenderThatWasCharged(t *testing.T) {
 // a zero would be dropped by omitempty and read as neither.
 func TestRewritingRefusesAnImpossibleAttempt(t *testing.T) {
 	for _, n := range []int{0, -1} {
-		if err := MarkBrandDesignRewriting(context.Background(), "b", "d", n); err == nil {
+		if err := MarkDesignRewriting(context.Background(), "b", "d", n); err == nil {
 			t.Fatalf("attempt %d was accepted", n)
 		}
 	}

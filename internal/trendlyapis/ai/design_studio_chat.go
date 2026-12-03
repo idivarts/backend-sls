@@ -179,7 +179,7 @@ func runReadHyperframesProject(ctx context.Context, brandID, arguments string) (
 		return jsonResult(map[string]any{"ok": false, "error": "say which design to read"}), nil
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, a.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, a.DesignID)
 	if err != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not read the design"}), nil
 	}
@@ -314,7 +314,7 @@ func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (st
 		return jsonResult(map[string]any{"ok": false, "error": "say which design, and what the film should be"}), nil
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, a.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, a.DesignID)
 	if err != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not read the design"}), nil
 	}
@@ -367,7 +367,7 @@ func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (st
 
 	// Stored with the status rather than only carried on the queue message,
 	// so the app can show what this design was asked to be.
-	if qerr := trendlymodels.QueueBrandDesignAuthoring(ctx, brandID, a.DesignID, brief); qerr != nil {
+	if qerr := trendlymodels.QueueDesignAuthoring(ctx, brandID, a.DesignID, brief); qerr != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not start writing"}), nil
 	}
 	if eerr := studiojobs.Enqueue(studiojobs.Message{
@@ -377,7 +377,7 @@ func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (st
 		Brief:    brief,
 	}); eerr != nil {
 		mysentry.Capture(eerr, map[string]string{"op": "design.chat.author.enqueue", "designId": a.DesignID})
-		_ = trendlymodels.MarkBrandDesignAuthorFailed(ctx, brandID, a.DesignID,
+		_ = trendlymodels.MarkDesignAuthorFailed(ctx, brandID, a.DesignID,
 			"We couldn't start writing this design. Please try again.")
 		return jsonResult(map[string]any{"ok": false, "error": "could not start writing"}), nil
 	}
@@ -412,7 +412,7 @@ func runPrepareDesign(ctx context.Context, brandID, arguments string) (string, e
 		return jsonResult(map[string]any{"ok": false, "error": "say which design to finish"}), nil
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, a.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, a.DesignID)
 	if err != nil {
 		return jsonResult(map[string]any{"ok": false, "error": "could not read the design"}), nil
 	}
@@ -500,7 +500,7 @@ func designStudioBrief(brandID, designID string) string {
 	if brandID == "" || designID == "" {
 		return ""
 	}
-	d, err := trendlymodels.GetBrandDesign(context.Background(), brandID, designID)
+	d, err := trendlymodels.GetDesign(context.Background(), brandID, designID)
 	if err != nil || d == nil {
 		return ""
 	}

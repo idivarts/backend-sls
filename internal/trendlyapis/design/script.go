@@ -89,7 +89,7 @@ func GetDesignScript(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
 		return

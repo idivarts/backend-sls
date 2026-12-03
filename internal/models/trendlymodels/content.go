@@ -401,7 +401,7 @@ func DeleteContentInRange(ctx context.Context, brandID string, start, end int64)
 		// the content is gone and the designs still point at a dead id, and
 		// if the process died in that window they would point at it for ever.
 		// A failure here skips the delete rather than orphaning them.
-		if _, uerr := UnlinkBrandDesignsFromContent(ctx, brandID, doc.Ref.ID); uerr != nil {
+		if _, uerr := UnlinkDesignsFromContent(ctx, brandID, doc.Ref.ID); uerr != nil {
 			continue
 		}
 		if _, e := doc.Ref.Delete(ctx); e == nil {

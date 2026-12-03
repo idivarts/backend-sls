@@ -40,7 +40,7 @@ func ResolveFilmTarget(brandID string, ct *trendlymodels.Content) (*FilmTarget, 
 	// The DESIGN document, not the pointer on the content. The pointer caches
 	// renderUrl for the app to read, and a cache is exactly what must not be
 	// trusted by the thing deciding whether to spend money on a render.
-	d, err := trendlymodels.GetBrandDesign(context.Background(), brandID, ct.DesignV3Ref.DesignID)
+	d, err := trendlymodels.GetDesign(context.Background(), brandID, ct.DesignV3Ref.DesignID)
 	if err != nil || d == nil {
 		return nil, err
 	}

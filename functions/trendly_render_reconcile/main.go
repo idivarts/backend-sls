@@ -67,7 +67,7 @@ const sweepLimit = 500
 func sweep(ctx context.Context, status string, after time.Duration, message string) {
 	cutoff := time.Now().Add(-after).UnixMilli()
 
-	stuck, err := trendlymodels.ListStuckBrandDesignRenders(ctx, status, cutoff, sweepLimit)
+	stuck, err := trendlymodels.ListStuckDesignRenders(ctx, status, cutoff, sweepLimit)
 	if err != nil {
 		log.Printf("render reconcile: %s query failed: %v", status, err)
 		mysentry.Capture(err, map[string]string{
@@ -83,7 +83,7 @@ func sweep(ctx context.Context, status string, after time.Duration, message stri
 		len(stuck), status, after)
 	failed := 0
 	for _, s := range stuck {
-		if markErr := trendlymodels.MarkBrandDesignRenderFailed(ctx, s.BrandID, s.DesignID, message); markErr != nil {
+		if markErr := trendlymodels.MarkDesignRenderFailed(ctx, s.BrandID, s.DesignID, message); markErr != nil {
 			log.Printf("render reconcile: could not fail %s/%s: %v", s.BrandID, s.DesignID, markErr)
 			continue
 		}

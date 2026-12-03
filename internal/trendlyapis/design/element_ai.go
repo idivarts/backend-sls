@@ -109,7 +109,7 @@ func EditDesignElementWithAI(c *gin.Context) {
 		return
 	}
 
-	d, err := trendlymodels.GetBrandDesign(ctx, brandID, designID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
 		return

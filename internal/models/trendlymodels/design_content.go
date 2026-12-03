@@ -12,7 +12,7 @@ import (
 //
 // ── Why the content needs one at all ────────────────────────────────────────
 // The link already existed in the other direction: a Design carries ContentID,
-// and ListBrandDesignsForContent reads it. What was missing is the reverse —
+// and ListDesignsForContent reads it. What was missing is the reverse —
 // nothing on the CONTENT said it had a film, so the content detail page could
 // not show one without a request of its own, and PreviewURL (the page that
 // plays the film before any render, and so the only way an unrendered design
@@ -82,7 +82,7 @@ type DesignContentMirror struct {
 // corrects, and the design itself is intact either way.
 //
 // An EMPTY previewURL clears the key rather than leaving the old one, for the
-// same reason SetBrandDesignProject does: a rewrite whose player could not be
+// same reason SetDesignProject does: a rewrite whose player could not be
 // written must not leave a post playing the film from before it.
 func MirrorDesignToContent(ctx context.Context, brandID, contentID string, m DesignContentMirror) error {
 	if brandID == "" || contentID == "" || m.DesignID == "" {
@@ -100,7 +100,7 @@ func MirrorDesignToContent(ctx context.Context, brandID, contentID string, m Des
 // the render worker's renderUrl with it — see the note at the top of this file.
 func designV3RefUpdates(m DesignContentMirror, now int64) []firestore.Update {
 	// An EMPTY previewURL clears the key rather than leaving the old one, for
-	// the same reason SetBrandDesignProject does: a rewrite whose player
+	// the same reason SetDesignProject does: a rewrite whose player
 	// could not be written must not leave a post playing the film from
 	// before it.
 	var preview any = m.PreviewURL
