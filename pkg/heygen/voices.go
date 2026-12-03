@@ -94,13 +94,23 @@ func SearchVoices(ctx context.Context, s VoiceSearch) ([]Voice, error) {
 	q := url.Values{}
 	q.Set("type", "public")
 	q.Set("limit", strconv.Itoa(clampLimit(s.Limit)))
+	language := strings.TrimSpace(s.Language)
+	locale := strings.TrimSpace(s.Locale)
+	// The endpoint refuses a locale with no language, and a model reading
+	// "en-IN" has no reason to think it owes the API "en" as well. Inferred
+	// from the locale rather than sent as a 400 the user has to see.
+	if locale != "" && language == "" {
+		if code, _, found := strings.Cut(locale, "-"); found {
+			language = code
+		}
+	}
 	for name, value := range map[string]string{
 		"query":    strings.TrimSpace(s.Query),
 		"gender":   normalGender(s.Gender),
 		"age":      strings.TrimSpace(s.Age),
 		"tags":     strings.TrimSpace(s.Tags),
-		"language": strings.TrimSpace(s.Language),
-		"locale":   strings.TrimSpace(s.Locale),
+		"language": language,
+		"locale":   locale,
 	} {
 		if value != "" {
 			q.Set(name, value)

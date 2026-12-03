@@ -149,3 +149,25 @@ func TestNoKeyIsSaidPlainlyRatherThanCalled(t *testing.T) {
 		t.Fatalf("want a missing-key error, got %v", err)
 	}
 }
+
+// A locale with no language is a 400 from HeyGen, and a model that writes
+// "en-IN" has no reason to think it also owes the API "en".
+func TestALocaleCarriesItsOwnLanguage(t *testing.T) {
+	last := serve(t, http.StatusOK, raghavan)
+	if _, err := SearchVoices(context.Background(), VoiceSearch{Locale: "en-IN"}); err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	for _, want := range []string{"locale=en-IN", "language=en"} {
+		if !strings.Contains(*last, want) {
+			t.Fatalf("query %q is missing %q", *last, want)
+		}
+	}
+
+	// An explicit language is never overwritten by the locale's prefix.
+	if _, err := SearchVoices(context.Background(), VoiceSearch{Locale: "es-MX", Language: "es"}); err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if !strings.Contains(*last, "language=es") {
+		t.Fatalf("query %q lost the language it was given", *last)
+	}
+}

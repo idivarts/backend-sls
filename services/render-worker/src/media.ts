@@ -169,23 +169,26 @@ export function readDeclarations(html: string): Declaration[] {
  * same file — which is right for a music bed named twice, and the reason a
  * film does not pay for the same photograph in two scenes.
  *
- * ⚠️ The VOICE is part of the request. Two clips that say the same words in
- * different voices are two different recordings, and a key that left the
- * voice out handed the second one the first one's file — then stamped it as
- * served, so it could never be put right. Every place that keys a
- * declaration uses this, or they silently disagree.
+ * ⚠️ The VOICE and the PHOTOGRAPH are part of the request. Two clips that
+ * say the same words in different voices — or the same line from two
+ * different faces — are two different recordings, and a key that left those
+ * out handed the second one the first one's file, then stamped it as served
+ * so it could never be put right. Every place that keys a declaration uses
+ * this, or they silently disagree.
  */
 export function declarationKey(parts: {
     type: string;
     intent: string;
     entity?: string;
     voice?: string;
+    photo?: string;
 }): string {
     return [
         (parts.type || "").trim().toLowerCase(),
         (parts.intent || "").trim(),
         (parts.entity || "").trim(),
         (parts.voice || "").trim(),
+        (parts.photo || "").trim(),
     ].join("\u0000");
 }
 
@@ -498,6 +501,7 @@ export async function resolveProjectMedia(
             intent: el.attrs["data-media-intent"] || "",
             entity: el.attrs["data-media-entity"] || "",
             voice: el.attrs["data-media-voice"] || "",
+            photo: el.attrs["data-media-photo"] || "",
         });
         const rel = resolvedFor.get(key);
         if (!rel) {
@@ -578,6 +582,7 @@ export function soundDeclarations(html: string, resolvedNow: Set<string> = new S
             intent: el.attrs["data-media-intent"] || "",
             entity: el.attrs["data-media-entity"] || "",
             voice: el.attrs["data-media-voice"] || "",
+            photo: el.attrs["data-media-photo"] || "",
         });
         const has = el.attrs["data-media-resolved"] || el.attrs["src"] || resolvedNow.has(key);
         if (!has) continue;

@@ -759,3 +759,15 @@ describe("declarationKey", () => {
         assert.notEqual(male, declarationKey({ type: "avatar", intent: "Hello" }));
     });
 });
+
+// ⚠️ And the photograph: an avatar IS this person, so the same line from two
+// faces is two clips. Keyed without it, the second face was handed the first
+// one's video — the wrong person, saying the right words.
+describe("declarationKey, over two faces", () => {
+    it("tells two photographs of the same line apart", () => {
+        assert.notEqual(
+            declarationKey({ type: "avatar", intent: "Welcome", photo: "assets/upload-1.jpg" }),
+            declarationKey({ type: "avatar", intent: "Welcome", photo: "assets/upload-2.jpg" })
+        );
+    });
+});
