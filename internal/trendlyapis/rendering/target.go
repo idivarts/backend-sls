@@ -2,6 +2,7 @@ package rendering
 
 import (
 	"context"
+	"log"
 
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 )
@@ -24,31 +25,50 @@ type FilmTarget struct {
 	// DesignID is the film: brands/{brandID}/designs/{designID}.
 	DesignID string
 
-	RenderURL     string
-	RenderStatus  string
+	RenderURL    string
+	RenderStatus string
+
+	// Tokens is what rendering this film will cost the wallet, and
+	// ChargedTokens is what it has ALREADY been charged for the render
+	// currently recorded on it. Non-zero means "owed": a retry after a
+	// failure must not charge twice.
+	Tokens        int64
 	ChargedTokens int64
+
+	// Problem is a user-facing sentence when this film cannot be rendered at
+	// all, however long anything waits. Empty means nothing is in the way.
+	Problem string
 }
 
 // ResolveFilmTarget returns the content's film, or nil when it has none.
 //
 // nil is the common and correct answer: a post whose media is an upload has
 // nothing to render, and the gate publishes it as it stands.
-func ResolveFilmTarget(brandID string, ct *trendlymodels.Content) (*FilmTarget, error) {
+func ResolveFilmTarget(ctx context.Context, brandID string, ct *trendlymodels.Content) (*FilmTarget, error) {
 	if ct == nil || ct.DesignV3Ref == nil || ct.DesignV3Ref.DesignID == "" {
 		return nil, nil
 	}
 	// The DESIGN document, not the pointer on the content. The pointer caches
 	// renderUrl for the app to read, and a cache is exactly what must not be
 	// trusted by the thing deciding whether to spend money on a render.
-	d, err := trendlymodels.GetDesign(context.Background(), brandID, ct.DesignV3Ref.DesignID)
+	d, err := trendlymodels.GetDesign(ctx, brandID, ct.DesignV3Ref.DesignID)
 	if err != nil || d == nil {
 		return nil, err
+	}
+	// A film with no project has nothing to render and never will, however
+	// long a caller waits. Saying so here is what stops the publish gate
+	// burning its whole deferral budget to arrive at a generic timeout.
+	problem := ""
+	if d.ProjectPrefix == "" {
+		problem = "This film has not been written yet, so there is nothing to render."
 	}
 	return &FilmTarget{
 		DesignID:      d.ID,
 		RenderURL:     d.RenderURL,
 		RenderStatus:  d.RenderStatus,
+		Tokens:        trendlymodels.DesignV3RenderTokenCost(d.DurationMs),
 		ChargedTokens: d.ChargedTokens,
+		Problem:       problem,
 	}, nil
 }
 
@@ -57,4 +77,55 @@ func ResolveFilmTarget(brandID string, ct *trendlymodels.Content) (*FilmTarget, 
 func (t *FilmTarget) InFlight() bool {
 	return t.RenderStatus == trendlymodels.DesignRenderQueued ||
 		t.RenderStatus == trendlymodels.DesignRenderRendering
+}
+
+// SubmitFilmRender starts a render of a film and leaves the document saying so.
+//
+// ⚠️ THE THREE STEPS ARE NOT OPTIONAL AND NOT REORDERABLE.
+//
+// Charge, then mark queued, THEN dispatch. The charge is first because the
+// wallet must not be raced. The mark is before the dispatch because the
+// document is the only place anything can see that a render is running: the
+// worker does not write `rendering` until a Batch task actually starts, which
+// on Spot is routinely longer than the publish gate's 60-second re-check. A
+// caller that dispatches without marking therefore looks at an empty status a
+// minute later, concludes nothing is running, and fires a second render — and
+// a third, up to its retry budget, each one a Fargate task, with whichever
+// finishes last overwriting the post's attachments.
+//
+// `alreadyPaid` is for a retry of a render the user has already been charged
+// for: the debt is recorded on the design, and charging again for an attempt
+// we lost is how one failure becomes two payments.
+//
+// It does NOT gate on the wallet — the caller decides that. A person pressing
+// Render is refused when they are out of tokens; a scheduled post is not,
+// since failing a publish the user set up days ago over a token balance is the
+// worse outcome.
+func SubmitFilmRender(ctx context.Context, brandID string, t *FilmTarget, alreadyPaid bool) error {
+	if !alreadyPaid && t.Tokens > 0 {
+		if orgID := orgIDForBrand(brandID); orgID != "" {
+			if _, err := trendlymodels.DeductTokens(orgID, t.Tokens); err != nil {
+				log.Printf("render meter: deduct %d tokens for org %s: %v", t.Tokens, orgID, err)
+			} else if err := trendlymodels.SetDesignChargedTokens(ctx, brandID, t.DesignID, t.Tokens); err != nil {
+				log.Printf("render meter: mark charged %s: %v", t.DesignID, err)
+			}
+		}
+	}
+
+	if err := trendlymodels.MarkDesignRenderQueued(ctx, brandID, t.DesignID); err != nil {
+		// Loud, and then on: a dispatch nobody can see is worse than a
+		// dispatch, but refusing to render at all is worse than both.
+		log.Printf("render: mark queued %s: %v", t.DesignID, err)
+	}
+
+	// A media ceiling of ZERO: "resolve from anything free, buy nothing". The
+	// film's media was fetched when it was written, so a render needs nothing
+	// bought — and this is the one render nobody is watching, which makes it
+	// the worst place to let an unattended job spend money.
+	if err := SubmitDesignV3Render(brandID, t.DesignID, "", false, 0); err != nil {
+		_ = trendlymodels.MarkDesignRenderFailed(ctx, brandID, t.DesignID,
+			"We couldn't start the render. Please try again.")
+		return err
+	}
+	return nil
 }

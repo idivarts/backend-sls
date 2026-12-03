@@ -1,6 +1,7 @@
 package publishing
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -42,7 +43,7 @@ func ensureRendered(brandID, contentID string, ct *trendlymodels.Content, attemp
 	// The DESIGN document, not the pointer cached on the content: the pointer
 	// is what the app reads, and a cache is exactly what must not decide
 	// whether to spend money on a render.
-	target, err := rendering.ResolveFilmTarget(brandID, ct)
+	target, err := rendering.ResolveFilmTarget(context.Background(), brandID, ct)
 	if err != nil || target == nil {
 		// Can't tell, or no film — publish what we have rather than blocking
 		// on a read. A post whose media is an upload lands here, which is the
@@ -62,15 +63,23 @@ func ensureRendered(brandID, contentID string, ct *trendlymodels.Content, attemp
 		return true, nil
 	}
 
+	// A film that cannot be rendered will never become publishable however
+	// long the gate waits, so it fails now with the reason rather than
+	// burning ten deferrals to arrive at a generic timeout.
+	if target.Problem != "" {
+		return false, fmt.Errorf("%s", target.Problem)
+	}
+
 	// Not rendered and nothing running: start it.
 	//
-	// A media ceiling of ZERO, deliberately. It means "resolve from anything
-	// free, buy nothing", and this render needs nothing bought: the film was
-	// prepared when it was written, so its photographs and voiceovers are
-	// already files. A scheduled publish is also the one render nobody is
-	// watching, which makes it the worst place to let an unattended job spend
-	// money on media it may not even need.
-	if err := rendering.SubmitDesignV3Render(brandID, target.DesignID, "", false, 0); err != nil {
+	// SubmitFilmRender, not SubmitDesignV3Render: the former charges the
+	// wallet and — the part that matters here — stamps the design `queued`
+	// before dispatching. Without that stamp this gate re-checks in 60
+	// seconds, sees a document that says nothing is running, and fires a
+	// second render; the worker does not write `rendering` until a Batch
+	// task actually starts, which on Spot is routinely longer than that.
+	alreadyPaid := target.ChargedTokens > 0
+	if err := rendering.SubmitFilmRender(context.Background(), brandID, target, alreadyPaid); err != nil {
 		return false, fmt.Errorf("could not render the film for this post: %w", err)
 	}
 	log.Printf("publishing: deferred content %s pending render of film %s", contentID, target.DesignID)
