@@ -9,26 +9,22 @@ import (
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/idivarts/backend-sls/internal/studiojobs"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/design"
-	"github.com/idivarts/backend-sls/internal/trendlyapis/studio"
 	"github.com/idivarts/backend-sls/pkg/mysentry"
 )
 
 // handler is the worker for Design Studio work that cannot fit in an HTTP
 // request.
 //
-// Three jobs: the director's plan, a scene's design, and a v3 design's whole
-// project. API Gateway's integration
-// timeout is 29 seconds and is not configurable, while a plan is one or two
-// calls to a frontier reasoning model emitting a whole storyboard as JSON — it
-// returned 504 at 30s against the deployed dev stack, cold and warm, with
-// nothing stored. The HTTP endpoint now creates the run in `planning` state and
-// hands it here; the client polls GET …/runs/:runId.
+// Two jobs: writing a design's whole project, and preparing it. API Gateway's
+// integration timeout is 29 seconds and is not configurable, while authoring
+// is a frontier model emitting several HTML documents — the first attempt at
+// doing it inline returned 504 with nothing stored.
 //
-// A scene design is here for the same reason as the plan, measured the same
-// way: 25–40s of frontier model against a 30s HTTP ceiling, with three of five
-// scenes in a real run dying at exactly 29.999s and unable to record that they
-// had — the request context carries the Lambda deadline, so the write that
-// reports a failure expires with it.
+// ⚠️ THE FUNCTION KEEPS ITS NAME, and so does StudioJobQueue. Both were named
+// for the content-scoped v2 studio whose director plans and scene designs ran
+// here; those two job types are gone with it. Renaming either would mean
+// CloudFormation replacing a live queue and the function that drains it, to
+// fix a word.
 //
 // ⚠️ Errors are swallowed per record rather than returned. Returning an error
 // makes SQS replay the WHOLE batch, and a replayed plan is a second call to a
@@ -52,29 +48,6 @@ func handler(ctx context.Context, sqsEvent events.SQSEvent) error {
 		}
 
 		switch msg.Type {
-		case studiojobs.JobDirectorPlan:
-			if err := studio.ExecutePlanJob(ctx, msg); err != nil {
-				log.Printf("studio_sqs: director plan failed for %s/%s/%s run %s: %v",
-					msg.BrandID, msg.ContentID, msg.StudioID, msg.RunID, err)
-				mysentry.Capture(err, map[string]string{
-					"lambda":   "studio_sqs",
-					"op":       "director_plan",
-					"brandId":  msg.BrandID,
-					"studioId": msg.StudioID,
-				})
-			}
-		case studiojobs.JobSceneDesign:
-			if err := studio.ExecuteSceneDesignJob(ctx, msg); err != nil {
-				log.Printf("studio_sqs: scene design failed for %s/%s/%s scene %s: %v",
-					msg.BrandID, msg.ContentID, msg.StudioID, msg.SceneID, err)
-				mysentry.Capture(err, map[string]string{
-					"lambda":   "studio_sqs",
-					"op":       "scene_design",
-					"brandId":  msg.BrandID,
-					"studioId": msg.StudioID,
-					"sceneId":  msg.SceneID,
-				})
-			}
 		case studiojobs.JobDesignAuthor:
 			if err := design.ExecuteDesignAuthorJob(ctx, msg); err != nil {
 				log.Printf("studio_sqs: design author failed for %s/%s: %v",
