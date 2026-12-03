@@ -127,3 +127,33 @@ func TestTheContractExplainsHowToMakeAPersonTalk(t *testing.T) {
 		t.Fatal("the contract does not say the photograph is required")
 	}
 }
+
+// An avatar talks, and the example has to say so.
+//
+// ── Why this is pinned ───────────────────────────────────────────────────
+// The first real talking photo on dev generated correctly — and then the
+// whole film was refused:
+//
+//	<video id="founder-talk"> has data-start but declares neither muted nor
+//	data-has-audio
+//
+// The element had been copied, attribute for attribute, from the example in
+// this contract, which did not carry data-has-audio. So every avatar the
+// model wrote was refused by the gate AFTER the generation had been paid
+// for. The worker now writes the attribute too (soundDeclaration, in
+// media.ts) — belt and braces, because the two failures have different
+// causes: the model writing a bad element, and an element authored some
+// other way.
+func TestTheContractsAvatarDeclaresItsSound(t *testing.T) {
+	c := AuthoringContract
+	// The example itself, since that is what gets copied.
+	block := c[strings.Index(c, `<video id="founder"`):]
+	block = block[:strings.Index(block, "</video>")]
+	if !strings.Contains(block, `data-has-audio="true"`) {
+		t.Errorf("the avatar example has no data-has-audio, and check refuses it:\n  %s", strings.Join(strings.Fields(block), " "))
+	}
+	// And the rule in words, for a model that writes its own element.
+	if !strings.Contains(c, `data-has-audio="true" is REQUIRED on an avatar`) {
+		t.Error("the contract shows the attribute but never says it is required")
+	}
+}
