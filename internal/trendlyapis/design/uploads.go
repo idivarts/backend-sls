@@ -131,8 +131,10 @@ func uploadsPrompt(paths []string) string {
 		"below it, so a title left in that <section> is hidden and the film is " +
 		"refused (\"Text is hidden beneath an opaque element\"). Put that text at " +
 		"the root as the video's SIBLING, with the same data-start and " +
-		"data-duration and a HIGHER data-track-index than the video's — the video " +
-		"is the backdrop, the words sit on top of it.\n\n" +
+		"data-duration, written AFTER the video in the document — that is what " +
+		"puts it on top; data-track-index names the timeline ROW, not the " +
+		"stacking — and give it a higher row than the video's so the two read " +
+		"correctly as backdrop and words.\n\n" +
 		"⚠️ data-media-voice is the one attribute whose default is WRONG. Left off " +
 		"— or set to a language — the clip is read by whichever voice HeyGen lists " +
 		"first, which is one particular woman, whoever is in the picture. If the " +
