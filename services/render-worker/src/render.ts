@@ -31,6 +31,7 @@ import {
     markDesignV3Failed,
     markDesignV3Started,
     markDesignV3PreviewFailed,
+    markDesignV3PreviewIncomplete,
     setDesignV3PreviewFrames,
     setDesignV3PreviewProgress,
     setDesignV3Progress,
@@ -342,6 +343,10 @@ async function runHyperframesPreviewJob(job: RenderJob): Promise<void> {
     const startedAt = Date.now();
     // Same rule as the render job: a check failure already wrote the reason.
     let reasonWritten = false;
+    // Media the film asked for and did not get. Held until the frames are
+    // stored, so the status it writes is the last word rather than one the
+    // frame write overwrites.
+    let mediaProblems: string[] = [];
     try {
         const design = await getDesignV3(job.brandId, designId);
         if (!design) throw new Error(`design ${designId} not found`);
@@ -369,12 +374,23 @@ async function runHyperframesPreviewJob(job: RenderJob): Promise<void> {
                             findings.map(describeFinding)
                         );
                     },
+                    // The film is fine; something it asked for could not be
+                    // made. Written AFTER the frames below, so what was made
+                    // is still there to look at — recorded here only.
+                    onMediaMissing: async (problems) => {
+                        mediaProblems = problems;
+                    },
                 }
             ),
             designId
         );
 
         await setDesignV3PreviewFrames(job.brandId, designId, result.frames);
+        // ⚠️ After the frames, deliberately. setDesignV3PreviewFrames marks
+        // the preparation done, so a status written before it is erased —
+        // which is how a refused voiceover came to look like a finished
+        // film in the first place.
+        await markDesignV3PreviewIncomplete(job.brandId, designId, mediaProblems);
         renderSucceeded({
             docType: "hfpreview",
             durationMs: Date.now() - startedAt,

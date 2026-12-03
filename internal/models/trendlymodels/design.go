@@ -84,6 +84,23 @@ const (
 	// own gate — a defect in the film, which a rewrite can fix.
 	DesignPreviewFailureCheck = "check"
 
+	// DesignPreviewFailureMedia marks a film the gate was happy with whose
+	// media could not be made: a voiceover the provider refused for credit,
+	// a picture that would not fetch.
+	//
+	// ── Why it is a failure at all ──────────────────────────────────────
+	// It used to be a warning, and warnings were never written anywhere. A
+	// film whose voiceover was refused with 402 insufficient_credit
+	// finished "successfully" and played in silence, with nothing on the
+	// screen or in the chat saying why. That is the difference between a
+	// tool that is broken and one that tells you what it could not do.
+	//
+	// ── And why it is NOT "check" ───────────────────────────────────────
+	// awaitGateFindings rewrites the film on a check failure. Rewriting it
+	// over an empty wallet would spend a frontier-model call on a fault the
+	// film did not cause and cannot fix.
+	DesignPreviewFailureMedia = "media"
+
 	DesignAuthorQueued  = "queued"
 	DesignAuthorWriting = "writing"
 	DesignAuthorDone    = "done"

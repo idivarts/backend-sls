@@ -412,6 +412,46 @@ export async function setDesignV3PreviewFrames(
  * authoring job would rewrite it a second time over findings that no longer
  * describe anything.
  */
+/**
+ * A film the gate was happy with whose media could not be made.
+ *
+ * ── Why this is written at all ──────────────────────────────────────────
+ * It used to be a warning, and warnings were never written anywhere: the
+ * preview returned them and the caller dropped them on the floor. A film
+ * whose voiceover was refused with 402 insufficient_credit finished
+ * "successfully" and played in silence, with nothing on the screen or in
+ * the chat saying why — which is exactly how a tool comes to feel broken
+ * rather than honest.
+ *
+ * ⚠️ previewFailure is "media", NOT "check". The authoring job rewrites a
+ * film on a check failure, and rewriting one over an empty wallet would
+ * spend a frontier-model call on a fault the film did not cause and
+ * cannot fix. The Go side filters on exactly this value.
+ *
+ * The frames stay. What was made is still worth looking at; it is simply
+ * not finished, and the status says so.
+ */
+export async function markDesignV3PreviewIncomplete(
+    brandId: string,
+    designId: string,
+    problems: string[]
+): Promise<void> {
+    if (problems.length === 0) return;
+    const reason =
+        problems.length === 1
+            ? `This film is missing something it asked for — ${problems[0]}`
+            : `This film is missing ${problems.length} things it asked for.`;
+    await designRef(brandId, designId).set(
+        {
+            previewStatus: "failed",
+            previewError: reason,
+            previewFailure: "media",
+            previewFindings: problems.slice(0, 12),
+        },
+        { merge: true }
+    );
+}
+
 export async function markDesignV3PreviewFailed(
     brandId: string,
     designId: string,
