@@ -334,3 +334,33 @@ func TestUndeclaredFontsAcceptsLinkedAndBundled(t *testing.T) {
 		t.Fatalf("nothing here is unresolvable, got %v", got)
 	}
 }
+
+// What the studio chat is told about voices, both halves of it measured.
+//
+// A film that names a LANGUAGE is read by HeyGen's first voice in it — one
+// particular woman — which is how the first working talking photo on dev
+// came out as a man speaking as her. And a clip that already has a file
+// keeps it, so rewriting data-media-voice on its own changes nothing
+// audible: the resolver skips anything whose data-media-resolved agrees
+// with its src.
+func TestTheStudioIsToldHowToCastAndRecastAVoice(t *testing.T) {
+	for _, marker := range []string{
+		"search_voices",       // the catalogue is a search, not a list
+		"data-media-voice",    // where the answer goes
+		"a LANGUAGE",          // and why a language is not an answer
+		"preview URL",         // so the user can hear it first
+		"emptying its src",    // or the old recording survives
+		"data-media-resolved", // the other half of "made again"
+		"prepare_design",      // what actually re-fetches it
+	} {
+		if !strings.Contains(voiceGuidance, marker) {
+			t.Errorf("the studio is never told %q, so a voice change will do nothing", marker)
+		}
+	}
+
+	// It is a fragment of a prompt, so it must not start a line mid-sentence
+	// against whatever was written before it.
+	if !strings.HasPrefix(voiceGuidance, "\n") {
+		t.Error("the guidance runs into the line above it")
+	}
+}
