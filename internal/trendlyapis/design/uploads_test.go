@@ -106,10 +106,19 @@ func TestTheAttachmentPromptsAvatarIsCopyable(t *testing.T) {
 		}
 	}
 
-	// And the two traps in words, for a model that writes its own element.
+	// And the traps in words, for a model that writes its own element.
 	for _, marker := range []string{
 		"DIRECTLY UNDER THE ROOT",
 		"data-media-voice is the one attribute whose default is WRONG",
+		// ── Measured on dev ─────────────────────────────────────────────
+		// Telling the model to move the video to the root without saying
+		// what becomes of the text is half a rule. A film authored from
+		// this prompt put a lower-third sign inside the scene and the
+		// full-bleed talking head at the root above it; the preview gate
+		// refused the whole film with "Text is hidden beneath an opaque
+		// element", so an attached face produced nothing playable.
+		"HIGHER data-track-index",
+		"Text is hidden beneath an opaque element",
 	} {
 		if !strings.Contains(p, marker) {
 			t.Errorf("the prompt never says %q", marker)

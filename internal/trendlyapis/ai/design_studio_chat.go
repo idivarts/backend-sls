@@ -132,9 +132,12 @@ func designStudioTools() []openrouter.Tool {
 				"⚠️ If the person in that picture is going to SPEAK, the brief must "+
 				"say in what voice. You can see the picture and the writer cannot, so "+
 				"this casting is yours: call search_voices for a voice that fits them "+
-				"and pass its id — \"...speaking this line, in voice "+
-				"910d15fbaf0c43edb2df86d64c4dfeff\" — or at the very least say the "+
-				"register (\"a male voice\"). Say nothing and the film is read by "+
+				"and pass back THAT call's voice_id — \"...speaking this line, in "+
+				"voice <the voice_id search_voices gave you>\" — or at the very "+
+				"least say the register (\"a male voice\"). Never write an id from "+
+				"memory or from an example: the catalogue is thousands of voices "+
+				"and retires them, so an id you did not just search for casts the "+
+				"wrong person or none at all. Say nothing and the film is read by "+
 				"whichever voice HeyGen lists first, which is one particular woman, "+
 				"whoever is in the photograph.",
 			openrouter.ObjectSchema(map[string]any{

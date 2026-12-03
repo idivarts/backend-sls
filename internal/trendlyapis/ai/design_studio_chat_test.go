@@ -2,6 +2,7 @@ package ai
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -362,5 +363,43 @@ func TestTheStudioIsToldHowToCastAndRecastAVoice(t *testing.T) {
 	// against whatever was written before it.
 	if !strings.HasPrefix(voiceGuidance, "\n") {
 		t.Error("the guidance runs into the line above it")
+	}
+}
+
+// ── Why a literal voice id must never appear in a prompt ────────────────────
+// This test exists because one did. The authoring tool's description
+// illustrated "pass its id" with a real 32-hex id — Raghavan's, the voice a
+// live search had just returned — and an example in a prompt is a default: a
+// model that is told to search but shown an id it can copy will copy it, and
+// every speaker in every film comes out as the same man. Which is the exact
+// bug the search replaced, with a different voice.
+//
+// It is also the rule the whole feature rests on: NOTHING in this repository
+// records which voices exist, because HeyGen holds thousands and retires them,
+// so an id written down here is wrong from the day it is written.
+func TestNoPromptCarriesALiteralVoiceID(t *testing.T) {
+	voiceID := regexp.MustCompile(`\b[0-9a-f]{32}\b`)
+
+	texts := map[string]string{"voiceGuidance": voiceGuidance}
+	for _, tool := range designStudioTools() {
+		texts["tool "+tool.Function.Name] = tool.Function.Description
+	}
+	for where, text := range texts {
+		if hit := voiceID.FindString(text); hit != "" {
+			t.Errorf("%s hands the model a voice id to copy (%s) instead of making it search", where, hit)
+		}
+	}
+
+	// And the authoring tool must still say where an id comes from, or the
+	// casting it is asked to do has no mechanism.
+	for _, tool := range designStudioTools() {
+		if tool.Function.Name != toolStartDesignAuthoring {
+			continue
+		}
+		for _, phrase := range []string{"search_voices", "voice_id"} {
+			if !strings.Contains(tool.Function.Description, phrase) {
+				t.Errorf("the authoring tool never says %q, so a brief cannot cast a voice", phrase)
+			}
+		}
 	}
 }

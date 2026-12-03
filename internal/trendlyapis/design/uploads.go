@@ -126,6 +126,13 @@ func uploadsPrompt(paths []string) string {
 		"It goes DIRECTLY UNDER THE ROOT, beside the scenes — never inside a " +
 		"<section> that has its own data-start — and data-has-audio=\"true\" is " +
 		"required, because the person is talking.\n\n" +
+		"⚠️ Which means the words that go OVER them must move out there too. " +
+		"A full-bleed talking head at the root covers everything inside the scene " +
+		"below it, so a title left in that <section> is hidden and the film is " +
+		"refused (\"Text is hidden beneath an opaque element\"). Put that text at " +
+		"the root as the video's SIBLING, with the same data-start and " +
+		"data-duration and a HIGHER data-track-index than the video's — the video " +
+		"is the backdrop, the words sit on top of it.\n\n" +
 		"⚠️ data-media-voice is the one attribute whose default is WRONG. Left off " +
 		"— or set to a language — the clip is read by whichever voice HeyGen lists " +
 		"first, which is one particular woman, whoever is in the picture. If the " +
