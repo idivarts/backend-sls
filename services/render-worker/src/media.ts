@@ -326,7 +326,7 @@ export async function resolveProjectMedia(
             const startedAt = Date.now();
             const run = await runHyperframes(projectDir, args, { env, timeoutMs: RESOLVE_TIMEOUT_MS });
             if (run.code !== 0) {
-                const why = firstLine(run.stderr || run.stdout) || `exit ${run.code}`;
+                const why = cliFailure(run.stderr, run.stdout) || `exit ${run.code}`;
                 console.log(`[media] ${d.type} FAILED after ${Date.now() - startedAt}ms: ${why}`);
                 result.problems.push(`${d.type} "${trim(d.intent)}": ${why}`);
                 failed.add(key);
@@ -697,6 +697,46 @@ async function rebuildCaptions(
 
 function firstLine(s: string): string {
     return (s || "").split("\n").map((l) => l.trim()).filter(Boolean)[0] ?? "";
+}
+
+/**
+ * What a failed CLI run actually said.
+ *
+ * ── Why firstLine alone was not enough ──────────────────────────────────
+ * `media-use generate` reports a refusal as pretty-printed JSON, whose
+ * first line is `{`. So an avatar refused by our own credit ceiling was
+ * logged, and written onto the design, as:
+ *
+ *     [media] avatar FAILED after 587ms: {
+ *
+ * — which cost an afternoon. The reason was in the object all along.
+ */
+export function cliFailure(stderr: string, stdout: string): string {
+    const raw = (stderr || "").trim() || (stdout || "").trim();
+    if (raw === "") return "";
+    if (raw.startsWith("{") || raw.startsWith("[")) {
+        try {
+            const body = JSON.parse(raw);
+            const node = body?.error ?? body;
+            const said =
+                (typeof node === "string" && node) ||
+                node?.message ||
+                node?.reason ||
+                node?.detail ||
+                body?.message;
+            if (typeof said === "string" && said.trim() !== "") {
+                const code = body?.code ?? node?.code;
+                return code ? `${said} (${code})` : said;
+            }
+            // Parsed, but it names nothing we recognise: one line of the
+            // whole object beats one brace.
+            return trim(JSON.stringify(body), 300);
+        } catch {
+            // Not valid JSON after all. Collapse it rather than drop it.
+            return trim(raw.replace(/\s+/g, " "), 300);
+        }
+    }
+    return firstLine(raw);
 }
 
 function trim(s: string, max = 60): string {

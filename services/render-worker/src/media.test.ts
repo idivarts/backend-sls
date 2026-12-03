@@ -5,6 +5,7 @@ import { applyEdits, findElements, removeAttribute, setAttribute } from "./html-
 import { stripPlayerRuntime } from "./hyperframes";
 import {
     captionSpans,
+    cliFailure,
     pathFromResolveJSON,
     readDeclarations,
     durationSeconds,
@@ -512,5 +513,46 @@ describe("avatar declarations", () => {
     it("still ignores a declaration with no words", () => {
         const noWords = PHOTO.replace(/data-media-intent="[^"]*"/, 'data-media-intent=""');
         assert.deepEqual(readDeclarations(noWords), []);
+    });
+});
+
+describe("cliFailure", () => {
+    // ── The afternoon this cost ──────────────────────────────────────────
+    // media-use reports a refusal as pretty-printed JSON. firstLine() took
+    // its first line, which is "{", so an avatar refused by our own credit
+    // ceiling was logged and written onto the design as:
+    //     [media] avatar FAILED after 587ms: {
+    // The reason was in the object the whole time.
+    it("reads the message out of a JSON refusal", () => {
+        const body = JSON.stringify(
+            { ok: false, error: { message: "this would cost 77 credits; the limit is 20", code: "over_limit" } },
+            null,
+            1
+        );
+        const got = cliFailure(body, "");
+        assert.match(got, /77 credits/);
+        assert.match(got, /over_limit/);
+        assert.notEqual(got.trim(), "{");
+    });
+
+    it("falls back to the whole object when it names nothing familiar", () => {
+        const got = cliFailure(JSON.stringify({ ok: false, weird: "shape" }, null, 1), "");
+        assert.match(got, /weird/);
+        assert.notEqual(got.trim(), "{");
+    });
+
+    it("collapses a broken JSON body instead of dropping it", () => {
+        const got = cliFailure("{ this is not\n  json at all", "");
+        assert.match(got, /not json at all/);
+    });
+
+    it("still takes the first line of an ordinary message", () => {
+        assert.equal(cliFailure("boom\nstack frame\nstack frame", ""), "boom");
+    });
+
+    it("prefers stderr, and uses stdout when stderr is empty", () => {
+        assert.equal(cliFailure("", "from stdout"), "from stdout");
+        assert.equal(cliFailure("from stderr", "from stdout"), "from stderr");
+        assert.equal(cliFailure("", ""), "");
     });
 });
