@@ -117,6 +117,22 @@ declare it and it is resolved into the project before the film is checked:
   <audio id="score" data-start="0" data-duration="9"
          data-media="bgm" data-media-intent="upbeat lo-fi, no vocals, 90bpm"></audio>
 
+A PERSON IN A PHOTOGRAPH, SPEAKING — data-media="avatar". The photograph must
+be a file the project already holds (the user's own attachment, under assets/),
+and the intent is the LINE THEY SAY, word for word:
+
+  <video id="founder" class="clip" data-start="0" data-duration="6"
+         data-media="avatar" data-media-photo="assets/upload-1.jpg"
+         data-media-voice="English"
+         data-media-intent="Hey, I am Rahul. Founder and CEO of Trendly"></video>
+
+Use this whenever someone asks to make a person talk, rather than placing the
+photograph as a still with a separate voiceover over it: a still with a
+voiceover is a slideshow, and what they asked for was the person speaking.
+data-media-photo is REQUIRED and must name a real file in the project — an
+avatar with no photograph is ignored, because the whole point is that person.
+data-media-voice is optional and takes a language or a HeyGen voice id.
+
 EVERY <audio> AND <video> NEEDS data-start AND data-duration, in seconds, even
 when it runs the whole film — use the root's duration for a score that does.
 check refuses untimed media the moment it has a file to play, because nothing

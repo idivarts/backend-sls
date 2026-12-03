@@ -96,7 +96,10 @@ func onboardingServerTools() []openrouter.Tool {
 // is the conversation's UserID — both passed through for tools that act on a
 // specific document or stamp authorship. Validation failures are returned as
 // result content (not errors) so the model can recover by re-asking.
-func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name, arguments string) (string, bool, error) {
+// attachedImages are the pictures on the message that triggered this turn.
+// Only the authoring tool uses them, and it needs them as FILES rather than
+// as the model's description of them — see internal/trendlyapis/design/uploads.go.
+func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name, arguments string, attachedImages []string) (string, bool, error) {
 	switch name {
 	case toolUpdateBrandMemory:
 		return updateBrandMemory(ctx, brandID, arguments)
@@ -112,7 +115,7 @@ func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name
 		// A JOB, not a write in this turn: a first authoring fetches media,
 		// transcribes captions and runs the gate, and a tool call dies with
 		// the socket. The queue is what makes a closed tab survivable.
-		r, err := runStartDesignAuthoring(ctx, brandID, arguments)
+		r, err := runStartDesignAuthoring(ctx, brandID, arguments, attachedImages)
 		return r, false, err
 	case toolPrepareDesign:
 		// The step that turns a DECLARED piece of media into a file the

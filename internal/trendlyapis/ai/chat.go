@@ -361,7 +361,7 @@ func handleMessageWS(req WSRequest) {
 					result, urls, derr = runChatImageTool(ctx, conv.BrandID, orgID, conv.ContextID, req.ConnectionID, conv.ID, req.Model, sc.Function.Arguments)
 					genImages = append(genImages, urls...)
 				} else {
-					result, complete, derr = dispatchServerTool(ctx, conv.BrandID, conv.UserID, conv.ContextID, sc.Function.Name, sc.Function.Arguments)
+					result, complete, derr = dispatchServerTool(ctx, conv.BrandID, conv.UserID, conv.ContextID, sc.Function.Name, sc.Function.Arguments, req.Images)
 				}
 				if derr != nil {
 					log.Printf("ai server tool %s: %v", sc.Function.Name, derr)

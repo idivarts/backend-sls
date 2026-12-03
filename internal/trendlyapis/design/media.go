@@ -44,12 +44,19 @@ import (
 // and this is the end that validates a request.
 var mediaTypes = map[string]bool{
 	"image": true, "icon": true, "logo": true, "bgm": true, "sfx": true, "voice": true,
+	// Made rather than found: a person in a photograph, speaking. Needs a
+	// photo the project holds — see the composition contract.
+	"avatar": true,
 }
 
 // What a declared type becomes in the document.
 var mediaTag = map[string]string{
 	"image": "img", "icon": "img", "logo": "img",
 	"bgm": "audio", "sfx": "audio", "voice": "audio",
+	// A talking photograph resolves to an mp4, so it is a <video> from the
+	// moment it is declared — the element has to be right before the file
+	// exists, because the gate and the player read the tag, not the src.
+	"avatar": "video",
 }
 
 type placeMediaRequest struct {

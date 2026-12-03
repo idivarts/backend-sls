@@ -279,12 +279,21 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 	// make. A design that has to be written twice must not be allowed to buy
 	// twice as much media as one that got it right first time.
 	mediaCeiling := MediaCreditCeilingPerAttempt(orgID, maxAuthorAttempts)
+	// The pictures the user attached, fetched before the model call for the
+	// same reason the brand kit is: they change the prompt.
+	uploads := buildUploads(ctx, msg.Images)
+	if uploads != nil {
+		log.Printf("design author: carrying %d attached picture(s) into %s/%s",
+			len(uploads.Files), brandID, designID)
+	}
+
 	run := &authorRun{
 		brandID:  brandID,
 		designID: designID,
 		design:   d,
 		model:    model,
 		kit:      kit,
+		uploads:  uploads,
 		brief:    msg.Brief,
 	}
 
@@ -380,7 +389,10 @@ type authorRun struct {
 	design            *trendlymodels.Design
 	model             string
 	kit               *brandKit
-	brief             string
+	// uploads are the pictures the user attached, already fetched into
+	// project files. See uploads.go for why a description is not enough.
+	uploads *uploadSet
+	brief   string
 
 	// attempt counts from 1. fix and previous are empty on the first attempt
 	// and carry the last one's findings and document on a rewrite.
@@ -412,7 +424,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	resp, err := openrouter.ChatCompletion(genCtx, openrouter.ChatRequest{
 		Model: a.model,
 		Messages: []openrouter.Message{
-			{Role: "system", Content: hyperframesAuthoringSystemPrompt(a.design, a.kit)},
+			{Role: "system", Content: hyperframesAuthoringSystemPrompt(a.design, a.kit, a.uploads)},
 			{Role: "user", Content: a.userMessage()},
 		},
 	})
@@ -463,6 +475,12 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	if a.kit != nil {
 		files[0].Content = hfproject.InjectIntoHead(indexHTML, a.kit.CSS)
 		files = append(files, a.kit.Files...)
+	}
+	// The user's own pictures travel the same way, and must be in the
+	// project whether or not the model used them: it was told they were
+	// already there, so a reference to one cannot 404.
+	if a.uploads != nil {
+		files = append(files, a.uploads.Files...)
 	}
 
 	project, berr := hfproject.Build(files)
@@ -800,10 +818,13 @@ func parseAuthoredIndex(raw string) (string, error) {
 //
 // The contract itself lives in pkg/hfproject so the chat tool and this job
 // cannot drift apart. The only thing added here is what differs per design.
-func hyperframesAuthoringSystemPrompt(d *trendlymodels.Design, kit *brandKit) string {
+func hyperframesAuthoringSystemPrompt(d *trendlymodels.Design, kit *brandKit, up *uploadSet) string {
 	brand := ""
 	if kit != nil {
 		brand = kit.Prompt
+	}
+	if up != nil {
+		brand += up.Prompt
 	}
 	return fmt.Sprintf(`You write Hyperframes projects for a social video tool.
 

@@ -223,6 +223,10 @@ func clipKind(el hfedit.Element) string {
 		return ClipSound
 	case "image", "icon", "logo":
 		return ClipImage
+	case "avatar":
+		// A talking photograph is a video clip, on the video row: the
+		// declaration produces an mp4, not a still.
+		return ClipVideo
 	}
 
 	switch strings.ToLower(el.TagName) {

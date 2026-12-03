@@ -122,7 +122,13 @@ func designStudioTools() []openrouter.Tool {
 				"on its own.\n\n"+
 				"Pass the user's own description as the brief, tidied but not "+
 				"invented: it is stored on the design and is what they will see when "+
-				"they come back to it.",
+				"they come back to it.\n\n"+
+				"⚠️ If they attached pictures, those files are carried into the film "+
+				"for you. Do NOT describe what is in one and ask for it in the brief: "+
+				"a description is answered with a STOCK photograph, so a person who "+
+				"attached their own face would be handed a stranger. Say what should "+
+				"happen with their picture — \"the attached photo of the founder "+
+				"speaking this line\" — and let the writer reference the file.",
 			openrouter.ObjectSchema(map[string]any{
 				"designId": openrouter.StringProp("The design to write."),
 				"brief": openrouter.StringProp(
@@ -300,7 +306,7 @@ func projectKey(prefix, rel string) string {
 // same reason: this is the last place that can tell the user anything. Once
 // the message is on the queue the only surface left is an authorError on
 // the document, which reads as a fault rather than as a wall.
-func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (string, error) {
+func runStartDesignAuthoring(ctx context.Context, brandID, arguments string, attachedImages []string) (string, error) {
 	var a struct {
 		DesignID string `json:"designId"`
 		Brief    string `json:"brief"`
@@ -375,6 +381,11 @@ func runStartDesignAuthoring(ctx context.Context, brandID, arguments string) (st
 		BrandID:  brandID,
 		DesignID: a.DesignID,
 		Brief:    brief,
+		// ⚠️ The pictures travel as URLs, not as words. The model can see
+		// an attachment and the authoring job cannot, so before this the
+		// only way to pass one on was to describe it — and the resolver
+		// answers a description with a stock photograph.
+		Images: attachedImages,
 	}); eerr != nil {
 		mysentry.Capture(eerr, map[string]string{"op": "design.chat.author.enqueue", "designId": a.DesignID})
 		_ = trendlymodels.MarkDesignAuthorFailed(ctx, brandID, a.DesignID,
