@@ -99,3 +99,31 @@ func mediaElements(c string) []string {
 		i = at + end + 1
 	}
 }
+
+// The contract tells the model how to make a person in a photograph talk.
+//
+// ── Why this is pinned ───────────────────────────────────────────────────
+// Asked to make an uploaded photo speak, the studio wrote a still and a
+// separate voiceover over it — a slideshow — because nothing in the
+// contract said there was another way to ask. The avatar declaration is
+// that other way, and three parts of it carry the whole behaviour: the
+// type, the REQUIRED photo, and the instruction to prefer it over a still
+// with a voiceover.
+func TestTheContractExplainsHowToMakeAPersonTalk(t *testing.T) {
+	c := AuthoringContract
+	for _, want := range []string{
+		`data-media="avatar"`,
+		"data-media-photo",
+		"data-media-voice",
+		"rather than placing the",
+	} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("the contract never mentions %q, so the model cannot ask for one", want)
+		}
+	}
+	// The photo is what makes it THIS person; an avatar without one is
+	// dropped by the worker, so the contract must say it is required.
+	if !strings.Contains(c, "data-media-photo is REQUIRED") {
+		t.Fatal("the contract does not say the photograph is required")
+	}
+}

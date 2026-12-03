@@ -51,7 +51,23 @@ import {
 import { TTS_MODEL_IS_FREE, synthesizeVoice } from "./tts";
 
 /** The media kinds `media-use resolve --type` accepts. */
-const MEDIA_TYPES = new Set(["bgm", "sfx", "image", "icon", "logo", "voice"]);
+const MEDIA_TYPES = new Set(["bgm", "sfx", "image", "icon", "logo", "voice", "avatar"]);
+
+/**
+ * The kinds that are MADE rather than found.
+ *
+ * ── Why this split exists ───────────────────────────────────────────────
+ * `media-use` has two verbs and we only ever called one. `resolve` searches
+ * a catalogue, which is right for a music bed and a stock photograph. An
+ * avatar cannot be searched for: it is this person, in this photograph,
+ * saying these words, and the only thing that produces it is
+ * `media-use generate`.
+ *
+ * Asked to make an uploaded photo talk, the studio wrote a still and some
+ * captions, because a still was the only thing the verb it had could
+ * return.
+ */
+const GENERATED_TYPES = new Set(["avatar"]);
 
 /**
  * How long one resolution may take.
@@ -69,6 +85,13 @@ interface Declaration {
     entity?: string;
     elementId: string;
     tagName: string;
+    /**
+     * For an avatar: the picture of the person to animate, as a project
+     * path. Theirs, already in the project — see the Go side's uploads.go.
+     */
+    photo?: string;
+    /** For an avatar: the HeyGen voice, by language or by id. */
+    voice?: string;
 }
 
 export interface MediaResolution {
@@ -110,6 +133,9 @@ export function readDeclarations(html: string): Declaration[] {
         // is left exactly as it is: better a film with a gap the author can
         // see than a silent call to a paid API on a guess.
         if (!MEDIA_TYPES.has(type) || intent === "") continue;
+        // An avatar with no photograph is not a request anybody can serve:
+        // the whole point is THIS person. Left alone rather than guessed at.
+        if (type === "avatar" && !(el.attrs["data-media-photo"] || "").trim()) continue;
         // ── Already served ───────────────────────────────────────────────
         // A resolved declaration keeps its intent now, because the script
         // panel edits a voiceover BY its intent — those are the words it
@@ -127,6 +153,8 @@ export function readDeclarations(html: string): Declaration[] {
             entity: (el.attrs["data-media-entity"] || "").trim() || undefined,
             elementId: el.attrs["id"] || "",
             tagName: el.tagName,
+            photo: (el.attrs["data-media-photo"] || "").trim() || undefined,
+            voice: (el.attrs["data-media-voice"] || "").trim() || undefined,
         });
     }
     return out;
@@ -218,6 +246,8 @@ export async function resolveProjectMedia(
     // Declarations that could not be resolved, keyed the same way, so their
     // elements can be taken out rather than left pointing at nothing.
     const failed = new Set<string>();
+    // Numbers the files `generate` writes, since it names no path back.
+    let generatedCount = 0;
     // The ids of voiceovers that failed, so a caption track following one
     // can say why it has nothing — without saying it about every track
     // whose audio simply has not changed.
@@ -273,9 +303,26 @@ export async function resolveProjectMedia(
         }
 
         if (rel === null) {
-            const args = ["media-use", "resolve", "--type", d.type, "--intent", d.intent, "--project", projectDir, "--json"];
+            // ── Generated, or found ──────────────────────────────────────
+            // An avatar is made, not searched for, so it takes the other
+            // verb and names its own output: `generate` has no --json and
+            // reports no path, because --out already said where it goes.
+            const generated = GENERATED_TYPES.has(d.type);
+            const outRel = generated
+                ? `.media/video/${d.type}_${String(++generatedCount).padStart(3, "0")}.mp4`
+                : "";
+            const args = generated
+                ? [
+                      "media-use", "generate",
+                      "--type", d.type,
+                      "--photo", d.photo as string,
+                      "--script", d.intent,
+                      "--voice", d.voice || "English",
+                      "--out", outRel,
+                  ]
+                : ["media-use", "resolve", "--type", d.type, "--intent", d.intent, "--project", projectDir, "--json"];
 
-            if (d.entity) args.push("--entity", d.entity);
+            if (!generated && d.entity) args.push("--entity", d.entity);
             const startedAt = Date.now();
             const run = await runHyperframes(projectDir, args, { env, timeoutMs: RESOLVE_TIMEOUT_MS });
             if (run.code !== 0) {
@@ -285,7 +332,7 @@ export async function resolveProjectMedia(
                 failed.add(key);
                 continue;
             }
-            rel = pathFromResolveJSON(run.stdout, projectDir);
+            rel = generated ? outRel : pathFromResolveJSON(run.stdout, projectDir);
             if (!rel) {
                 console.log(`[media] ${d.type} returned no path. stdout: ${trim(run.stdout.replace(/\s+/g, " "))}`);
                 result.problems.push(`${d.type} "${trim(d.intent)}": resolved but the reply named no file`);

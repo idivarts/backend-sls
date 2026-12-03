@@ -478,3 +478,39 @@ describe("a caption track that is stale while its audio is fine", () => {
         assert.equal((el.attrs["src"] || "").trim(), "");
     });
 });
+
+describe("avatar declarations", () => {
+    const PHOTO = `<video id="host" data-media="avatar" data-media-photo="assets/upload-1.jpg"
+        data-media-intent="Hey, I am Rahul. Founder and CEO of Trendly"></video>`;
+
+    it("reads the photo and the words to say", () => {
+        const [d] = readDeclarations(PHOTO);
+        assert.equal(d.type, "avatar");
+        assert.equal(d.photo, "assets/upload-1.jpg");
+        // The intent IS the script, as it is for a voiceover.
+        assert.match(d.intent, /Founder and CEO/);
+    });
+
+    it("carries a chosen voice, and defaults without one", () => {
+        const withVoice = readDeclarations(
+            PHOTO.replace("data-media-intent", 'data-media-voice="Hindi" data-media-intent')
+        );
+        assert.equal(withVoice[0].voice, "Hindi");
+        assert.equal(readDeclarations(PHOTO)[0].voice, undefined);
+    });
+
+    // ── The one that matters ─────────────────────────────────────────────
+    // An avatar is THIS person in THIS photograph. Without the photograph
+    // there is nothing to animate, and the worst possible answer is to
+    // treat the words as a search and hand back a stranger — which is
+    // exactly what happened before any of this existed.
+    it("ignores an avatar with no photograph rather than guessing", () => {
+        const noPhoto = PHOTO.replace(' data-media-photo="assets/upload-1.jpg"', "");
+        assert.deepEqual(readDeclarations(noPhoto), []);
+    });
+
+    it("still ignores a declaration with no words", () => {
+        const noWords = PHOTO.replace(/data-media-intent="[^"]*"/, 'data-media-intent=""');
+        assert.deepEqual(readDeclarations(noWords), []);
+    });
+});

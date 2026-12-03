@@ -108,6 +108,16 @@ type Message struct {
 	DesignID string `json:"designId,omitempty"`
 	// Brief is what the user asked for, in their words.
 	Brief string `json:"brief,omitempty"`
+
+	// Images are the pictures the user attached to the message that asked
+	// for the film, as URLs.
+	//
+	// ⚠️ They travel HERE rather than being described in the brief. A brief
+	// is a string, so the only way a photograph could reach the authoring
+	// job was for the model to write down what it saw — and a description
+	// is what the media resolver answers with a stock search. Someone
+	// uploaded their own face and got a stranger by the sea.
+	Images []string `json:"images,omitempty"`
 }
 
 // Target reports whether the message names everything its type needs.
