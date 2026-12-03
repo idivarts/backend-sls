@@ -117,7 +117,13 @@ func TestTheAttachmentPromptsAvatarIsCopyable(t *testing.T) {
 		// full-bleed talking head at the root above it; the preview gate
 		// refused the whole film with "Text is hidden beneath an opaque
 		// element", so an attached face produced nothing playable.
-		"HIGHER data-track-index",
+		// Measured again on the re-run: the film that PASSED put its caption
+		// after the video in the document and left it on track 0. Nothing maps
+		// data-track-index to a z-index — it names the timeline row — so the
+		// prompt has to say what actually stacks, or it is advice that happens
+		// to work.
+		"AFTER the video in the document",
+		"names the timeline ROW, not the",
 		"Text is hidden beneath an opaque element",
 	} {
 		if !strings.Contains(p, marker) {
