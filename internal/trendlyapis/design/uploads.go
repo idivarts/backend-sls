@@ -78,21 +78,69 @@ func buildUploads(ctx context.Context, urls []string) *uploadSet {
 		return nil
 	}
 
+	firstPath := files[0].Path
+
 	var sb strings.Builder
-	sb.WriteString("\n\nTHE USER'S OWN PICTURES\n")
+	sb.WriteString("\n\nTHE USER'S OWN PICTURES — THE FILM MUST USE THEM\n")
 	sb.WriteString("These files are ALREADY in this project:\n")
 	sb.WriteString(strings.Join(lines, "\n"))
-	sb.WriteString("\n\nThey are what the user attached to their message, and they are " +
-		"almost always the point of the film — a photograph of themselves, their " +
-		"product, their place.\n" +
-		"⚠️ Use them with an ordinary src: <img src=\"assets/upload-1.jpg\">. Do NOT " +
-		"give one a data-media attribute and do NOT describe what is in it and " +
-		"declare an image: a declaration is a REQUEST, and the resolver answers it " +
-		"by searching a stock catalogue. A user who attaches their own face and is " +
+	sb.WriteString("\n\nThey are what the user attached, and attaching one is how a person " +
+		"says \"this, the actual thing\" — their own face, their own product. " +
+		"**Every film you write here uses them.** A film that mentions the subject " +
+		"in text and never shows the picture has thrown away the only thing the " +
+		"user could not describe to you, and it will be sent back.\n\n" +
+		"Use one with an ordinary src: <img src=\"" + firstPath + "\">.\n" +
+		"⚠️ Do NOT give one a data-media attribute, and do NOT describe what is in " +
+		"it and declare an image instead: a declaration is a REQUEST, answered by a " +
+		"search of a stock catalogue. Someone who attaches their own face and is " +
 		"handed a stranger who matches the description has been given the one thing " +
-		"they did not ask for.\n" +
-		"To make a person in one of these pictures SPEAK, declare an avatar against " +
-		"the file — see the media contract — rather than placing it as a still.\n")
+		"they did not ask for.\n\n" +
+		"TO MAKE A PERSON IN ONE OF THESE PICTURES TALK — which is the usual reason " +
+		"a face is attached — declare an avatar against the file and let it carry " +
+		"the line:\n\n" +
+		"  <video id=\"speaker\" class=\"clip\" data-start=\"0\" data-duration=\"6\"\n" +
+		"         data-media=\"avatar\" data-media-photo=\"" + firstPath + "\"\n" +
+		"         data-media-intent=\"the exact words they should say\"></video>\n\n" +
+		"That is a person speaking. A still of them with a voiceover over it is a " +
+		"slideshow, and is not what was asked for.\n")
 
 	return &uploadSet{Prompt: sb.String(), Files: files}
+}
+
+// unusedUploads is the finding for a film that ignored the user's pictures,
+// or "" when it used at least one.
+//
+// ── Why a check and not more prompt ─────────────────────────────────────
+// The first version of this said, clearly, that the attached files were in
+// the project and had to be used. The model read it and wrote a title card
+// with the person's name on it and no photograph anywhere — the one thing
+// the user could not have described to it, dropped silently, while the
+// reply said the photo was being turned into a talking avatar.
+//
+// Instructions are a request. This is the check, and the authoring loop
+// rewrites on it exactly as it rewrites on a gate finding, so a film
+// cannot quietly throw the attachment away.
+func unusedUploads(document string, up *uploadSet) string {
+	if up == nil || len(up.Files) == 0 {
+		return ""
+	}
+	var missing []string
+	for _, f := range up.Files {
+		if strings.Contains(document, f.Path) {
+			// One is enough: a film is allowed to use the best of four
+			// photographs rather than all of them.
+			return ""
+		}
+		missing = append(missing, f.Path)
+	}
+	return fmt.Sprintf(
+		"The user attached %s and this film does not reference it anywhere. "+
+			"An attachment is the one thing they could not describe to you, so a "+
+			"film that leaves it out is not the film they asked for. Put it on "+
+			"screen: as <img src=%q> if it is a still, or — when they asked for "+
+			"the person to speak — as a <video data-media=\"avatar\" "+
+			"data-media-photo=%q data-media-intent=\"their line\"> so the "+
+			"photograph itself talks. Rewrite the film to use it properly; you "+
+			"may change whatever that takes.",
+		strings.Join(missing, ", "), missing[0], missing[0])
 }
