@@ -186,15 +186,6 @@ function slug(type: string | undefined): string {
 }
 
 /**
- * The full argument list to run, with what only the worker knows added.
- *
- * ⚠️ `resolve` takes `--project` and `generate` does NOT — `generate --help`
- * lists no such flag, and passing it fails the call with `unknown_flag`.
- * Both run with cwd set to the project, so `generate` needs nothing; this
- * asymmetry is the CLI's and is pinned by test, because the obvious
- * "supply --project for both" is wrong and fails only at runtime.
- */
-/**
  * withFlag returns the command with one flag's value replaced.
  *
  * ── Why the worker ever rewrites the film's own argument ─────────────────
@@ -235,6 +226,15 @@ export function withFlag(cmd: MediaCommand, flag: string, value: string): MediaC
     return { subverb: cmd.subverb, args };
 }
 
+/**
+ * The full argument list to run, with what only the worker knows added.
+ *
+ * ⚠️ `resolve` takes `--project` and `generate` does NOT — `generate --help`
+ * lists no such flag, and passing it fails the call with `unknown_flag`.
+ * Both run with cwd set to the project, so `generate` needs nothing; this
+ * asymmetry is the CLI's and is pinned by test, because the obvious
+ * "supply --project for both" is wrong and fails only at runtime.
+ */
 export function finalArgs(cmd: MediaCommand, opts: { projectDir: string; outRel?: string }): string[] {
     const args = ["media-use", ...cmd.args];
     if (cmd.subverb === "generate") {
@@ -345,14 +345,21 @@ export function lastJSON(stdout: string): Record<string, unknown> | null {
     if (text === "") return null;
     const whole = tryJSON(text);
     if (whole) return whole;
-    const start = text.lastIndexOf("{");
-    if (start >= 0) {
-        const tail = tryJSON(text.slice(start));
-        if (tail) return tail;
-    }
-    for (const line of text.split("\n").reverse()) {
-        const parsed = tryJSON(line.trim());
+    // ⚠️ EVERY opening brace from the end, not just the last one.
+    //
+    // The last `{` in a pretty-printed envelope is an INNER object — `"asset":
+    // {` — and slicing from there leaves a trailing `}` that will not parse.
+    // With only that one attempt and a line-by-line fallback, an envelope that
+    // is both preceded by a progress line and printed across several lines
+    // defeated all three readers and came back null: every resolve then
+    // reported "it ran, but the reply named no file" and had its element
+    // stripped from the film, and every `--plan` came back unpriceable, which
+    // refuses the generation outright. Both from a shape the CLI is free to
+    // print at any version.
+    for (let i = text.lastIndexOf("{"); i >= 0; i = text.lastIndexOf("{", i - 1)) {
+        const parsed = tryJSON(text.slice(i));
         if (parsed) return parsed;
+        if (i === 0) break;
     }
     return null;
 }

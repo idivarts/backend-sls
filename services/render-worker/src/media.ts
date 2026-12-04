@@ -735,6 +735,30 @@ export async function resolveProjectMedia(
 }
 
 /**
+ * Whether this declaration is served by HeyGen's TTS rather than by the CLI.
+ *
+ * ⚠️ A voiceover does NOT go through `media-use`: resolveProjectMedia
+ * intercepts it and calls /v3 directly (see tts.ts and the module header), so
+ * it never reaches the branch that runs a command. That makes it wrong to
+ * price, in both directions — `generate --type voice` is a command the model
+ * may well write, since it is the CLI's own vocabulary for speech and a type
+ * this file maps an output path for:
+ *
+ *   · counted toward the ceiling, it charges the film for a call that never
+ *     happens, so a film can be refused as too expensive on the strength of
+ *     a free voiceover;
+ *   · and a `--plan` that cannot answer — no envelope, an auth refusal —
+ *     records a refusal, which DROPS a line the TTS path would have spoken
+ *     for nothing.
+ *
+ * Keyed on the type rather than the subverb because that is what the
+ * interception is keyed on; the two must agree or one of them is dead code.
+ */
+function servedByTTS(d: Declaration): boolean {
+    return d.type === "voice";
+}
+
+/**
  * The command as the CLI will receive it: the film's own, with the one thing
  * only we know filled in.
  *
@@ -815,14 +839,17 @@ async function priceGenerations(
     // so costing it twice would refuse films that are affordable.
     const seen = new Set<string>();
     const toPrice = declarations.filter(
-        (d) => d.command.subverb === "generate" && !seen.has(d.key) && seen.add(d.key)
+        (d) => d.command.subverb === "generate" && !servedByTTS(d) && !seen.has(d.key) && seen.add(d.key)
     );
     if (toPrice.length === 0) return pricing;
 
     let planned = 0;
     for (const d of toPrice) {
-        // The same `--out` the real call will get: a price for a different
-        // call is not a price for this one.
+        // The real command, with a stand-in output path: the price depends on
+        // the ARGUMENTS — the type, the model, the length — and not on the
+        // filename, and the real index is not known until the loop that runs
+        // them reaches this one. Anything the price does come to depend on
+        // must be in here.
         const args = planArgs(commandFor(d), { projectDir, outRel: outFor(d.type, 0) });
         const run = await runHyperframes(projectDir, args, { env, timeoutMs: PLAN_TIMEOUT_MS });
         const price = priceFromPlan(run.stdout);

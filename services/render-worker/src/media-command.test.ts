@@ -362,3 +362,51 @@ describe("withFlag", () => {
         assert.equal(withFlag(cmd(["generate", "--type", "avatar", "--voice", "male"]), "--voice", "v_1").subverb, "generate");
     });
 });
+
+// ── The envelope reader, against the shapes the CLI actually prints ──────
+//
+// ⚠️ This reader used to try the whole text, then a slice from the LAST brace,
+// then each line. An envelope that is BOTH preceded by a progress line AND
+// printed across several lines defeats all three, because the last brace is an
+// inner object and slicing from it leaves a trailing `}`. It came back null —
+// which on a resolve means "it ran, but the reply named no file" and the
+// element is stripped from the film, and on a `--plan` means the generation is
+// refused as unpriceable. Neither failure says anything about its real cause,
+// and the CLI is free to print this shape at any version.
+describe("lastJSON", () => {
+    const envelope = {
+        ok: true,
+        asset: { path: ".media/audio/bgm_001.mp3", license: "CC0" },
+        credits: 0,
+    };
+
+    it("reads a one-line envelope on its own", () => {
+        assert.deepEqual(lastJSON(JSON.stringify(envelope)), envelope);
+    });
+
+    it("reads a pretty-printed envelope on its own", () => {
+        assert.deepEqual(lastJSON(JSON.stringify(envelope, null, 2)), envelope);
+    });
+
+    it("reads a one-line envelope after progress lines", () => {
+        const out = `searching openverse…\nfound 12 candidates\n${JSON.stringify(envelope)}`;
+        assert.deepEqual(lastJSON(out), envelope);
+    });
+
+    // The regression. A nested object and an indented print, together.
+    it("reads a pretty-printed envelope after progress lines", () => {
+        const out = `searching openverse…\nfound 12 candidates\n${JSON.stringify(envelope, null, 2)}`;
+        assert.deepEqual(lastJSON(out), envelope, "the nested object's brace must not be mistaken for the envelope's");
+    });
+
+    it("takes the LAST envelope when more than one is printed", () => {
+        const out = `${JSON.stringify({ ok: true, step: 1 })}\n${JSON.stringify(envelope, null, 2)}`;
+        assert.deepEqual(lastJSON(out), envelope);
+    });
+
+    it("is null for output with no JSON in it at all", () => {
+        assert.equal(lastJSON("killed: out of memory"), null);
+        assert.equal(lastJSON(""), null);
+        assert.equal(lastJSON("{ not json"), null);
+    });
+});

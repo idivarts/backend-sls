@@ -23,6 +23,7 @@ import {
     voiceChanged,
     voiceIdFromEntity,
     wordsFromTranscribeJSON,
+    splitDeclarations,
 } from "./media";
 
 /**
@@ -984,4 +985,47 @@ describe("the cost refusal reaching the studio", () => {
         assert.ok(mediaFailureReason(["a: gone", "b: gone"]).includes("2 things"));
         assert.ok(mediaFailureReason(["a: gone"]).includes("a: gone"));
         });
+});
+
+// ── A voiceover is not bought from media-use, whichever way it is asked ──
+//
+// resolveProjectMedia intercepts `type === "voice"` and calls HeyGen's /v3 TTS
+// directly, so a voice declaration never reaches the branch that runs a
+// command — and must therefore never be priced. `generate --type voice` is a
+// command the model may well write: it is the CLI's own vocabulary for speech
+// and media-command.ts maps an output path for it. Priced, it would charge the
+// film for a call that never happens, and a `--plan` that could not answer
+// would DROP a line the TTS path would have spoken for free.
+//
+// Both the interception and the pricing exclusion key on the TYPE, so this
+// pins the one thing they share: that the type is read out of either spelling.
+describe("a voiceover's type, however the command asks for it", () => {
+    const film = (attr: string) =>
+        `<!DOCTYPE html><html><body><div id="root">` +
+        `<audio id="vo" ${attr} data-start="0" data-duration="4"></audio>` +
+        `</div></body></html>`;
+
+    it("is read from a generate command", () => {
+        const { declarations } = splitDeclarations(
+            film(`data-media-args='["generate","--type","voice","--script","Hello there"]'`)
+        );
+        assert.equal(declarations.length, 1);
+        assert.equal(declarations[0].type, "voice");
+        assert.equal(declarations[0].command.subverb, "generate");
+        assert.equal(declarations[0].intent, "Hello there", "the script is the words, for the TTS call");
+    });
+
+    it("is read from a resolve command", () => {
+        const { declarations } = splitDeclarations(
+            film(`data-media-args='["resolve","--type","voice","--intent","Hello there"]'`)
+        );
+        assert.equal(declarations[0].type, "voice");
+        assert.equal(declarations[0].intent, "Hello there");
+    });
+
+    it("is read from an old film's attributes", () => {
+        const { declarations } = splitDeclarations(film(`data-media="voice" data-media-intent="Hello there"`));
+        assert.equal(declarations[0].type, "voice");
+        assert.equal(declarations[0].intent, "Hello there");
+    });
 });
