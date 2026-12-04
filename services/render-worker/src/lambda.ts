@@ -14,6 +14,7 @@ import { closeBrowser, getBrowser } from "./browser";
 import { runPreview, type PreviewRequest, type PreviewResponse } from "./preview";
 import { runJob } from "./render";
 import type { RenderJob } from "./types";
+import { runVerbs, type VerbRequest } from "./verbs";
 
 interface SQSRecord {
     body: string;
@@ -37,10 +38,25 @@ interface PreviewEvent extends PreviewRequest {
     kind: "preview";
 }
 
-type WorkerEvent = SQSEvent | PreviewEvent;
+/**
+ * The third thing this container does: run ONE read-only Hyperframes verb and
+ * hand back what it said, so the AI can ask the CLI about itself and about the
+ * film instead of being told by a Go string we maintain by hand.
+ *
+ * Synchronous for the same reason a preview is — a chat turn is waiting on it —
+ * and deployed as its own FUNCTION so a question never queues behind a batch of
+ * publish renders. See src/verbs.ts for why it lives on this image at all.
+ */
+type VerbsEvent = VerbRequest;
+
+type WorkerEvent = SQSEvent | PreviewEvent | VerbsEvent;
 
 function isPreview(event: WorkerEvent): event is PreviewEvent {
     return (event as PreviewEvent).kind === "preview";
+}
+
+function isVerbs(event: WorkerEvent): event is VerbsEvent {
+    return (event as VerbsEvent).kind === "verbs";
 }
 
 /** The slice of the Lambda context object this worker actually reads. Supplied by lambda-bootstrap. */
@@ -65,6 +81,14 @@ export async function handler(event: WorkerEvent, context?: LambdaContext): Prom
             };
             return res;
         }
+    }
+
+    // A verb answers inline too, and runVerbs never throws for the same reason
+    // the preview branch catches: the caller is a tool call in a chat turn, and
+    // a throw reaches the model as a dead call with nothing to read. A refusal
+    // or a failure is content it can act on.
+    if (isVerbs(event)) {
+        return await runVerbs(event);
     }
 
     for (const record of event.Records) {

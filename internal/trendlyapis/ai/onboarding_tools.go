@@ -136,6 +136,11 @@ func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name
 		// not necessarily the one this conversation is about.
 		r, err := runWriteHyperframesProject(ctx, brandID, arguments)
 		return r, false, err
+	case toolHFHelp, toolHFDocs, toolHFRun:
+		// Asking the renderer about itself, and asking it about one film. Read
+		// -only: the verb service refuses anything that renders or spends, and
+		// says where that work happens instead.
+		return dispatchHyperframesVerbTool(ctx, brandID, name, arguments)
 	case toolGetScript:
 		r, err := runGetScript(ctx, brandID, contextID)
 		return r, false, err
