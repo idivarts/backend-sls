@@ -180,7 +180,11 @@ func designStudioTools() []openrouter.Tool {
 			}, []string{"designId"}),
 		),
 	}
-	return append(tools, hyperframesServerTools()...)
+	tools = append(tools, hyperframesServerTools()...)
+	// The CLI describing itself, instead of us describing it. See
+	// hyperframes_verb_tools.go for why a hand-written contract is the thing
+	// these three are here to replace.
+	return append(tools, hyperframesVerbTools()...)
 }
 
 // runReadHyperframesProject answers the read tool.

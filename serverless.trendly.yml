@@ -177,7 +177,13 @@ provider:
         - Effect: "Allow"
           Action:
             - "lambda:InvokeFunction"
-          Resource: "arn:aws:lambda:${aws:region}:${aws:accountId}:function:${self:service}-${sls:stage}-render_preview"
+          Resource:
+            - "arn:aws:lambda:${aws:region}:${aws:accountId}:function:${self:service}-${sls:stage}-render_preview"
+            # The Hyperframes verb service. Invoked RequestResponse from the AI
+            # chat (pkg/hfverbs), so the calling function needs this grant —
+            # and the grant is on the shared role, which is why it is spelled
+            # out here rather than GetAtt'd for the reason above.
+            - "arn:aws:lambda:${aws:region}:${aws:accountId}:function:${self:service}-${sls:stage}-design_verbs"
         - Effect: "Allow"
           Action:
             - "sqs:sendmessage"
@@ -470,6 +476,14 @@ functions:
       # these is visible rather than deduced from a chat transcript.
       STUDIO_JOB_QUEUE_URL:
         Ref: StudioJobQueue
+      # The hf_help / hf_docs / hf_run tools, which ask the Hyperframes CLI
+      # about itself and about one film. Same per-function trap as the queue
+      # URL above: without this the three tools answer "the renderer could not
+      # be reached" and the model falls back to guessing at attributes, which
+      # is precisely the behaviour they exist to end. The AI package runs in
+      # THIS function over HTTP and in t_websocket over the socket, so both
+      # carry it.
+      DESIGN_VERBS_FUNCTION: ${self:service}-${sls:stage}-design_verbs
     package:
       include:
         - 'service-account.json'
@@ -735,6 +749,10 @@ functions:
       # an empty film is refused every single time.
       STUDIO_JOB_QUEUE_URL:
         Ref: StudioJobQueue
+      # hf_help / hf_docs / hf_run. This is the function the studio's own chat
+      # actually talks to, so it is the one that matters most — see the note on
+      # trendly_ai_apis for why both carry it.
+      DESIGN_VERBS_FUNCTION: ${self:service}-${sls:stage}-design_verbs
     package:
       include:
         - 'service-account.json'
@@ -872,6 +890,56 @@ functions:
     # render_image — see resources.extensions.
     # No events: invoked directly (RequestResponse) by pkg/designpreview.
 
+  # ── Hyperframes verb service (read-only) ──────────────────────────────────
+  # Runs ONE read-only Hyperframes verb against a design's project and hands
+  # back what it said. This is what lets the AI ask the CLI about itself —
+  # `--help` on any verb, `docs <topic>` — instead of being told by a Go string
+  # we maintain by hand, which has already shipped wrong twice (see
+  # services/render-worker/src/verbs.ts for both).
+  #
+  # Same image as render_image, because the CLI, its Chromium and its pinned
+  # version live there and nowhere else. A second install would be a second
+  # version to keep in step, which is the thing this phase deletes.
+  #
+  # Its own FUNCTION rather than another trigger on render_image: a question
+  # asked inside a chat turn must never queue behind a batch of publish
+  # renders, and it wants a short timeout and a fast, readable failure rather
+  # than SQS redrive.
+  #
+  # Container function — see render_image above for why `runtime` is declared.
+  design_verbs:
+    runtime: nodejs20.x
+    image:
+      uri: ${env:RENDER_IMAGE_URI, ''}
+      entryPoint: ["node", "dist/services/render-worker/src/lambda-bootstrap.js"]
+    # Copied from render_image rather than sized afresh: that function runs this
+    # exact image, and 60 days of dev traffic put its peak at 466–615 MB of the
+    # 4096 on FULL VIDEO RENDERS — heavier than every verb this service allows.
+    # Cold start there is 205–1118 ms (p50 657) despite a 0.89 GB compressed
+    # image, because Lambda lazy-loads image blocks.
+    memorySize: 4096
+    # ⚠️ Not spare disk — Chromium's shared memory. The container's /dev/shm is
+    # small, so the worker passes --disable-dev-shm-usage and Chromium's
+    # surfaces land in /tmp instead. `check` boots Chromium, so a verb service
+    # without this would work on Fargate (20 GB ephemeral) and die here.
+    ephemeralStorageSize: 2048
+    # Measured, not guessed. On a real dev revision: info 0.22s, timeline
+    # 0.18s, compositions 0.16s, lint 0.20s, audio 0.22s, docs 0.15s, and
+    # `check --json` — the only allowlisted verb that boots Chromium — 8.9s.
+    # The five minutes in hyperframes.ts is a KILL ceiling, not a cost.
+    #
+    # 60s because a chat turn is blocked on this. The 900s the websocket
+    # function gets is that function's budget for a whole agentic turn, not
+    # this one's for a single verb: a verb that cannot answer inside a minute
+    # should tell the model so rather than hold the turn open.
+    timeout: 60
+    # Same reasoning as render_preview: questions are bursty per-turn, and a
+    # model stuck in a loop should hit this before it hits anything expensive.
+    reservedConcurrency: 10
+    # Environment is replaced wholesale below — and the omission of
+    # HEYGEN_API_KEY there is deliberate. See the extensions block.
+    # No events: invoked directly (RequestResponse) by pkg/hfverbs.
+
 package:
   patterns:
     - "!./**"
@@ -919,6 +987,31 @@ resources:
             FIRESTORE_DATABASE_ID: ${env:FIRESTORE_DATABASE_ID, '(default)'}
             FIREBASE_SERVICE_ACCOUNT_JSON: ${env:FIREBASE_SERVICE_ACCOUNT_JSON, ''}
             RENDER_SCALE: ${env:RENDER_SCALE, '1'}
+
+    # ── The verb service's environment, which is mostly an omission ─────────
+    # Four variables: the bucket a project is materialised from, and nothing
+    # else it could possibly need.
+    #
+    # ⚠️ HEYGEN_API_KEY IS DELIBERATELY ABSENT, and this is load-bearing rather
+    # than tidy. Every verb this service allows is read-only; not one of them
+    # needs a HeyGen credential. A key present in this environment would be a
+    # key reachable by a subprocess whose arguments come, in part, from a
+    # model acting on text a user typed — spending outside the token wallet,
+    # with no 402 in front of it. The verb allowlist refuses `render` and
+    # `media-use resolve|generate`, and this omission is the second lock on
+    # the same door. It is also why the service cannot be "temporarily" given
+    # the key to try something: the thing to change is the allowlist, in a
+    # change whose deploy is the thing being watched.
+    #
+    # No FIREBASE_SERVICE_ACCOUNT_JSON either: the caller resolves the project
+    # prefix from the design document and passes it, so this function needs no
+    # Firestore access at all. Nothing here writes anywhere.
+    DesignUnderscoreverbsLambdaFunction:
+      Properties:
+        Environment:
+          Variables:
+            ATTACHMENT_S3_BUCKET_NAME: ${self:service}-attachment-uploads
+            ATTACHMENT_CF_DISTRIBUTION_URL: https://d1u20zdoqkyuuq.cloudfront.net
 
   Conditions:
     IsDev:
