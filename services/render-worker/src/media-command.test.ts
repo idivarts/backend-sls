@@ -6,6 +6,7 @@ import {
     cliError,
     finalArgs,
     lastJSON,
+    saysNothing,
     legacyCommand,
     outFor,
     pathFromEnvelope,
@@ -408,5 +409,47 @@ describe("lastJSON", () => {
         assert.equal(lastJSON("killed: out of memory"), null);
         assert.equal(lastJSON(""), null);
         assert.equal(lastJSON("{ not json"), null);
+    });
+});
+
+// ── An envelope that names no cause ──────────────────────────────────────
+//
+// ⚠️ MEASURED ON DEV during this phase's own verification. A film asked for
+// `resolve --type hologram` and the CLI printed the diagnosis on stderr as a
+// plain line — `unknown media type: hologram (known: bgm, sfx, image, icon,
+// logo, voice, video, brand, grade, lut)` — while its JSON said only
+// `{"ok":false,"error":{"code":"runtime_error","message":"Command failed"}}`.
+// Preferring the envelope put "hologram: Command failed" on the design, which
+// tells the model precisely as little as the silent skip this phase replaced.
+describe("saysNothing", () => {
+    it("is true for the messages that name no cause", () => {
+        for (const m of ["Command failed", "command failed.", "runtime_error", "failed", "  ", "error", null]) {
+            assert.equal(saysNothing(m as string | null), true, `${JSON.stringify(m)} names no cause`);
+        }
+    });
+
+    // The code cliError appends is generic too, and generic twice is still
+    // generic — but a real message with a code beside it is not.
+    it("is true when both halves are generic and false when either is not", () => {
+        assert.equal(saysNothing("Command failed — runtime_error"), true);
+        assert.equal(saysNothing("unknown media type: hologram — runtime_error"), false);
+    });
+
+    it("is false for a message a model could act on", () => {
+        for (const m of [
+            "unknown media type: hologram (known: bgm, sfx, image, icon, logo, voice, video, brand, grade, lut)",
+            "no HeyGen sign-in on this machine — npx hyperframes auth login",
+            "Unknown flag: --project",
+        ]) {
+            assert.equal(saysNothing(m), false, `${JSON.stringify(m)} is worth reporting`);
+        }
+    });
+
+    // The envelope is still the better source when it HAS something: for an
+    // argument fault it carries both the sentence and a hint.
+    it("leaves a real envelope error preferred", () => {
+        const real = cliError({ ok: false, error: { code: "unknown_flag", message: "Unknown flag: --project", hint: "see --help" } });
+        assert.equal(saysNothing(real), false);
+        assert.ok(real?.includes("see --help"));
     });
 });
