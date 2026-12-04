@@ -273,7 +273,7 @@ test("the sweep removes every stray and touches nothing else", async () => {
 
     const removed = await sweepStrays(root);
 
-    assert.equal(removed, 4, "the four hfv-/hf- directories, and only those");
+    assert.equal(removed.removed, 4, "the four hfv-/hf- directories, and only those");
     const left = (await readdir(root)).sort();
     assert.deepEqual(left, ["playwright-artifacts-1", "tmp-something-else"]);
 });
@@ -285,13 +285,13 @@ test("the sweep runs before any work directory exists, so it keeps nothing back"
     // directory of ours is live when it runs, and it may take them all.
     const root = await mkdtemp(join(tmpdir(), "sweep-order-"));
     await mkdir(join(root, "hfv-from-a-dead-call"), { recursive: true });
-    assert.equal(await sweepStrays(root), 1);
+    assert.equal((await sweepStrays(root)).removed, 1);
     assert.deepEqual(await readdir(root), []);
 });
 
 test("the sweep is silent when the root cannot be read", async () => {
     // Must not throw: a sweep that cannot run is not a reason to refuse a verb.
-    assert.equal(await sweepStrays("/nowhere/at/all"), 0);
+    assert.equal((await sweepStrays("/nowhere/at/all")).removed, 0);
 });
 
 test("the scratch directory is named, not blanked, in what the model reads", () => {
@@ -314,4 +314,16 @@ test("the scratch directory is named, not blanked, in what the model reads", () 
 test("deScratch still works with no scratch directory given", () => {
     assert.equal(deScratch("/tmp/hfv-X/index.html", "/tmp/hfv-X"), "index.html");
     assert.equal(deScratch("nothing to strip", "/tmp/hfv-X"), "nothing to strip");
+});
+
+test("the sweep reports free space, and names residents only when tight", async () => {
+    const root = await mkdtemp(join(tmpdir(), "sweep-free-"));
+    const res = await sweepStrays(root);
+    assert.equal(res.removed, 0);
+    // statfs is available on every platform this runs on; the figure must be a
+    // real number, since a "?" in the log would defeat the whole diagnostic.
+    assert.equal(typeof res.freeMb, "number");
+    assert.ok((res.freeMb as number) > 0);
+    // A development machine has plenty free, so no resident list.
+    assert.equal(res.residents, undefined);
 });
