@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, screenArg, screenVerb } from "./verbs";
+import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, screenArg, screenVerb, verbTimeoutMs, withBudget } from "./verbs";
 
 test("the read-only verbs pass", () => {
     for (const verb of ALLOWED_VERBS) {
@@ -169,4 +169,79 @@ test("a verb that names something on Object.prototype still gets a sentence", ()
         const refused = screenVerb("timeline", [sub]);
         assert.equal(typeof refused, "string", `timeline ${sub} must be refused with a sentence`);
     }
+});
+
+// ⚠️ The CLI reports findings against ABSOLUTE paths inside the throwaway work
+// directory, which is deleted before the answer reaches the model. Measured
+// leaks before this was fixed: `check --json` 2 in stdout and 1 in stderr,
+// `lint` 3, `snapshot` 1. The Batch gate already strips this (hyperframes.ts
+// `relativeToProject`) and a verb answer is read in the same places — a path to
+// a directory that no longer exists is noise at best, and something for the
+// model to go looking for at worst.
+test("the work directory never reaches the answer", () => {
+    const dir = "/tmp/hfv-Qn1PCQbb3B4F";
+    const said =
+        `${dir}/index.html:86:7  <audio id="bgm"> has src but no data-start\n` +
+        `report saved to ${dir}/.hyperframes/artifacts/checks/abc.json\n` +
+        `project root: ${dir}`;
+    const cleaned = deScratch(said, dir);
+    assert.ok(!cleaned.includes(dir), `the work dir survived: ${cleaned}`);
+    // And what is left is the path the model can act on.
+    assert.ok(cleaned.includes("index.html:86:7"), cleaned);
+    assert.ok(cleaned.includes(".hyperframes/artifacts/checks/abc.json"), cleaned);
+    // A bare mention of the directory itself becomes words, not an empty string.
+    assert.ok(cleaned.includes("the project directory"), cleaned);
+});
+
+test("stripping is a no-op when there is nothing to strip", () => {
+    assert.equal(deScratch("timeline 10s", "/tmp/hfv-x"), "timeline 10s");
+    assert.equal(deScratch("", "/tmp/hfv-x"), "");
+    assert.equal(deScratch("anything", ""), "anything");
+});
+
+// ── The window a call actually has ────────────────────────────────────────
+// Added after the deployed function proved the local timings wrong: `check`
+// exceeded 45 s on a cold container against 11.5 s warm, and the two callers'
+// windows differ by an order of magnitude (t_websocket 900 s, trendly_ai_apis
+// 30 s behind a 29 s gateway). These keep the clamp honest in both directions.
+
+test("no caller budget leaves the full ceiling", () => {
+    assert.equal(verbTimeoutMs(undefined), 100_000);
+    assert.equal(verbTimeoutMs(0), 100_000);
+    assert.equal(verbTimeoutMs(-1), 100_000);
+    assert.equal(verbTimeoutMs(NaN), 100_000);
+});
+
+test("a caller's budget clamps DOWN but never up", () => {
+    // The HTTP caller's real window.
+    assert.equal(verbTimeoutMs(26_000), 26_000);
+    // A socket caller offering more than the ceiling still gets the ceiling:
+    // the function's own timeout is 120 s and the verb must answer inside it.
+    assert.equal(verbTimeoutMs(800_000), 100_000);
+});
+
+test("an almost-expired budget still leaves time to answer", () => {
+    assert.equal(verbTimeoutMs(10), 5_000);
+});
+
+test("check gets a budget it did not ask for, and keeps one it did", () => {
+    assert.deepEqual(withBudget("check", ["--json"], 100_000), ["--json", "--budget", "60s"]);
+    // Supplied by the caller — left exactly as asked, in both spellings.
+    assert.deepEqual(withBudget("check", ["--budget", "90s"], 100_000), ["--budget", "90s"]);
+    assert.deepEqual(withBudget("check", ["--budget=90s"], 100_000), ["--budget=90s"]);
+});
+
+test("only check gets a budget", () => {
+    for (const verb of ["timeline", "audio", "lint", "info", "measure"]) {
+        assert.deepEqual(withBudget(verb, ["--json"], 100_000), ["--json"], verb);
+    }
+});
+
+test("a short window leaves the flag off rather than passing one the CLI rejects", () => {
+    // The CLI's own floor is 30s. Under it, the process ceiling is the only
+    // bound — a kill is the honest answer when there was never time to report.
+    assert.deepEqual(withBudget("check", ["--json"], 26_000), ["--json"]);
+    assert.deepEqual(withBudget("check", ["--json"], 69_000), ["--json"]);
+    // Just over: 75s - 40s of materialisation headroom = 35s, above the floor.
+    assert.deepEqual(withBudget("check", ["--json"], 75_000), ["--json", "--budget", "35s"]);
 });

@@ -30,7 +30,7 @@
  * A design that fails the gate never reaches the encoder.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, statSync } from "node:fs";
 import { chromium } from "playwright";
 import { copyFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -52,6 +52,14 @@ export interface HyperframesEnvOptions {
     /** Overrides for tests. */
     ffmpegPath?: string;
     ffprobePath?: string;
+    /**
+     * Where the CLI may write its caches. Defaults to the process HOME when
+     * that is writable, else a directory under the ephemeral volume — see
+     * `writableHome`. The verb service passes its own per-call work directory
+     * so the caches are removed with the project rather than accumulating in
+     * a container that stays warm.
+     */
+    homeDir?: string;
 }
 
 /**
@@ -85,6 +93,55 @@ function hyperframesEntry(): string {
  */
 const ENV_ALLOWLIST = ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "NODE_ENV", "CONTAINER"];
 
+/**
+ * The process HOME when the CLI can actually write to it, else a directory
+ * under the ephemeral volume that it can.
+ *
+ * Returns undefined only when neither works, which leaves HOME as the
+ * allowlist copied it — no worse than before this function existed.
+ */
+function writableHome(preferred?: string): string | undefined {
+    // Only a caller that ASKS for a home gets one repaired.
+    //
+    // ⚠️ An earlier version of this fell back to a shared `/tmp/hf-home` for
+    // every caller, which would have changed the shipped renderer as a side
+    // effect of a verb-service fix. `hyperframesEnv()` is also the default for
+    // render_image's `runHyperframes` and for media.ts, and on Lambda a shared
+    // /tmp directory persists for the life of a WARM container: caches that
+    // used to fail harmlessly against the unwritable HOME would start
+    // succeeding, never be cleaned, and eventually fill a 2048 MB ephemeral
+    // volume — turning renders that work today into ENOSPC. The verb service
+    // passes a per-call directory that is removed with the project, so it gets
+    // the repair; every other caller keeps exactly the HOME it has until
+    // someone gives that path its own cleanup.
+    if (!preferred) return undefined;
+    // CREATED, not merely trusted: the CLI does not mkdir -p its own HOME, so
+    // handing it a path that does not exist yet would reproduce the very
+    // failure this is here to remove.
+    if (ensureDir(preferred)) return preferred;
+    // It could not be made. Leave HOME as the allowlist copied it rather than
+    // pointing the CLI somewhere else it may not be able to write either.
+    return undefined;
+}
+
+function ensureDir(dir: string): boolean {
+    try {
+        mkdirSync(dir, { recursive: true });
+        return isWritableDir(dir);
+    } catch {
+        return false;
+    }
+}
+
+function isWritableDir(dir: string): boolean {
+    try {
+        accessSync(dir, fsConstants.W_OK);
+        return statSync(dir).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
 export function hyperframesEnv(opts: HyperframesEnvOptions = {}): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const key of ENV_ALLOWLIST) {
@@ -93,6 +150,27 @@ export function hyperframesEnv(opts: HyperframesEnvOptions = {}): NodeJS.Process
     }
     env.HYPERFRAMES_NO_TELEMETRY = "1";
     env.DO_NOT_TRACK = "1";
+    // A writable HOME, because Lambda's is a lie.
+    //
+    // Lambda sets HOME=/home/sbx_user1051, which does not exist and cannot be
+    // created — only /tmp is writable. Everything that caches under $HOME then
+    // fails, and two of those failures cost real time and real noise:
+    //
+    //   ⚠ Check report was not recorded: ENOENT … mkdir
+    //     '/home/sbx_user1051/.cache/hyperframes/history/…'
+    //   [WARN] Font cache directory is unwritable
+    //
+    // The second is the expensive one: fontconfig rescans every font on every
+    // launch because it can never write the cache, which is most of why a
+    // `check` on a COLD container measured >45 s against ~11.5 s warm. The
+    // first reaches the model verbatim on every verb call, where an infra
+    // warning reads like a finding about the user's film.
+    //
+    // Only a caller that supplies `homeDir` is repaired, and only because that
+    // caller also cleans the directory up — see `writableHome` for why a
+    // shared fallback would have broken renders to fix verbs.
+    const home = writableHome(opts.homeDir);
+    if (home) env.HOME = home;
     // ffmpeg is pointed at only when we actually know where it is.
     //
     // An earlier version defaulted to /usr/bin/ffmpeg, which is right for our

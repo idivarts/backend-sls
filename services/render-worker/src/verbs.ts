@@ -32,9 +32,13 @@
  * 0.22 s, `timeline` 0.18 s, `compositions` 0.16 s, `lint` 0.20 s, `audio`
  * 0.22 s, `docs` 0.15 s, and `check --json` — the only one here that boots
  * Chromium — 8.9 s. The five-minute ceiling in `hyperframes.ts` is a kill
- * timeout, not a cost, which is why this function gets 60 s: a chat turn is
- * blocked on it, and a verb that cannot answer inside a minute should say so
- * rather than hold the turn.
+ * timeout, not a cost.
+ *
+ * ⚠️ Those local numbers are the floor, not the budget. Measured again on the
+ * deployed function, a COLD container costs a verb far more than its local
+ * time — `check` exceeded 45 s there against 11.5 s warm — so the function
+ * gets 120 s and the verb 100 s. See COLD_PENALTY_NOTE below for the figures
+ * and why the first timings were the wrong ones to size a timeout from.
  *
  * ── The allowlist is the security boundary ─────────────────────────────────
  * This is an agent with a shell, acting on text a user typed, inside our AWS
@@ -48,7 +52,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
-import { runHyperframes, type CliResult } from "./hyperframes";
+import { hyperframesEnv, runHyperframes, type CliResult } from "./hyperframes";
 import { downloadPrefix } from "./s3";
 
 /**
@@ -194,6 +198,21 @@ function subverbRefusal(verb: string, sub: string): string {
  */
 const PROJECT_PREFIX = /^design-projects\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+(\/revisions\/[1-9][0-9]*)?$/;
 
+/**
+ * Where the CLI's own caches go, INSIDE this call's work directory.
+ *
+ * A subdirectory rather than a sibling for two reasons. It is removed with the
+ * project in `finally`, so a container that stays warm across many calls does
+ * not accumulate caches on a 2 GB ephemeral volume. And `deScratch` already
+ * strips the work directory from everything the model reads, so a path under it
+ * cannot leak where a sibling path would need a second rule.
+ *
+ * A dotdir, matching the `.hyperframes` and `.media` the CLI and the renderer
+ * already keep there, and holding no documents — so the lint and check passes,
+ * which walk the project for HTML, have nothing to find in it.
+ */
+const HOME_SUBDIR = ".hf-home";
+
 /** How much CLI output travels back. `check --json` is ~16 KB; `inspect` can be far more. */
 const MAX_OUTPUT = 32_768;
 
@@ -210,6 +229,23 @@ export interface VerbRequest {
     projectPrefix?: string;
     /** Logging only. */
     designId?: string;
+    /**
+     * How long the CALLER can still wait, in ms. Optional; clamps the verb
+     * timeout towards the caller's window, down to a 5 s floor — see
+     * `verbTimeoutMs`, which will not go below that even when the caller says
+     * it has less, because an instant kill answers nothing.
+     *
+     * ⚠️ This exists because the callers' windows differ by an order of
+     * magnitude and the shorter one is invisible from here. The AI package
+     * runs in `t_websocket` (timeout 900) and in `trendly_ai_apis` (timeout
+     * 30, behind API Gateway's hard 29 s integration limit). A 100 s verb is
+     * fine on the socket and impossible over HTTP — where, without this, the
+     * gateway would cut the connection at 29 s while this function kept
+     * running and billing, and the model would get a transport error instead
+     * of a sentence. With it, the service answers inside the window it was
+     * actually given, and a `check` reports the findings it reached.
+     */
+    budgetMs?: number;
 }
 
 export interface VerbResponse {
@@ -231,6 +267,81 @@ export interface VerbResponse {
 
 /** A verb name, and nothing else — not a flag, not a path, not a shell fragment. */
 const VERB_NAME = /^[a-z][a-z0-9-]*$/;
+
+/**
+ * COLD_PENALTY_NOTE — measured on the deployed dev function, and the reason
+ * this is 100 s rather than the 45 s the local timings implied.
+ *
+ * The local measurements in this file's header do not survive the move to
+ * Lambda, and the gap is not the documented 205–1118 ms cold start. It is a
+ * first-touch cost paid INSIDE the first invocation of a fresh container:
+ *
+ *                 cold              warm
+ *   check         >45 s (killed)    11.3–11.6 s
+ *   audio         19.9 s            —
+ *   media-use     16.1 s            1.2 s
+ *   timeline      1.6 s             1.0 s
+ *
+ * Chromium's first launch, the font scan and the AWS SDK's first S3 round trip
+ * account for it; the browser-free verbs barely notice. With
+ * `reservedConcurrency: 10` and no provisioned concurrency a cold miss is
+ * ordinary rather than rare — so the call that failed was a user's first
+ * `check` of the day, which is the worst possible distribution for the one
+ * verb the model is told to run after every rewrite. Repairing HOME (see
+ * `writableHome` in hyperframes.ts) removes the font-cache share of it; this
+ * ceiling covers the rest. Warm calls are unaffected: they finish in a tenth
+ * of it, and the ceiling is only ever reached by a call that would otherwise
+ * have been killed.
+ */
+const VERB_TIMEOUT_MS = 100_000;
+
+/**
+ * `check` is given a budget, so a film that would run past the ceiling reports
+ * what it found instead of nothing.
+ *
+ * Without one, a `check` that exceeds VERB_TIMEOUT_MS is SIGKILLed and the
+ * model receives an infrastructure sentence in place of findings — which, for
+ * the verb that decides whether a film is publishable, is the failure most
+ * likely to end with the user being told their film is fine. `--budget` stops
+ * the pass and reports its findings so far, and the CLI says in its own output
+ * that it truncated. Supplied only when the caller did not: an agent that asks
+ * for a different budget gets the one it asked for.
+ *
+ * Well below the ceiling, because the budget bounds the CHECK while the
+ * ceiling bounds the PROCESS — S3 materialisation and Chromium's first launch
+ * sit outside the budget and inside the ceiling.
+ */
+const CHECK_BUDGET_SECONDS = 60;
+
+/**
+ * The window this call actually has: the ceiling, or the caller's remaining
+ * time when that is shorter. A floor of 5 s, so a caller that reports almost
+ * nothing left still gets a refusal-shaped answer rather than an instant kill.
+ */
+export function verbTimeoutMs(budgetMs?: number): number {
+    if (typeof budgetMs !== "number" || !Number.isFinite(budgetMs) || budgetMs <= 0) {
+        return VERB_TIMEOUT_MS;
+    }
+    return Math.max(5_000, Math.min(VERB_TIMEOUT_MS, Math.floor(budgetMs)));
+}
+
+/**
+ * Add `--budget` to a `check` that has none, sized to the window this call has.
+ *
+ * Pure, so it is tested. The CLI's own floor is 30 s and it rejects less, so
+ * below that the flag is left off entirely and the process ceiling is the only
+ * bound — a short window then yields a kill rather than a partial report,
+ * which is the honest outcome when there was never time to report.
+ */
+export function withBudget(verb: string, args: string[], timeoutMs = VERB_TIMEOUT_MS): string[] {
+    if (verb !== "check") return args;
+    if (args.some((a) => a === "--budget" || a.startsWith("--budget="))) return args;
+    // Leave the process room for S3 materialisation and Chromium's launch,
+    // which sit outside the check's own budget.
+    const budgetSeconds = Math.floor((timeoutMs - 40_000) / 1000);
+    if (budgetSeconds < 30) return args;
+    return [...args, "--budget", `${Math.min(budgetSeconds, CHECK_BUDGET_SECONDS)}s`];
+}
 
 /**
  * Screen one argument.
@@ -371,14 +482,39 @@ function parseJson(stdout: string): unknown {
     }
 }
 
-function answer(res: CliResult, files: number | undefined, startedAt: number): VerbResponse {
-    const out = clip(res.stdout);
-    const err = clip(res.stderr);
+/**
+ * Take the work directory out of whatever the CLI said.
+ *
+ * ⚠️ The CLI reports many findings against an ABSOLUTE path, and the project
+ * lives in an mkdtemp directory that is deleted the moment this call returns.
+ * Left in, a `check` answer reads
+ *
+ *     /tmp/hfv-Qn1PCQbb/index.html:86:7  <audio id="bgm"> has src but no data-start
+ *
+ * — a path to a directory that no longer exists, on a machine the model has
+ * never seen. At best it is noise in the window; at worst the model goes
+ * looking for it, or repeats it to the user as though it meant something. The
+ * Batch gate already strips this (hyperframes.ts, `relativeToProject`), and a
+ * verb answer is read in exactly the same places.
+ *
+ * Measured leaks before this: `check --json` 2 in stdout and 1 in stderr,
+ * `lint` 3, `snapshot` 1.
+ */
+export function deScratch(text: string, workDir: string): string {
+    if (!text || !workDir) return text;
+    // Longest first: the trailing slash turns the absolute path into the
+    // project-relative one the model can actually act on.
+    return text.split(`${workDir}/`).join("").split(workDir).join("the project directory");
+}
+
+function answer(res: CliResult, files: number | undefined, startedAt: number, workDir: string): VerbResponse {
+    const out = clip(deScratch(res.stdout, workDir));
+    const err = clip(deScratch(res.stderr, workDir));
     // Parsed from the FULL stdout, but only sent when it fits the same cap —
     // otherwise the cap that protects the model's context window would apply to
     // `stdout` and be bypassed by the larger field beside it. Over the cap the
     // truncated text travels alone, which is still readable.
-    const parsed = out.truncated ? undefined : parseJson(res.stdout);
+    const parsed = out.truncated ? undefined : parseJson(deScratch(res.stdout, workDir));
     return {
         // ok means "the verb ran", not "the verb was happy". `check` exits 1
         // when it has findings, and a model told that call failed would retry
@@ -430,11 +566,22 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
         // the one slow thing about the cheapest call in the service.
         const workDir = await mkdtemp(join(tmpdir(), "hfv-help-"));
         try {
-            const res = await runHyperframes(workDir, args, { timeoutMs: 30_000 });
+            const res = await runHyperframes(workDir, args, {
+                // 30 s is plenty — measured help and docs calls are 0.37–4.4 s
+                // — but the caller's window still wins where it is shorter,
+                // since one caller sits behind a 29 s gateway. Same clamp as
+                // the run branch; this branch is not an exception to it.
+                timeoutMs: Math.min(30_000, verbTimeoutMs(event.budgetMs)),
+                env: hyperframesEnv({ homeDir: join(workDir, HOME_SUBDIR) }),
+            });
             say(`exit=${res.code}`);
-            return answer(res, undefined, startedAt);
+            return answer(res, undefined, startedAt, workDir);
         } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
+            // deScratch here too: a filesystem failure's message carries the
+            // path it failed on, and that path is the directory this call is
+            // about to delete. Stripped in `answer` and nowhere else, the
+            // error branch would leak exactly what the normal branch hides.
+            const message = deScratch(err instanceof Error ? err.message : String(err), workDir);
             say(`failed:${message}`);
             return { ok: false, error: message };
         } finally {
@@ -467,14 +614,25 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
             say("empty-prefix");
             return { ok: false, error: "this design's project is empty in storage; nothing to run a verb against." };
         }
-        // Timeout well inside the function's 60 s so the answer is a sentence
+        // Timeout well inside the function's 120 s so the answer is a sentence
         // the model can read rather than a Lambda timeout the caller has to
-        // guess at. `check` is the slow one at ~9 s measured.
-        const res = await runHyperframes(workDir, [verb, ...args], { timeoutMs: 45_000 });
+        // guess at. See COLD_PENALTY_NOTE for why it is not 45 s.
+        const timeoutMs = verbTimeoutMs(event.budgetMs);
+        const res = await runHyperframes(workDir, [verb, ...withBudget(verb, args, timeoutMs)], {
+            timeoutMs,
+            // The CLI's caches go in this call's own work directory, which is
+            // removed in `finally`. A warm container can serve many calls, and
+            // a shared cache dir on a 2 GB ephemeral volume is a disk that
+            // fills up quietly.
+            env: hyperframesEnv({ homeDir: join(workDir, HOME_SUBDIR) }),
+        });
         say(`exit=${res.code} files=${files}`);
-        return answer(res, files, startedAt);
+        return answer(res, files, startedAt, workDir);
     } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        // Same reason as the help branch above: `ENOSPC … open
+        // '/tmp/hfv-XXXX/.media/video/a.mp4'` is a real message from this path
+        // and it must not reach the model with the scratch path still in it.
+        const message = deScratch(err instanceof Error ? err.message : String(err), workDir);
         say(`failed:${message}`);
         return { ok: false, error: message };
     } finally {
