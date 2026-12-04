@@ -53,13 +53,31 @@ export interface HyperframesEnvOptions {
     ffmpegPath?: string;
     ffprobePath?: string;
     /**
-     * Where the CLI may write its caches. Defaults to the process HOME when
-     * that is writable, else a directory under the ephemeral volume — see
-     * `writableHome`. The verb service passes its own per-call work directory
-     * so the caches are removed with the project rather than accumulating in
-     * a container that stays warm.
+     * A directory this caller OWNS AND WILL DELETE. Given one, the CLI's HOME
+     * and its temp root both point inside it, so everything it scatters is
+     * removed when the caller cleans up.
+     *
+     * ⚠️ Both, not just HOME, and the temp root is the one that was actually
+     * breaking. Measured on dev: after ~40 verb calls on one warm container
+     * every further call failed with
+     *
+     *     ENOSPC: no space left on device, write
+     *
+     * permanently, while fresh containers served the same request in 1.3 s.
+     * The project directory was being removed correctly; what was not is what
+     * the CLI itself puts under `os.tmpdir()` — `/tmp/hf-chrome-probe-XXXXXX`
+     * and the Chromium profiles beside it, none of which is ours to clean and
+     * all of which outlives the call. A warm Lambda container serves calls for
+     * hours on a 2048 MB ephemeral volume, so this was not a leak that needed
+     * load to matter: an ordinary afternoon of a user asking for `check` would
+     * reach it.
+     *
+     * `os.tmpdir()` honours TMPDIR, so redirecting it moves those files inside
+     * the directory the caller already deletes. Opt-in for the same reason the
+     * HOME repair is: `hyperframesEnv()` is also render_image's default, and a
+     * caller that does not clean up would simply move the leak.
      */
-    homeDir?: string;
+    scratchDir?: string;
 }
 
 /**
@@ -94,34 +112,43 @@ function hyperframesEntry(): string {
 const ENV_ALLOWLIST = ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "NODE_ENV", "CONTAINER"];
 
 /**
- * The process HOME when the CLI can actually write to it, else a directory
- * under the ephemeral volume that it can.
+ * The two subdirectories of a caller's scratch directory that the CLI is
+ * pointed at: one for the caches it keeps under $HOME, one for everything it
+ * creates through `os.tmpdir()`.
  *
- * Returns undefined only when neither works, which leaves HOME as the
- * allowlist copied it — no worse than before this function existed.
+ * Separate rather than one, so a `check` report under `.hyperframes` and a
+ * Chromium profile cannot collide, and so either can be found by name when
+ * someone is working out what filled a disk.
  */
-function writableHome(preferred?: string): string | undefined {
-    // Only a caller that ASKS for a home gets one repaired.
+const SCRATCH_HOME = "home";
+const SCRATCH_TMP = "tmp";
+
+/**
+ * Point the CLI's HOME and temp root inside a directory the caller deletes.
+ *
+ * Returns undefined when no scratch directory was offered, or when it cannot
+ * be created — in both cases HOME, TMPDIR, TMP and TEMP keep the values the
+ * allowlist copied, which is no worse than before this function existed.
+ */
+function scratchEnv(scratchDir?: string): { home: string; tmp: string } | undefined {
+    // Only a caller that ASKS, because only such a caller cleans up.
     //
-    // ⚠️ An earlier version of this fell back to a shared `/tmp/hf-home` for
-    // every caller, which would have changed the shipped renderer as a side
-    // effect of a verb-service fix. `hyperframesEnv()` is also the default for
-    // render_image's `runHyperframes` and for media.ts, and on Lambda a shared
-    // /tmp directory persists for the life of a WARM container: caches that
-    // used to fail harmlessly against the unwritable HOME would start
-    // succeeding, never be cleaned, and eventually fill a 2048 MB ephemeral
-    // volume — turning renders that work today into ENOSPC. The verb service
-    // passes a per-call directory that is removed with the project, so it gets
-    // the repair; every other caller keeps exactly the HOME it has until
-    // someone gives that path its own cleanup.
-    if (!preferred) return undefined;
-    // CREATED, not merely trusted: the CLI does not mkdir -p its own HOME, so
-    // handing it a path that does not exist yet would reproduce the very
+    // ⚠️ An earlier version repaired HOME for EVERY caller, falling back to a
+    // shared `/tmp/hf-home`. That would have changed the shipped renderer as a
+    // side effect of a verb-service fix: `hyperframesEnv()` is also the default
+    // for render_image's `runHyperframes` and for media.ts, and on Lambda a
+    // shared /tmp directory lives as long as the warm container does. Writes
+    // that used to fail harmlessly would start succeeding, never be cleaned,
+    // and fill a 2048 MB volume — which is precisely the bug this function now
+    // exists to fix, and it would have been moved rather than removed.
+    if (!scratchDir) return undefined;
+    const home = join(scratchDir, SCRATCH_HOME);
+    const tmp = join(scratchDir, SCRATCH_TMP);
+    // CREATED, not merely trusted: the CLI does not mkdir -p either of these,
+    // so handing it paths that do not exist yet would reproduce the very
     // failure this is here to remove.
-    if (ensureDir(preferred)) return preferred;
-    // It could not be made. Leave HOME as the allowlist copied it rather than
-    // pointing the CLI somewhere else it may not be able to write either.
-    return undefined;
+    if (!ensureDir(home) || !ensureDir(tmp)) return undefined;
+    return { home, tmp };
 }
 
 function ensureDir(dir: string): boolean {
@@ -166,11 +193,20 @@ export function hyperframesEnv(opts: HyperframesEnvOptions = {}): NodeJS.Process
     // first reaches the model verbatim on every verb call, where an infra
     // warning reads like a finding about the user's film.
     //
-    // Only a caller that supplies `homeDir` is repaired, and only because that
-    // caller also cleans the directory up — see `writableHome` for why a
-    // shared fallback would have broken renders to fix verbs.
-    const home = writableHome(opts.homeDir);
-    if (home) env.HOME = home;
+    // Only a caller that supplies `scratchDir` is repaired, and only because
+    // that caller also cleans it up — see `scratchEnv` for why a shared
+    // fallback would have broken renders to fix verbs, and for the ENOSPC the
+    // temp root half of it fixes.
+    const scratch = scratchEnv(opts.scratchDir);
+    if (scratch) {
+        env.HOME = scratch.home;
+        // All three, because `os.tmpdir()` reads TMPDIR, TMP and TEMP in that
+        // order and stops at the first one set — leaving a stale TMP behind
+        // would point half the CLI's temp files back at the shared /tmp.
+        env.TMPDIR = scratch.tmp;
+        env.TMP = scratch.tmp;
+        env.TEMP = scratch.tmp;
+    }
     // ffmpeg is pointed at only when we actually know where it is.
     //
     // An earlier version defaulted to /usr/bin/ffmpeg, which is right for our

@@ -48,7 +48,7 @@
  * below are the only things standing between the model and the CLI's full
  * surface. They are tested, not trusted.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
@@ -199,19 +199,75 @@ function subverbRefusal(verb: string, sub: string): string {
 const PROJECT_PREFIX = /^design-projects\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+(\/revisions\/[1-9][0-9]*)?$/;
 
 /**
- * Where the CLI's own caches go, INSIDE this call's work directory.
+ * The prefix for this call's scratch directory — a SIBLING of the materialised
+ * project, never a child of it.
  *
- * A subdirectory rather than a sibling for two reasons. It is removed with the
- * project in `finally`, so a container that stays warm across many calls does
- * not accumulate caches on a 2 GB ephemeral volume. And `deScratch` already
- * strips the work directory from everything the model reads, so a path under it
- * cannot leak where a sibling path would need a second rule.
+ * ⚠️ It was a child first, and that was wrong. `check` and `lint` walk the
+ * project for documents, and a Chromium profile under it contains cached
+ * `.html` — so the CLI could have reported findings against files the user
+ * never wrote, and the model would have passed them on as problems with their
+ * film. The project directory now holds exactly what S3 had in it, which is
+ * the only version of that directory anyone can reason about.
  *
- * A dotdir, matching the `.hyperframes` and `.media` the CLI and the renderer
- * already keep there, and holding no documents — so the lint and check passes,
- * which walk the project for HTML, have nothing to find in it.
+ * It costs a second `rm` in `finally` and a second rule in `deScratch`. Both
+ * are cheap; a bogus finding on someone's film is not.
+ *
+ * The `hfv-` prefix is deliberate: it puts the scratch in the same family the
+ * sweep recognises, so one that outlives its call is collected like any other.
  */
-const HOME_SUBDIR = ".hf-home";
+const SCRATCH_PREFIX = "hfv-scratch-";
+
+/**
+ * Remove what earlier calls left loose in the temp root.
+ *
+ * ⚠️ This is the cure; `scratchDir` is the prevention. Measured on dev: after
+ * ~40 verb calls on one warm container, every further call failed with
+ * `ENOSPC: no space left on device` — permanently, while fresh containers
+ * served the same request in 1.3 s. A Lambda container serves calls for hours
+ * on a 2048 MB volume, so a user asking for `check` through an afternoon would
+ * reach it without any unusual load at all.
+ *
+ * Redirecting the CLI's temp root stops new calls from leaking, but a container
+ * ALREADY poisoned stays poisoned for its whole life, and that includes every
+ * container warm at the moment this ships. So each run also clears the strays
+ * it can recognise.
+ *
+ * ⚠️ It spares NOTHING, which is safe only because of where it is called: at
+ * the very top of `runVerbs`, before any `mkdtemp`, so no directory of ours is
+ * live when it runs. Do not move it later. `mkdtemp` is itself what fails with
+ * ENOSPC on a full volume, so a sweep placed after it would never run on the
+ * containers that need it — and it would then be deleting the project it is
+ * about to read. Lambda runs one invocation per container at a time, so there
+ * is no other call whose directories these could be.
+ *
+ * Failures are swallowed on purpose: a sweep that cannot run is not a reason
+ * to refuse a verb.
+ */
+export async function sweepStrays(root: string = tmpdir()): Promise<number> {
+    let removed = 0;
+    try {
+        const entries = await readdir(root);
+        const strays = entries
+            // `hfv-` and `hfv-help-` are ours, from a call that died before its
+            // `finally`; `hf-` is the CLI's own, which is what actually filled
+            // the disk (`hf-chrome-probe-XXXXXX` and the profiles beside it).
+            .filter((name) => name.startsWith("hfv-") || name.startsWith("hf-"))
+            .map((name) => join(root, name));
+        await Promise.all(
+            strays.map(async (path) => {
+                try {
+                    await rm(path, { recursive: true, force: true });
+                    removed += 1;
+                } catch {
+                    // One stubborn directory does not stop the rest.
+                }
+            })
+        );
+    } catch {
+        // No readdir, no sweep. The verb still runs.
+    }
+    return removed;
+}
 
 /** How much CLI output travels back. `check --json` is ~16 KB; `inspect` can be far more. */
 const MAX_OUTPUT = 32_768;
@@ -500,21 +556,38 @@ function parseJson(stdout: string): unknown {
  * Measured leaks before this: `check --json` 2 in stdout and 1 in stderr,
  * `lint` 3, `snapshot` 1.
  */
-export function deScratch(text: string, workDir: string): string {
-    if (!text || !workDir) return text;
-    // Longest first: the trailing slash turns the absolute path into the
-    // project-relative one the model can actually act on.
-    return text.split(`${workDir}/`).join("").split(workDir).join("the project directory");
+export function deScratch(text: string, workDir: string, scratchDir?: string): string {
+    if (!text) return text;
+    let out = text;
+    // The scratch directory FIRST, and named rather than blanked: a Chromium
+    // profile path turned into a bare relative path would read as a file in
+    // the user's film. It is a sibling of the project, so it cannot be
+    // expressed relative to it.
+    if (scratchDir) {
+        out = out.split(scratchDir).join("a temporary directory");
+    }
+    if (workDir) {
+        // Longest first: the trailing slash turns the absolute path into the
+        // project-relative one the model can actually act on.
+        out = out.split(`${workDir}/`).join("").split(workDir).join("the project directory");
+    }
+    return out;
 }
 
-function answer(res: CliResult, files: number | undefined, startedAt: number, workDir: string): VerbResponse {
-    const out = clip(deScratch(res.stdout, workDir));
-    const err = clip(deScratch(res.stderr, workDir));
+function answer(
+    res: CliResult,
+    files: number | undefined,
+    startedAt: number,
+    workDir: string,
+    scratchDir?: string
+): VerbResponse {
+    const out = clip(deScratch(res.stdout, workDir, scratchDir));
+    const err = clip(deScratch(res.stderr, workDir, scratchDir));
     // Parsed from the FULL stdout, but only sent when it fits the same cap —
     // otherwise the cap that protects the model's context window would apply to
     // `stdout` and be bypassed by the larger field beside it. Over the cap the
     // truncated text travels alone, which is still readable.
-    const parsed = out.truncated ? undefined : parseJson(deScratch(res.stdout, workDir));
+    const parsed = out.truncated ? undefined : parseJson(deScratch(res.stdout, workDir, scratchDir));
     return {
         // ok means "the verb ran", not "the verb was happy". `check` exits 1
         // when it has findings, and a model told that call failed would retry
@@ -547,6 +620,18 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     const say = (outcome: string) =>
         console.log(`[verbs] ${label} design=${event.designId || "-"} ${outcome} ${Date.now() - startedAt}ms`);
 
+    // ── Clear the temp root BEFORE anything tries to write to it ──────────
+    // Deliberately the first thing, ahead of every `mkdtemp` below.
+    //
+    // ⚠️ The ordering is the whole fix. `mkdtemp` ITSELF fails with ENOSPC on a
+    // full volume, so a sweep placed after it would never run on exactly the
+    // containers that need it — the poisoned ones would throw on the way in and
+    // stay poisoned for the rest of their lives. Reported only when it frees
+    // something, so a healed container leaves a trace in CloudWatch instead of
+    // silently recovering and leaving the next person to wonder.
+    const swept = await sweepStrays();
+    if (swept > 0) say(`swept=${swept}`);
+
     // ── help and docs: no project, no S3, no allowlist ────────────────────
     // Both only ever print. Keeping them off the allowlist is deliberate: the
     // model must be able to ask about a verb it may not run, which is how it
@@ -565,6 +650,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
         // CLI, so materialising 25 MB of film to print a help page would be
         // the one slow thing about the cheapest call in the service.
         const workDir = await mkdtemp(join(tmpdir(), "hfv-help-"));
+        const scratchDir = await mkdtemp(join(tmpdir(), SCRATCH_PREFIX));
         try {
             const res = await runHyperframes(workDir, args, {
                 // 30 s is plenty — measured help and docs calls are 0.37–4.4 s
@@ -572,20 +658,23 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
                 // since one caller sits behind a 29 s gateway. Same clamp as
                 // the run branch; this branch is not an exception to it.
                 timeoutMs: Math.min(30_000, verbTimeoutMs(event.budgetMs)),
-                env: hyperframesEnv({ homeDir: join(workDir, HOME_SUBDIR) }),
+                env: hyperframesEnv({ scratchDir }),
             });
             say(`exit=${res.code}`);
-            return answer(res, undefined, startedAt, workDir);
+            return answer(res, undefined, startedAt, workDir, scratchDir);
         } catch (err) {
             // deScratch here too: a filesystem failure's message carries the
             // path it failed on, and that path is the directory this call is
             // about to delete. Stripped in `answer` and nowhere else, the
             // error branch would leak exactly what the normal branch hides.
-            const message = deScratch(err instanceof Error ? err.message : String(err), workDir);
+            const message = deScratch(err instanceof Error ? err.message : String(err), workDir, scratchDir);
             say(`failed:${message}`);
             return { ok: false, error: message };
         } finally {
-            await rm(workDir, { recursive: true, force: true });
+            await Promise.all([
+                rm(workDir, { recursive: true, force: true }),
+                rm(scratchDir, { recursive: true, force: true }),
+            ]);
         }
     }
 
@@ -604,6 +693,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     }
 
     const workDir = await mkdtemp(join(tmpdir(), "hfv-"));
+    const scratchDir = await mkdtemp(join(tmpdir(), SCRATCH_PREFIX));
     try {
         // Pulled per call rather than cached per design. A revision is 5–12
         // objects and 5–25 MB, which is a second or so in-region, and a cache
@@ -620,22 +710,26 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
         const timeoutMs = verbTimeoutMs(event.budgetMs);
         const res = await runHyperframes(workDir, [verb, ...withBudget(verb, args, timeoutMs)], {
             timeoutMs,
-            // The CLI's caches go in this call's own work directory, which is
-            // removed in `finally`. A warm container can serve many calls, and
-            // a shared cache dir on a 2 GB ephemeral volume is a disk that
-            // fills up quietly.
-            env: hyperframesEnv({ homeDir: join(workDir, HOME_SUBDIR) }),
+            // The CLI's HOME and temp root go in this call's own scratch
+            // directory, removed in `finally` alongside the project. A warm
+            // container serves many calls, and anything left in the shared
+            // temp root fills a 2 GB ephemeral volume quietly — which is
+            // exactly how this service came to answer ENOSPC to everything.
+            env: hyperframesEnv({ scratchDir }),
         });
         say(`exit=${res.code} files=${files}`);
-        return answer(res, files, startedAt, workDir);
+        return answer(res, files, startedAt, workDir, scratchDir);
     } catch (err) {
         // Same reason as the help branch above: `ENOSPC … open
         // '/tmp/hfv-XXXX/.media/video/a.mp4'` is a real message from this path
         // and it must not reach the model with the scratch path still in it.
-        const message = deScratch(err instanceof Error ? err.message : String(err), workDir);
+        const message = deScratch(err instanceof Error ? err.message : String(err), workDir, scratchDir);
         say(`failed:${message}`);
         return { ok: false, error: message };
     } finally {
-        await rm(workDir, { recursive: true, force: true });
+        await Promise.all([
+            rm(workDir, { recursive: true, force: true }),
+            rm(scratchDir, { recursive: true, force: true }),
+        ]);
     }
 }
