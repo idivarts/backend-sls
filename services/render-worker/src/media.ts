@@ -49,27 +49,52 @@ import {
     type Edit,
     type FoundElement,
 } from "./html-edit";
+import { flagValue, hasFlag } from "./cli-args";
+import {
+    ARGS_ATTR,
+    cliError,
+    finalArgs,
+    lastJSON,
+    legacyCommand,
+    outFor,
+    pathFromEnvelope,
+    planArgs,
+    priceFromPlan,
+    readCommand,
+    withFlag,
+    type MediaCommand,
+} from "./media-command";
 import { TTS_MODEL_IS_FREE, synthesizeVoice } from "./tts";
 import { chooseVoice } from "./voices";
 
-/** The media kinds `media-use resolve --type` accepts. */
-const MEDIA_TYPES = new Set(["bgm", "sfx", "image", "icon", "logo", "voice", "avatar"]);
+/**
+ * ── Where the media vocabulary went (Phase 21b) ──────────────────────────
+ * `MEDIA_TYPES` and `GENERATED_TYPES` used to live here: seven type names we
+ * maintained, and the line that made them a trap —
+ *
+ *     if (!MEDIA_TYPES.has(type) || intent === "") continue;
+ *
+ * A declaration this worker could not build a command for was SKIPPED: the
+ * film rendered without it and nothing anywhere said why — not the log, not
+ * the design, not the model's next turn.
+ *
+ * The film now carries the command itself and the worker screens it — see
+ * media-command.ts for the boundary and for the adapter that keeps every
+ * design already in S3 working. `generate --type` alone accepts image, video,
+ * lipsync, avatar, cutout, voice and music; four of those had no path through
+ * this file at all, and none of its flags beyond --photo, --script and
+ * --voice could be reached however the film was written.
+ *
+ * Nothing replaces them as a GATE. A type the CLI does not accept is refused
+ * by the CLI, whose message says what it does accept, and that message reaches
+ * the model and the user as a problem on the design.
+ */
 
 /**
- * The kinds that are MADE rather than found.
- *
- * ── Why this split exists ───────────────────────────────────────────────
- * `media-use` has two verbs and we only ever called one. `resolve` searches
- * a catalogue, which is right for a music bed and a stock photograph. An
- * avatar cannot be searched for: it is this person, in this photograph,
- * saying these words, and the only thing that produces it is
- * `media-use generate`.
- *
- * Asked to make an uploaded photo talk, the studio wrote a still and some
- * captions, because a still was the only thing the verb it had could
- * return.
+ * The generated kinds that are SOMEONE SPEAKING, so the worker knows their
+ * file has sound without opening it. See soundDeclaration.
  */
-const GENERATED_TYPES = new Set(["avatar"]);
+const SPEAKING_TYPES = new Set(["avatar", "lipsync"]);
 
 /**
  * How long one resolution may take.
@@ -80,20 +105,63 @@ const GENERATED_TYPES = new Set(["avatar"]);
  */
 const RESOLVE_TIMEOUT_MS = 180_000;
 
+/**
+ * How long pricing one call may take.
+ *
+ * Far shorter than a resolution, because `--plan` makes nothing: it is a
+ * catalogue lookup and some arithmetic. Measured on v0.9.39, a music plan
+ * answers offline in well under a second. Bounded anyway, since a film with
+ * six generations prices six times before it starts, and a pre-flight that
+ * can hang is a pre-flight that turns into a timeout nobody can explain.
+ */
+const PLAN_TIMEOUT_MS = 30_000;
+
 /** One declaration found in the document. */
 interface Declaration {
+    /** The screened command, subverb included. */
+    command: MediaCommand;
+    /**
+     * The attribute exactly as the document carries it, stamped back as
+     * `data-media-args-used` once the file exists.
+     *
+     * ⚠️ This is what makes an EDITED command re-resolve. A clip counts as
+     * served when `data-media-resolved` agrees with its `src`, so changing the
+     * command on a clip that already has a file used to do nothing at all —
+     * the same silent no-op that `voiceChanged` was written for, except now it
+     * applies to every flag rather than only the voice. A change that does
+     * nothing is worse than a refusal: there is nothing to read and nothing to
+     * try.
+     */
+    raw: string;
+    /** `--type`, for the output path and for the voice special case. */
     type: string;
-    intent: string;
-    entity?: string;
     elementId: string;
     tagName: string;
+    /** What this request is, for deduplication. */
+    key: string;
     /**
-     * For an avatar: the picture of the person to animate, as a project
-     * path. Theirs, already in the project — see the Go side's uploads.go.
+     * ── Legacy fields, for the one kind the CLI cannot serve ─────────────
+     * A voiceover goes to HeyGen's /v3 TTS directly rather than through
+     * `media-use` — see the module header and tts.ts. These are what that
+     * path needs, read back out of the command.
      */
-    photo?: string;
-    /** For an avatar: the HeyGen voice, by language or by id. */
+    intent: string;
     voice?: string;
+    photo?: string;
+    /** `--entity`, where a resolve named one: the brand a logo belongs to. */
+    entity?: string;
+}
+
+/**
+ * What makes a declaration unreadable, for the report.
+ *
+ * A command we cannot run is a PROBLEM, never a skip. This is the bug fix at
+ * the heart of Phase 21b: the old code's `continue` is what let a film go out
+ * silently missing its sound.
+ */
+interface BadDeclaration {
+    elementId: string;
+    why: string;
 }
 
 export interface MediaResolution {
@@ -124,72 +192,162 @@ export async function writeCreditLimit(projectDir: string, credits: number): Pro
     await writeFile(join(dir, "credit-limit.json"), JSON.stringify({ credits: Math.floor(credits) }), "utf8");
 }
 
-/** Every media declaration in the document, in order. */
+/**
+ * The command an element carries, in whichever form it carries it.
+ *
+ * Returns null when the element is not a declaration at all — it already has
+ * its file, or it never asked for one.
+ */
+export function commandForElement(
+    attrs: Record<string, string | undefined>
+): { raw: string; command: MediaCommand } | { raw: string; error: string } | null {
+    const written = (attrs[ARGS_ATTR] || "").trim();
+    // ── A command, or the old attributes translated into one ─────────────
+    // Every design already in S3 carries the old pair, and they must keep
+    // preparing untouched. The adapter is the migration, and the only place
+    // the old vocabulary survives — see legacyCommand.
+    const raw = written !== "" ? written : jsonOrEmpty(legacyCommand(attrs));
+    if (raw === "") return null;
+    const read = readCommand(raw);
+    if ("error" in read) return { raw, error: read.error };
+    return { raw, command: read };
+}
+
+function jsonOrEmpty(args: string[] | null): string {
+    return args ? JSON.stringify(args) : "";
+}
+
+/**
+ * Every media declaration in the document, in order, and every one that could
+ * not be read.
+ *
+ * ⚠️ The second half of that return value IS Phase 21b. The old version
+ * `continue`d past anything it did not recognise, which is how a film went out
+ * missing a sound nobody could see was missing. A declaration the worker
+ * cannot run now fails loudly into `mediaProblems`, where the model and the
+ * user can both read it — and the model, having written the command, is the
+ * one that can act on the complaint.
+ */
 export function readDeclarations(html: string): Declaration[] {
-    const els = findElements(html, (el) => typeof el.attrs["data-media"] === "string");
-    const out: Declaration[] = [];
+    return splitDeclarations(html).declarations;
+}
+
+export function splitDeclarations(html: string): { declarations: Declaration[]; bad: BadDeclaration[] } {
+    // ── What counts as a declaration now ─────────────────────────────────
+    // "Carries a command and has no file yet", rather than "has a type we
+    // recognise". The `src` test is what the detection is really about: an
+    // element with a file is not asking for one.
+    const els = findElements(
+        html,
+        (el) => typeof el.attrs[ARGS_ATTR] === "string" || typeof el.attrs["data-media"] === "string"
+    );
+    const declarations: Declaration[] = [];
+    const bad: BadDeclaration[] = [];
     for (const el of els) {
-        const type = (el.attrs["data-media"] || "").trim().toLowerCase();
-        const intent = (el.attrs["data-media-intent"] || "").trim();
-        // A declaration with no type we recognise, or no words to search on,
-        // is left exactly as it is: better a film with a gap the author can
-        // see than a silent call to a paid API on a guess.
-        if (!MEDIA_TYPES.has(type) || intent === "") continue;
-        // An avatar with no photograph is not a request anybody can serve:
-        // the whole point is THIS person. Left alone rather than guessed at.
-        if (type === "avatar" && !(el.attrs["data-media-photo"] || "").trim()) continue;
         // ── Already served ───────────────────────────────────────────────
-        // A resolved declaration keeps its intent now, because the script
-        // panel edits a voiceover BY its intent — those are the words it
-        // says, and a film that has forgotten them cannot show them in a
-        // script or let anyone rewrite them. So what marks a declaration
-        // done is data-media-resolved agreeing with the src, and a
-        // voiceover whose words were changed has neither: the script
-        // editor clears them, which is exactly how it asks for the line to
-        // be spoken again.
-        const resolved = (el.attrs["data-media-resolved"] || "").trim();
-        if (resolved !== "" && resolved === (el.attrs["src"] || "").trim() && !voiceChanged(el)) continue;
-        out.push({
+        // A resolved declaration keeps its command and its intent, because
+        // the script panel edits a voiceover BY its words — those are the
+        // only record of that line, and a film that threw them away could
+        // show a script of its on-screen text and nothing of what it SAYS.
+        // So what marks a declaration done is data-media-resolved agreeing
+        // with the src AND the command being the one that made it.
+        if (served(el)) continue;
+        const found = commandForElement(el.attrs);
+        if (found === null) continue;
+        if ("error" in found) {
+            bad.push({ elementId: el.attrs["id"] || "", why: found.error });
+            continue;
+        }
+        const args = found.command.args;
+        const type = (flagValue(args, "--type") || "").trim().toLowerCase();
+        declarations.push({
+            command: found.command,
+            raw: found.raw,
             type,
-            intent,
-            entity: (el.attrs["data-media-entity"] || "").trim() || undefined,
             elementId: el.attrs["id"] || "",
             tagName: el.tagName,
-            photo: (el.attrs["data-media-photo"] || "").trim() || undefined,
-            voice: (el.attrs["data-media-voice"] || "").trim() || undefined,
+            key: declarationKey(found.command),
+            // The words, wherever this command keeps them. `--intent` for a
+            // resolve, `--script` or `--prompt` for a generate.
+            intent: (flagValue(args, "--intent") || flagValue(args, "--script") || flagValue(args, "--prompt") || "").trim(),
+            voice: flagValue(args, "--voice")?.trim() || undefined,
+            photo: flagValue(args, "--photo")?.trim() || undefined,
+            entity: flagValue(args, "--entity")?.trim() || undefined,
         });
     }
-    return out;
+    return { declarations, bad };
+}
+
+/**
+ * Whether this element already has what it asked for.
+ *
+ * Three ways to still be waiting, and the third is new in Phase 21b:
+ *   · it has no file, or the file is not the one it was given;
+ *   · its voice changed (the legacy attribute — see voiceChanged);
+ *   · its COMMAND changed. Editing the command on a clip that already had a
+ *     file used to do nothing whatever, because `data-media-resolved` still
+ *     agreed with `src`. Now that every flag is the model's to choose, that
+ *     silent no-op would apply to all of them rather than only the voice.
+ */
+function served(el: FoundElement): boolean {
+    const resolved = (el.attrs["data-media-resolved"] || "").trim();
+    if (resolved === "" || resolved !== (el.attrs["src"] || "").trim()) return false;
+    if (voiceChanged(el)) return false;
+    return !commandChanged(el);
+}
+
+/**
+ * Whether the command on this clip is not the one that produced its file.
+ *
+ * ⚠️ A clip with NO `data-media-args-used` is NOT stale, for the same reason
+ * `voiceChanged` says so about `data-media-voice-used`: every design made
+ * before this attribute existed is in that state, and treating them as stale
+ * would re-generate — and re-charge for — work already paid for, on the next
+ * preview of a film nobody had changed.
+ */
+export function commandChanged(el: FoundElement): boolean {
+    const used = el.attrs["data-media-args-used"];
+    if (typeof used !== "string") return false;
+    const now = commandForElement(el.attrs);
+    if (now === null) return false;
+    return canonical(used) !== canonical(now.raw);
+}
+
+/** Two spellings of the same command compared as the same command. */
+function canonical(raw: string): string {
+    const read = readCommand(raw);
+    if ("error" in read) return (raw || "").trim();
+    return declarationKey(read);
 }
 
 /**
  * What makes two declarations the same request.
  *
- * One run resolves a request once and gives every element asking for it the
- * same file — which is right for a music bed named twice, and the reason a
- * film does not pay for the same photograph in two scenes.
+ * The command, and nothing but the command: two elements that ask for exactly
+ * the same thing are served once and given the same file — which is right for
+ * a music bed named twice, and the reason a film does not pay for the same
+ * photograph in two scenes.
  *
- * ⚠️ The VOICE and the PHOTOGRAPH are part of the request. Two clips that
- * say the same words in different voices — or the same line from two
- * different faces — are two different recordings, and a key that left those
- * out handed the second one the first one's file, then stamped it as served
- * so it could never be put right. Every place that keys a declaration uses
- * this, or they silently disagree.
+ * ⚠️ This used to be a tuple of the five attributes we happened to read, and
+ * every field left out of it was a real bug: two clips saying the same words
+ * in different VOICES were handed one recording, then stamped as served so it
+ * could never be put right. Keying on the whole command cannot have that class
+ * of defect, because there is nothing left to leave out.
+ *
+ * The subverb and `--type` are compared without case, since the CLI treats
+ * them that way and a film asking for `BGM` twice should not pay twice. Every
+ * other value keeps its case: a script's capitals are the words it says.
  */
-export function declarationKey(parts: {
-    type: string;
-    intent: string;
-    entity?: string;
-    voice?: string;
-    photo?: string;
-}): string {
-    return [
-        (parts.type || "").trim().toLowerCase(),
-        (parts.intent || "").trim(),
-        (parts.entity || "").trim(),
-        (parts.voice || "").trim(),
-        (parts.photo || "").trim(),
-    ].join("\u0000");
+export function declarationKey(command: MediaCommand): string {
+    const args = command.args.map((a) => a.trim());
+    const out = args.map((arg, i) => {
+        if (i === 0) return arg.toLowerCase();
+        const previous = args[i - 1];
+        if (previous === "--type") return arg.toLowerCase();
+        if (arg.startsWith("--type=")) return arg.toLowerCase();
+        return arg;
+    });
+    return out.join("\u0000");
 }
 
 /**
@@ -256,8 +414,17 @@ export async function resolveProjectMedia(
 ): Promise<MediaResolution> {
     const indexPath = join(projectDir, "index.html");
     const original = await readFile(indexPath, "utf8");
-    const declarations = readDeclarations(original);
+    const { declarations, bad } = splitDeclarations(original);
     const result: MediaResolution = { found: declarations.length, resolved: 0, files: [], problems: [], changed: false };
+
+    // ── A command we cannot read is said out loud ────────────────────────
+    // Before Phase 21b this was a `continue` and the film went out missing a
+    // sound nobody could see was missing. Reported first, so the problem
+    // arrives even on a film where nothing else needed doing.
+    for (const b of bad) {
+        console.log(`[media] UNREADABLE ${b.elementId || "(no id)"}: ${b.why}`);
+        result.problems.push(`${b.elementId || "a media element"}: ${b.why}`);
+    }
 
     // ── Nothing to fetch is not nothing to do ────────────────────────────
     // This used to return here, and that quietly made every later fix to
@@ -276,6 +443,7 @@ export async function resolveProjectMedia(
     // return it never reached. See soundDeclarations.
     const stuckSound = soundDeclarations(original);
     if (declarations.length === 0 && captionTracks(original).length === 0) {
+        // `bad` is already on result.problems, which is what carries it back.
         if (stuckSound.length === 0) return result;
         await writeFile(indexPath, applyEdits(original, stuckSound), "utf8");
         result.changed = true;
@@ -325,8 +493,31 @@ export async function resolveProjectMedia(
     // whose audio simply has not changed.
     const failedVoiceIDs = new Set<string>();
 
+    // ── The register becomes a real voice, once, before anything runs ───
+    // See withFlag for the bug this is. Done here rather than at the call
+    // because the PRICE has to be for the command that will actually run, and
+    // because a film with the same avatar in three scenes should ask HeyGen's
+    // catalogue once.
+    const spoken = new Map<string, MediaCommand>();
     for (const d of declarations) {
-        const key = declarationKey(d);
+        if (spoken.has(d.key)) continue;
+        spoken.set(d.key, await speakableCommand(d, opts));
+    }
+    const commandFor = (d: Declaration): MediaCommand => spoken.get(d.key) ?? d.command;
+
+    // ── Price every generation BEFORE spending anything ─────────────────
+    // See priceGenerations: the arguments are the model's now, so a
+    // declaration can no longer be priced by reading it.
+    const pricing = await priceGenerations(declarations, commandFor, projectDir, env, opts, result);
+
+    for (const d of declarations) {
+        const key = d.key;
+        const refusedPrice = pricing.refusals.get(key);
+        if (refusedPrice) {
+            failed.add(key);
+            if (d.type === "voice" && d.elementId) failedVoiceIDs.add(d.elementId);
+            continue;
+        }
         let rel = resolvedFor.get(key) ?? null;
 
         if (rel === null && d.type === "voice") {
@@ -380,49 +571,39 @@ export async function resolveProjectMedia(
         }
 
         if (rel === null) {
-            // ── Generated, or found ──────────────────────────────────────
-            // An avatar is made, not searched for, so it takes the other
-            // verb and names its own output: `generate` has no --json and
-            // reports no path, because --out already said where it goes.
-            const generated = GENERATED_TYPES.has(d.type);
-            const outRel = generated
-                ? `.media/video/${d.type}_${String(++generatedCount).padStart(3, "0")}.mp4`
-                : "";
-            // ── Who the person in the photograph sounds like ─────────────
-            // A language is not a voice: `media-use` reads "English" as
-            // HeyGen's FIRST English voice, which is female, so every
-            // talking photo spoke as Leanne whoever was in it. A register
-            // — "male", "female" — becomes a real voice id here. See
-            // voices.ts.
-            const speaker = generated
-                ? await chooseVoice(d.voice, { apiKey: opts.heygenApiKey })
-                : null;
-            if (speaker) console.log(`[media] ${d.type} voice: ${speaker.note}`);
-            const args = generated
-                ? [
-                      "media-use", "generate",
-                      "--type", d.type,
-                      "--photo", d.photo as string,
-                      "--script", d.intent,
-                      "--voice", speaker?.value ?? "English",
-                      "--out", outRel,
-                  ]
-                : ["media-use", "resolve", "--type", d.type, "--intent", d.intent, "--project", projectDir, "--json"];
-
-            if (!generated && d.entity) args.push("--entity", d.entity);
+            // ── The film's own command, with what only we know added ─────
+            // No translation, no vocabulary, no dispatch on type. `--out`
+            // where the CLI needs one, `--project` where it takes one, and
+            // the model's flags exactly as it wrote them. See finalArgs for
+            // the asymmetry between the two subcommands.
+            const generated = d.command.subverb === "generate";
+            const outRel = generated ? outFor(d.type, ++generatedCount) : undefined;
+            const args = finalArgs(commandFor(d), { projectDir, outRel });
             const startedAt = Date.now();
             const run = await runHyperframes(projectDir, args, { env, timeoutMs: RESOLVE_TIMEOUT_MS });
-            if (run.code !== 0) {
-                const why = cliFailure(run.stderr, run.stdout) || `exit ${run.code}`;
-                console.log(`[media] ${d.type} FAILED after ${Date.now() - startedAt}ms: ${why}`);
-                result.problems.push(`${d.type} "${trim(d.intent)}": ${why}`);
+            const envelope = lastJSON(run.stdout);
+            if (run.code !== 0 || envelope?.ok === false) {
+                // ── The CLI's own words, to the model that wrote the command ──
+                // This is the path that matters most in Phase 21b: the
+                // argument was the model's, so the CLI's complaint about it
+                // is the one thing that can teach it. `cliError` reads both
+                // envelope shapes; `cliFailure` catches a failure that never
+                // produced an envelope at all.
+                const why = cliError(envelope) || cliFailure(run.stderr, run.stdout) || `exit ${run.code}`;
+                console.log(`[media] ${label(d)} FAILED after ${Date.now() - startedAt}ms: ${why}`);
+                result.problems.push(`${label(d)}: ${why}`);
                 failed.add(key);
+                if (d.type === "voice" && d.elementId) failedVoiceIDs.add(d.elementId);
                 continue;
             }
-            rel = generated ? outRel : pathFromResolveJSON(run.stdout, projectDir);
+            // `generate` names no path back — `--out` already said where it
+            // goes — so the path we gave it is the answer. `resolve` reports
+            // one, and which key it reports under has changed between
+            // versions, so several are tried.
+            rel = generated ? (outRel as string) : pathFromEnvelope(envelope, projectDir);
             if (!rel) {
-                console.log(`[media] ${d.type} returned no path. stdout: ${trim(run.stdout.replace(/\s+/g, " "))}`);
-                result.problems.push(`${d.type} "${trim(d.intent)}": resolved but the reply named no file`);
+                console.log(`[media] ${label(d)} returned no path. stdout: ${trim(run.stdout.replace(/\s+/g, " "))}`);
+                result.problems.push(`${label(d)}: it ran, but the reply named no file`);
                 failed.add(key);
                 continue;
             }
@@ -431,7 +612,7 @@ export async function resolveProjectMedia(
             // the budget for this work is small enough that guessing from
             // response times is not good enough.
             console.log(
-                `[media] ${d.type} resolved to ${rel} in ${Date.now() - startedAt}ms · ` +
+                `[media] ${label(d)} resolved to ${rel} in ${Date.now() - startedAt}ms · ` +
                     trim(run.stdout.replace(/\s+/g, " "), 400)
             );
             resolvedFor.set(key, rel);
@@ -493,16 +674,16 @@ export async function resolveProjectMedia(
 
     // Re-find the elements against the ORIGINAL source, now that every path
     // is known, so all the offsets come from one parse.
-    const els = findElements(original, (el) => typeof el.attrs["data-media"] === "string");
+    const els = findElements(
+        original,
+        (el) => typeof el.attrs[ARGS_ATTR] === "string" || typeof el.attrs["data-media"] === "string"
+    );
     for (const el of els) {
-        const type = (el.attrs["data-media"] || "").trim().toLowerCase();
-        const key = declarationKey({
-            type,
-            intent: el.attrs["data-media-intent"] || "",
-            entity: el.attrs["data-media-entity"] || "",
-            voice: el.attrs["data-media-voice"] || "",
-            photo: el.attrs["data-media-photo"] || "",
-        });
+        const found = commandForElement(el.attrs);
+        // An element whose command could not be read is already on the
+        // problems list; there is nothing to splice into it.
+        if (found === null || "error" in found) continue;
+        const key = declarationKey(found.command);
         const rel = resolvedFor.get(key);
         if (!rel) {
             // ── A declaration nobody could serve takes its element with it ──
@@ -537,6 +718,11 @@ export async function resolveProjectMedia(
         if (typeof asked === "string") {
             edits.push(setAttribute(el, "data-media-voice-used", asked.trim()));
         }
+        // And WHICH COMMAND made it, so editing any flag re-makes the clip
+        // rather than silently keeping this file. The general form of the
+        // voice fix above, now that every flag is the model's to choose.
+        // See commandChanged.
+        edits.push(setAttribute(el, "data-media-args-used", found.raw));
     }
 
     edits.push(...(await rebuildCaptions(projectDir, original, env, voiceFor, failedVoiceIDs, result)));
@@ -547,6 +733,153 @@ export async function resolveProjectMedia(
     console.log(`[media] rewrote index.html with ${resolvedFor.size} asset(s)`);
     return result;
 }
+
+/**
+ * The command as the CLI will receive it: the film's own, with the one thing
+ * only we know filled in.
+ *
+ * ⚠️ A LANGUAGE IS NOT A VOICE, and this is the only thing standing between
+ * that fact and every avatar sounding like the same woman.
+ *
+ * The contract asks the model for a register in words — "male", "a warm older
+ * woman" — because a HeyGen voice id is a field nothing could fill. The CLI
+ * takes `--voice` too, but it reads a word it does not recognise as a language
+ * and a language as "HeyGen's first public voice in it": female. So the first
+ * working talking photo on dev was a man who spoke as Leanne, with nothing
+ * failing anywhere. voices.ts searches the catalogue with the API key the film
+ * never sees; this puts the id it finds into the command.
+ *
+ * Only `generate`, and only where the film named a voice. Where the catalogue
+ * has nothing, chooseVoice falls back to a language and says so in its note —
+ * which is the old behaviour, logged rather than silent.
+ */
+async function speakableCommand(d: Declaration, opts: { heygenApiKey?: string }): Promise<MediaCommand> {
+    if (d.command.subverb !== "generate") return d.command;
+    const asked = flagValue(d.command.args, "--voice");
+    if (asked === undefined || asked.trim() === "") return d.command;
+    const reader = await chooseVoice(asked, { apiKey: opts.heygenApiKey });
+    console.log(`[media] ${label(d)} voice: ${reader.note}`);
+    if (reader.value === asked) return d.command;
+    return withFlag(d.command, "--voice", reader.value);
+}
+
+/** A declaration in words, for a log line and for a problem on the design. */
+function label(d: Declaration): string {
+    const what = d.type || d.command.subverb;
+    return d.intent ? `${what} "${trim(d.intent)}"` : what;
+}
+
+/** What the pre-flight concluded. */
+interface Pricing {
+    /** key to why this declaration must not run. */
+    refusals: Map<string, string>;
+    /** key to what it will cost, where it was priced. */
+    credits: Map<string, number>;
+}
+
+/**
+ * Price every `generate` in the film before a single one of them runs.
+ *
+ * -- Why this is blocking rather than nice to have ------------------------
+ * While the arguments were ours, a declaration could be priced by READING it:
+ * an avatar was an avatar and cost what an avatar costs. It no longer can be.
+ * The same `--type video` is $0.09 for five seconds from a first frame and
+ * $0.18 for ten, and `--model`, `--reference` and `--seconds` all move it. A
+ * free-form command whose price nobody checked is an open tab.
+ *
+ * `--plan` prices a call and makes nothing, so the whole film is costed first
+ * and then either runs or does not. That is the difference between this and
+ * the credit ceiling the CLI already enforces: the ceiling stops the call that
+ * would cross it, which on a four-clip film means paying for three and failing
+ * on the fourth -- a half-made film and a spent wallet. Priced up front, the
+ * film is refused whole, before anything is bought.
+ *
+ * WARNING: a declaration that could not be PRICED is refused, never run. A
+ * plan that failed and was read as free is exactly how an unpriced call gets
+ * paid for.
+ *
+ * The ceiling is still written into the project as well (writeCreditLimit), so
+ * the CLI refuses independently of this. Two mechanisms on purpose: this one
+ * is the one that can explain itself to the user.
+ */
+async function priceGenerations(
+    declarations: Declaration[],
+    commandFor: (d: Declaration) => MediaCommand,
+    projectDir: string,
+    env: NodeJS.ProcessEnv,
+    opts: { heygenApiKey?: string; creditCeiling?: number },
+    result: MediaResolution
+): Promise<Pricing> {
+    const pricing: Pricing = { refusals: new Map(), credits: new Map() };
+    // One price per distinct request: a music bed named twice is bought once,
+    // so costing it twice would refuse films that are affordable.
+    const seen = new Set<string>();
+    const toPrice = declarations.filter(
+        (d) => d.command.subverb === "generate" && !seen.has(d.key) && seen.add(d.key)
+    );
+    if (toPrice.length === 0) return pricing;
+
+    let planned = 0;
+    for (const d of toPrice) {
+        // The same `--out` the real call will get: a price for a different
+        // call is not a price for this one.
+        const args = planArgs(commandFor(d), { projectDir, outRel: outFor(d.type, 0) });
+        const run = await runHyperframes(projectDir, args, { env, timeoutMs: PLAN_TIMEOUT_MS });
+        const price = priceFromPlan(run.stdout);
+        if ("error" in price) {
+            const why = cliError(lastJSON(run.stdout)) || cliFailure(run.stderr, run.stdout) || price.error;
+            console.log(`[media] ${label(d)} NOT PRICED: ${why}`);
+            // Refused, not run. See the warning in this function's header.
+            pricing.refusals.set(d.key, why);
+            result.problems.push(`${label(d)}: it could not be priced, so it was not made - ${why}`);
+            continue;
+        }
+        pricing.credits.set(d.key, price.credits);
+        planned += price.credits;
+        console.log(
+            `[media] ${label(d)} would cost ${price.credits} credits` +
+                (price.usd !== undefined ? ` ($${price.usd})` : "") +
+                (price.basis ? ` - ${price.basis}` : "")
+        );
+    }
+
+    // -- The ceiling, applied to the film rather than to each call --------
+    const ceiling = opts.creditCeiling;
+    if (typeof ceiling === "number" && planned > ceiling) {
+        const why =
+            `This film ${COST_REFUSAL} — its generations would cost ${Math.ceil(planned)} ` +
+            `credits and ${Math.floor(ceiling)} are left, so none of them were made. ` +
+            `Shorten a clip, ask for fewer, or top the wallet up. Nothing has been charged.`;
+        console.log(`[media] REFUSED the whole film: ${why}`);
+        for (const d of toPrice) {
+            if (pricing.refusals.has(d.key)) continue;
+            pricing.refusals.set(d.key, why);
+        }
+        // Once for the film, not once per clip: the user has one decision to
+        // make, and four identical sentences do not help them make it.
+        result.problems.push(why);
+    }
+    return pricing;
+}
+
+/**
+ * COST_REFUSAL marks the one problem that is about money rather than media.
+ *
+ * ── Why a shared constant and not a literal ──────────────────────────────
+ * Every other entry in `problems` is a thing that went wrong with ONE clip,
+ * and markDesignV3PreviewIncomplete summarises a list of those as "This film
+ * is missing 3 things it asked for." — which is right for missing files and
+ * wrong for this: the user is not missing anything, they have hit a cap, the
+ * other entries are consequences of it, and the summary form would delete the
+ * only sentence they can act on (previewError is what the studio shows;
+ * previewFindings is not rendered). So the Firestore writer has to be able to
+ * RECOGNISE this one, and matching on a sentence spelled out in two files is
+ * how that quietly stops working.
+ *
+ * It is a readable clause rather than a sentinel so the sentence it appears in
+ * is still a sentence — the model reads these too.
+ */
+export const COST_REFUSAL = "costs more than this design may spend";
 
 /**
  * The attribute that says a generated clip has sound, when it is missing.
@@ -572,32 +905,53 @@ export async function resolveProjectMedia(
  */
 export function soundDeclarations(html: string, resolvedNow: Set<string> = new Set()): Edit[] {
     const out: Edit[] = [];
-    for (const el of findElements(html, (e) => typeof e.attrs["data-media"] === "string")) {
-        const type = (el.attrs["data-media"] || "").trim().toLowerCase();
+    const els = findElements(
+        html,
+        (e) => typeof e.attrs[ARGS_ATTR] === "string" || typeof e.attrs["data-media"] === "string"
+    );
+    for (const el of els) {
+        const found = commandForElement(el.attrs);
+        if (found === null || "error" in found) continue;
         // Only a clip that HAS a file, or is about to: an unresolved
         // declaration has no sound yet and may still be removed, and an
         // element with no file is one check will refuse for other reasons.
-        const key = declarationKey({
-            type,
-            intent: el.attrs["data-media-intent"] || "",
-            entity: el.attrs["data-media-entity"] || "",
-            voice: el.attrs["data-media-voice"] || "",
-            photo: el.attrs["data-media-photo"] || "",
-        });
-        const has = el.attrs["data-media-resolved"] || el.attrs["src"] || resolvedNow.has(key);
+        const has = el.attrs["data-media-resolved"] || el.attrs["src"] || resolvedNow.has(declarationKey(found.command));
         if (!has) continue;
-        const edit = soundDeclaration(el, type);
+        const edit = soundDeclaration(el, found.command);
         if (edit) out.push(edit);
     }
     return out;
 }
 
-export function soundDeclaration(el: FoundElement, type: string): Edit | null {
-    if (!GENERATED_TYPES.has(type)) return null;
+export function soundDeclaration(el: FoundElement, command: MediaCommand): Edit | null {
     if (el.tagName !== "video") return null;
     if (el.attrs["data-has-audio"] !== undefined) return null;
     if (el.attrs["muted"] !== undefined) return null;
+    if (!hasSound(command)) return null;
     return setAttribute(el, "data-has-audio", "true");
+}
+
+/**
+ * Whether we KNOW the file this command produces has sound in it.
+ *
+ * Only where it is certain, which is narrower than "it is a video":
+ *
+ *   · `avatar` and `lipsync` are someone speaking. The file has that speech
+ *     in it because we just paid for it to be made.
+ *   · `--type video` is a shot from a prompt and is normally SILENT, unless
+ *     the command passed `--audio`, which is the speech the person in it
+ *     says. So the flag decides, not the type.
+ *
+ * Everything else is left alone, including anything `resolve` found: nobody
+ * here knows whether a stock clip has a soundtrack, and declaring that it
+ * does would mix silence into the film or drop a voice. `check` then asks the
+ * author, which is the honest outcome.
+ */
+function hasSound(command: MediaCommand): boolean {
+    if (command.subverb !== "generate") return false;
+    const type = (flagValue(command.args, "--type") || "").trim().toLowerCase();
+    if (SPEAKING_TYPES.has(type)) return true;
+    return type === "video" && hasFlag(command.args, "--audio");
 }
 
 /**

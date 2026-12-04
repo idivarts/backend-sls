@@ -220,3 +220,108 @@ func TestClipsPlacedVoiceIsNotMusic(t *testing.T) {
 	}
 	t.Fatal("the voiceover was not reported as a clip at all")
 }
+
+// ── Phase 21b: a film that carries its own command ───────────────────────
+
+// A sound effect is not a soundtrack, and the tag cannot tell them apart.
+//
+// Before this, a declaration's row came from `data-media`. A film written
+// with `data-media-args` has no such attribute, so every <audio> fell through
+// to the tag fallback and drew on the MUSIC row — a sound effect filed as the
+// score, and a voiceover with it.
+func TestClipKindReadsTheWrittenCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+		want string
+	}{
+		{"a sound effect", `["resolve","--type","sfx","--intent","a soft whoosh"]`, ClipSound},
+		{"a voiceover", `["generate","--type","voice","--script","Hello"]`, ClipVoice},
+		{"generated music", `["generate","--type","music","--prompt","warm"]`, ClipMusic},
+		{"the command-line form", `resolve --type sfx --intent 'a whoosh'`, ClipSound},
+		{"the equals form", `resolve --type=sfx --intent=whoosh`, ClipSound},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			index := `<div id="root" data-composition-id="main" data-duration="10">` +
+				`<audio id="m" class="clip" data-start="0" data-duration="2" data-media-args='` + c.html + `'></audio>` +
+				`</div>`
+			clips := Clips(index)
+			var got string
+			for _, cl := range clips {
+				if cl.ElementID == "m" {
+					got = cl.Kind
+				}
+			}
+			if got != c.want {
+				t.Fatalf("kind = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The generate vocabulary had no mapping here at all.
+func TestClipKindCoversTheGenerateTypes(t *testing.T) {
+	for _, c := range []struct{ mediaType, want string }{
+		{"lipsync", ClipVideo},
+		{"cutout", ClipVideo},
+		{"video", ClipVideo},
+		{"music", ClipMusic},
+		{"image", ClipImage},
+		{"avatar", ClipVideo},
+		{"hologram", ""},
+		{"", ""},
+	} {
+		if got := kindForMediaType(c.mediaType); got != c.want {
+			t.Fatalf("kindForMediaType(%q) = %q, want %q", c.mediaType, got, c.want)
+		}
+	}
+}
+
+func TestMediaArgTypeFindsTheFlagHoweverItIsSpelled(t *testing.T) {
+	for _, c := range []struct{ args, want string }{
+		{`["generate","--type","avatar","--photo","p.jpg"]`, "avatar"},
+		{`generate --type avatar`, "avatar"},
+		{`generate --type=avatar`, "avatar"},
+		{`generate --type 'avatar'`, "avatar"},
+		{`["resolve","--type","bgm"]`, "bgm"},
+		// A prompt mentioning the words must not be mistaken for the flag.
+		{`["generate","--type","image","--prompt","a type specimen"]`, "image"},
+		// `--type` with nothing after it, then the real one.
+		{`["generate","--type","--json","--type","music"]`, "music"},
+		{`["resolve","--intent","x"]`, ""},
+		{``, ""},
+	} {
+		if got := mediaArgType(c.args); got != c.want {
+			t.Fatalf("mediaArgType(%q) = %q, want %q", c.args, got, c.want)
+		}
+	}
+}
+
+// A caption track declared with no words is work nobody had counted.
+//
+// This is the gap Phase 21b names: a caption-only edit queued no preparation
+// at all, so the words were never built, and the model reported the captions
+// added over a film that showed none. A caption track has no src to be empty,
+// so only its CONTENT can say.
+func TestPendingCoversAnEmptyCaptionTrack(t *testing.T) {
+	index := `<div id="root" data-composition-id="main" data-duration="10">` +
+		`<div id="cc-empty" class="clip caption-track" data-captions="vo-1" data-start="0" data-duration="4"></div>` +
+		`<div id="cc-full" class="clip caption-track" data-captions="vo-2" data-start="4" data-duration="4">` +
+		`<span>Hit the 2 PM wall</span></div>` +
+		`<audio id="vo-1" class="clip" data-start="0" data-duration="4" src=".media/audio/v.mp3"></audio>` +
+		`</div>`
+	byID := map[string]Clip{}
+	for _, c := range Clips(index) {
+		byID[c.ElementID] = c
+	}
+	if !byID["cc-empty"].Pending {
+		t.Fatal("a caption track with no words is still waiting for them")
+	}
+	if byID["cc-full"].Pending {
+		t.Fatal("a caption track that has its words is done")
+	}
+	if byID["vo-1"].Pending {
+		t.Fatal("a voiceover with a file is not pending")
+	}
+}

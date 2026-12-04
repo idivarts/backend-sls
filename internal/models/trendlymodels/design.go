@@ -145,6 +145,10 @@ type DesignClip struct {
 	DurationMs int    `json:"durationMs" firestore:"durationMs"`
 	Label      string `json:"label,omitempty" firestore:"label,omitempty"`
 	Src        string `json:"src,omitempty" firestore:"src,omitempty"`
+	// Pending is true when the film cannot play this clip yet — media asked
+	// for and not fetched, or a caption track with no words. Mirrors
+	// hfproject.Clip.Pending, which is where the rule is decided.
+	Pending bool `json:"pending,omitempty" firestore:"pending,omitempty"`
 }
 
 // PreviewFrame is one still from the film, with where in it the frame is.

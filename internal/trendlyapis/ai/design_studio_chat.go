@@ -670,19 +670,21 @@ func designFault(d *trendlymodels.Design) string {
 }
 
 // pendingMedia counts the clips that are on the timeline and not in the
-// film: a kind that needs a file, with no file behind it.
+// film: media asked for and not fetched, or a caption track with no words.
 //
-// The same test as unresolvedMedia in hyperframes_tools.go, over the
-// stored clips rather than a freshly parsed project — one reads what the
-// document says the film is, the other what the model just wrote.
+// ⚠️ This used to spell the rule out, as unresolvedMedia did, and the two
+// copies agreed only by luck — neither counted a caption track. The rule is
+// decided once now, when the document is parsed (hfproject.pendingClip), and
+// carried on the clip; this reads it rather than guessing it again.
+//
+// A clip stored before that field existed has Pending false, so the older Src
+// test is kept beside it — see missingFile. Without it this would have
+// reported nothing pending on every design already in Firestore.
 func pendingMedia(clips []trendlymodels.DesignClip) int {
 	n := 0
 	for _, c := range clips {
-		switch c.Kind {
-		case "music", "voice", "sound", "image", "video":
-			if strings.TrimSpace(c.Src) == "" {
-				n++
-			}
+		if c.Pending || missingFile(c.Kind, c.Src) {
+			n++
 		}
 	}
 	return n

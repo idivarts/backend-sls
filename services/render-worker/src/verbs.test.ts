@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, screenArg, screenVerb, sweepStrays, verbTimeoutMs, withBudget } from "./verbs";
+import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, helpArgs, screenArg, screenVerb, sweepStrays, verbTimeoutMs, withBudget } from "./verbs";
 
 test("the read-only verbs pass", () => {
     for (const verb of ALLOWED_VERBS) {
@@ -347,4 +347,43 @@ test("the sweep reports free space, and names residents only when tight", async 
     assert.ok((res.freeMb as number) > 0);
     // A development machine has plenty free, so no resident list.
     assert.equal(res.residents, undefined);
+});
+
+// ── help reaches a SUBCOMMAND ────────────────────────────────────────────
+//
+// Measured on the deployed service: `hf_help("media-use generate")` answered
+// `"media-use generate" is not a verb or topic name`, because the topic had to
+// be one word. That page is where --first-frame, --motion, --model,
+// --reference and --seconds are documented, and `media-use --help` lists the
+// subcommands without any of their flags — so a model could see that
+// `generate` existed and never find out what it took. Phase 21b asks the model
+// to write the command itself, which is not possible from a page it cannot
+// read.
+test("help reaches a verb's subcommand, which is where the flags are", () => {
+    assert.deepEqual(helpArgs("help", "media-use generate"), { args: ["media-use", "generate", "--help"] });
+    // Extra whitespace is a typing accident, not a different request.
+    assert.deepEqual(helpArgs("help", "  media-use   generate  "), { args: ["media-use", "generate", "--help"] });
+    assert.deepEqual(helpArgs("help", "transcribe"), { args: ["transcribe", "--help"] });
+    assert.deepEqual(helpArgs("help", undefined), { args: ["--help"] });
+    assert.deepEqual(helpArgs("help", ""), { args: ["--help"] });
+});
+
+// ⚠️ `docs` is not `--help`: it takes ONE topic, and a second word would be
+// read as a second positional argument rather than ignored.
+test("docs is given one topic however many words arrive", () => {
+    assert.deepEqual(helpArgs("docs", "data-attributes"), { args: ["docs", "data-attributes"] });
+    assert.deepEqual(helpArgs("docs", "media-use generate"), { args: ["docs", "media-use"] });
+    assert.deepEqual(helpArgs("docs", ""), { args: ["docs"] });
+});
+
+// The screen is per WORD, so a flag or a path cannot ride in on the second
+// one — which is the whole reason splitting the topic is safe.
+test("every word of a help topic is screened, not just the first", () => {
+    for (const topic of ["media-use --json", "media-use ../../etc/passwd", "media-use /bin/sh", "check; rm -rf /", "media-use Generate"]) {
+        const got = helpArgs("help", topic);
+        assert.ok("refused" in got, `${JSON.stringify(topic)} must be refused, got ${JSON.stringify(got)}`);
+        // And the refusal names the offending WORD, not the whole topic: a
+        // model told its whole string was wrong retries the whole string.
+        assert.ok(!got.refused.startsWith(`"${topic}"`), `the refusal should name the bad word, got: ${got.refused}`);
+    }
 });

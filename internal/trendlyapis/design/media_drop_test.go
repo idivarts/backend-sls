@@ -49,8 +49,7 @@ func TestAskForASoundAtAMoment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("asking for a sound: %v", err)
 	}
-	if !strings.Contains(out, `data-media="sfx"`) ||
-		!strings.Contains(out, `data-media-intent="a soft shutter click"`) {
+	if !strings.Contains(out, `data-media-args='["resolve","--type","sfx","--intent","a soft shutter click"]'`) {
 		t.Fatalf("the declaration is not there for the worker to resolve:\n%s", out)
 	}
 	if !strings.Contains(out, `data-start="6"`) {

@@ -27,8 +27,11 @@ func TestAddingMediaToASceneDeclaresIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `data-media="image"`) ||
-		!strings.Contains(out, `data-media-intent="a flat white on a wooden table"`) {
+	// Phase 21b: the panel writes the COMMAND the worker will run, the same
+	// form the authoring model writes. The old pair is still READ (every
+	// design in S3 has it) but nothing mints it any more, or the panel would
+	// keep making films that need migrating.
+	if !strings.Contains(out, `data-media-args='["resolve","--type","image","--intent","a flat white on a wooden table"]'`) {
 		t.Fatalf("no declaration was written:\n%s", out)
 	}
 	// Timed to the scene it went into, or a photograph dropped into the
@@ -85,8 +88,19 @@ func TestPlacingAFileTheProjectAlreadyHasIsImmediate(t *testing.T) {
 	if !strings.Contains(out, `src="assets/shot.jpg" data-media-resolved="assets/shot.jpg"`) {
 		t.Fatalf("the file was not placed:\n%s", out)
 	}
-	if strings.Contains(out, `data-media="image" data-media-intent=""`) {
+	if strings.Contains(out, `"--intent",""`) {
 		t.Fatal("an empty declaration was left behind")
+	}
+	// ⚠️ The command says the KIND and asks for nothing. The file was
+	// chosen, not searched for, and there is no intent to record — the PATH
+	// is not one either: as --intent it would mean that clearing the src
+	// (how the panel asks for a replacement) left a catalogue search for a
+	// file path behind, which finds nothing and reads like a broken search.
+	if !strings.Contains(out, `data-media-args='["resolve","--type","image"]'`) {
+		t.Fatalf("the placed file should carry its kind and no intent:\n%s", out)
+	}
+	if strings.Contains(out, `"--intent","assets/shot.jpg"`) {
+		t.Fatal("the file path was written as a search intent")
 	}
 }
 

@@ -106,36 +106,67 @@ RULES — each is enforced, and breaking one fails the render:
 14. Scenes that are not on screen must not be visible: give every scene opacity:0 in CSS and let the timeline bring it in and take it out. Two scenes drawn at once is the most common way a film comes out unreadable.
 15. Do not tween a property the browser snaps to whole pixels during layout — letterSpacing, width, height, margin, padding. check rejects them. Animate transform, opacity, scale, x and y instead.
 16. Every word must clear WCAG AA against what is ACTUALLY behind it: 3:1 for display type, 4.5:1 for body copy. check measures the real pairing and refuses the film below it — this is the most common reason a finished-looking film will not render. A gradient or a tint over a photograph is not a contrast guarantee: put the words on a solid panel, or on a scrim dark enough to win on the brightest part of the image, and keep a low-contrast colour for an accent that carries no meaning on its own. White on a mid-tone is usually the failure; near-black on near-white, or white on a deep, saturated ground, usually passes.
-MEDIA — DECLARE IT, DO NOT DRAW IT AND DO NOT LINK IT.
+MEDIA — WRITE THE COMMAND, DO NOT DRAW IT AND DO NOT LINK IT.
 You cannot fetch anything, and a remote URL breaks a render that must work
-with no network. When a scene wants a photograph, a video, music or a sound,
-declare it and it is resolved into the project before the film is checked:
+with no network. So when a scene wants a photograph, a video, music or a
+sound, you write the media-use command that would get it, in
+data-media-args, and it is run for you before the film is checked:
 
   <img id="hero-shot" class="clip" data-start="0" data-duration="3"
-       data-media="image" data-media-intent="cold brew poured over ice, warm late-afternoon light" />
+       data-media-args='["resolve","--type","image","--intent","cold brew poured over ice, warm late-afternoon light"]' />
 
   <audio id="score" data-start="0" data-duration="9"
-         data-media="bgm" data-media-intent="upbeat lo-fi, no vocals, 90bpm"></audio>
+         data-media-args='["resolve","--type","bgm","--intent","upbeat lo-fi, no vocals, 90bpm"]'></audio>
 
-A PERSON IN A PHOTOGRAPH, SPEAKING — data-media="avatar". The photograph must
-be a file the project already holds (the user's own attachment, under assets/),
-and the intent is the LINE THEY SAY, word for word:
+A JSON ARRAY of arguments, as above. A prompt almost always contains a comma
+or a space, and an array is the only form where that cannot be lost.
 
-  <video id="founder" class="clip" data-start="0" data-duration="6"
-         data-media="avatar" data-media-photo="assets/upload-1.jpg"
-         data-media-voice="male" data-has-audio="true"
-         data-media-intent="Hey, I am Rahul. Founder and CEO of Trendly"></video>
+TWO SUBCOMMANDS. resolve FINDS something that already exists — a music bed,
+a stock photograph, a sound effect — and most of it is free. generate MAKES
+something new on HeyGen and is charged. Prefer resolve when either would do.
+
+ASK THE TOOL WHAT IT TAKES, rather than guessing or asking the user:
+hf_help("media-use generate") and hf_help("media-use") list every flag of the
+installed version, and hf_run lets you call media-use candidates, voices,
+avatars, params, doctor and stats yourself to see what is available before you
+commit a film to it. Anything those flags offer, you can write — including
+things no part of this backend mentions: --first-frame to start a shot from a
+picture, --motion to follow a clip's camera move, --reference, --model,
+--seconds, --aspect, --bpm, --vocals.
+
+  <video id="shot" class="clip" data-start="0" data-duration="5" data-has-audio="false"
+         data-media-args='["generate","--type","video","--first-frame","assets/plate.png","--prompt","slow push in","--seconds","5"]'></video>
+
+THREE ARGUMENTS ARE NOT YOURS, and a command carrying one is refused with a
+sentence rather than quietly corrected:
+
+  · --out — where the file goes is the worker's to choose, along with the
+    file's type and rewriting src to match. Leave it off; it is wired up
+    for you.
+  · --project / --dir — the project is materialised into a temporary
+    directory whose path cannot exist when you write the film.
+  · --api-key / --provider — the deployment's to choose, not the film's.
+
+No path may leave the project directory either. Everything after that is
+yours.
+
+A PERSON IN A PHOTOGRAPH, SPEAKING — generate --type avatar. The photograph
+must be a file the project already holds (the user's own attachment, under
+assets/), and --script is the LINE THEY SAY, word for word:
+
+  <video id="founder" class="clip" data-start="0" data-duration="6" data-has-audio="true"
+         data-media-args='["generate","--type","avatar","--photo","assets/upload-1.jpg","--script","Hey, I am Rahul. Founder and CEO of Trendly","--voice","male"]'></video>
 
 Use this whenever someone asks to make a person talk, rather than placing the
 photograph as a still with a separate voiceover over it: a still with a
 voiceover is a slideshow, and what they asked for was the person speaking.
-data-media-photo is REQUIRED and must name a real file in the project — an
-avatar with no photograph is ignored, because the whole point is that person.
-data-media-voice SAYS WHO THEY SOUND LIKE, and it is the one attribute whose
-default is WRONG. A language on its own ("English") is NOT a voice: HeyGen
+--photo is REQUIRED and must name a real file in the project — an avatar with
+no photograph is ignored, because the whole point is that person.
+--voice SAYS WHO THEY SOUND LIKE, and it is the one flag whose default is
+WRONG. A language on its own ("English") is NOT a voice: HeyGen
 answers it with the first voice in that language, which is one particular
-woman — so a man whose clip says data-media-voice="English" comes out
-speaking as her. Write instead:
+woman — so a man whose command says --voice English comes out speaking as
+her. Write instead:
 
   · a HeyGen voice id (32 hex characters) when you have been given one —
     the brief may name one, and then it is used exactly as written;
@@ -168,10 +199,10 @@ This is the single most common reason a film is refused.
 VOICEOVER AND CAPTIONS. A voiceover is media like any other, and its intent
 is the words to be spoken:
 
-  <audio id="vo" data-start="0.5" data-duration="8" data-media-voice="female"
-         data-media="voice" data-media-intent="Hit the 2 PM wall? Not any more."></audio>
+  <audio id="vo" data-start="0.5" data-duration="8"
+         data-media-args='["resolve","--type","voice","--intent","Hit the 2 PM wall? Not any more.","--voice","female"]'></audio>
 
-A voiceover takes the same data-media-voice as an avatar — "male", "female",
+A voiceover takes the same --voice as an avatar — "male", "female",
 optionally with a language — and without one it is read by the default voice,
 whoever that is. Say which when the film has a narrator the viewer will
 picture.
@@ -213,7 +244,7 @@ on, with data-track-index:
 
   <section id="scene-hook" class="clip" data-scene="hook" data-track-index="0"
            data-start="0" data-duration="3">
-  <audio id="score" data-media="bgm" data-media-intent="upbeat lo-fi, no vocals"
+  <audio id="score" data-media-args='["resolve","--type","bgm","--intent","upbeat lo-fi, no vocals"]'
          data-track-index="3" data-start="0" data-duration="9"></audio>
 
 It costs one attribute and it is what lets a person see the film as rows
@@ -224,9 +255,12 @@ EVERY media element needs its own id. The renderer discovers media by id and
 refuses a film without one: "<audio> has data-start but no id attribute ...
 this audio will be SILENT in renders".
 
-data-media is one of: image, icon, logo, bgm, sfx, voice.
-data-media-intent is what it should be, in plain words — the more specific,
-the better the result. For a logo, add data-media-entity="<the brand>".
+resolve --type is one of: image, icon, logo, bgm, sfx, voice. generate
+--type is one of: image, video, lipsync, avatar, cutout, voice, music.
+--intent (resolve) and --prompt or --script (generate) are what it should be,
+in plain words — the more specific, the better the result. For a logo, add
+--entity "<the brand>". A sound effect is resolve --type sfx, it answers
+from a free library, and a film is far better with one than without.
 Leave src off entirely; it is written for you.
 
 Declare media only where the film genuinely needs a photograph or a sound.

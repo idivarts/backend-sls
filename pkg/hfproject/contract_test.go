@@ -85,7 +85,11 @@ func TestEveryMediaExampleInTheContractIsTimed(t *testing.T) {
 func mediaElements(c string) []string {
 	var out []string
 	for i := 0; ; {
-		j := strings.Index(c[i:], `data-media="`)
+		// Phase 21b: the film carries the COMMAND, so this is the attribute
+		// that marks a media example now. The old data-media pair is still
+		// read by the worker (every design in S3 has it) but the contract no
+		// longer teaches it, and an example nobody is shown cannot be copied.
+		j := strings.Index(c[i:], `data-media-args=`)
 		if j < 0 {
 			return out
 		}
@@ -112,9 +116,9 @@ func mediaElements(c string) []string {
 func TestTheContractExplainsHowToMakeAPersonTalk(t *testing.T) {
 	c := AuthoringContract
 	for _, want := range []string{
-		`data-media="avatar"`,
-		"data-media-photo",
-		"data-media-voice",
+		`"--type","avatar"`,
+		"--photo",
+		"--voice",
 		"rather than placing the",
 	} {
 		if !strings.Contains(c, want) {
@@ -123,7 +127,7 @@ func TestTheContractExplainsHowToMakeAPersonTalk(t *testing.T) {
 	}
 	// The photo is what makes it THIS person; an avatar without one is
 	// dropped by the worker, so the contract must say it is required.
-	if !strings.Contains(c, "data-media-photo is REQUIRED") {
+	if !strings.Contains(c, "--photo is REQUIRED") {
 		t.Fatal("the contract does not say the photograph is required")
 	}
 }
@@ -210,7 +214,7 @@ func TestTheContractAsksWhoTheAvatarSoundsLike(t *testing.T) {
 	// The example is what gets copied, so the example must carry a register.
 	block := c[strings.Index(c, `<video id="founder"`):]
 	block = block[:strings.Index(block, "</video>")]
-	if !strings.Contains(block, `data-media-voice="male"`) {
+	if !strings.Contains(block, `"--voice","male"`) {
 		t.Errorf("the avatar example names no register:\n  %s", strings.Join(strings.Fields(block), " "))
 	}
 
@@ -223,6 +227,67 @@ func TestTheContractAsksWhoTheAvatarSoundsLike(t *testing.T) {
 	} {
 		if !strings.Contains(c, marker) {
 			t.Errorf("the contract never says %q, so a language will be written again", marker)
+		}
+	}
+}
+
+// ── Phase 21b: the contract stops being a mirror of the CLI ──────────────
+//
+// It used to enumerate seven media types and the handful of flags the worker
+// happened to translate, which meant every capability the CLI gained was
+// invisible until somebody edited this string. The model can read the CLI's
+// own help now, so the contract's job is to say THAT, plus the three things
+// the help cannot know: which arguments are not the film's to choose.
+func TestTheContractTellsTheModelToAskTheToolWhatItTakes(t *testing.T) {
+	c := AuthoringContract
+	for _, want := range []string{
+		`hf_help("media-use generate")`,
+		"hf_run",
+		"data-media-args",
+	} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("the contract never mentions %q, so the model cannot find the flags itself", want)
+		}
+	}
+}
+
+// A command carrying one of these is refused, so the contract must say so
+// before the film is written rather than after it is rejected.
+func TestTheContractNamesTheArgumentsThatAreNotTheFilmsToChoose(t *testing.T) {
+	c := AuthoringContract
+	for _, want := range []string{"--out", "--project", "--api-key", "--provider"} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("the contract does not say %q is refused, so a film will carry it and be refused", want)
+		}
+	}
+	if !strings.Contains(c, "No path may leave the project directory") {
+		t.Fatal("the contract does not mention the path rule the worker enforces")
+	}
+}
+
+// The JSON array form, and WHY it is the recommended one.
+//
+// A prompt almost always contains a comma or a space. In the string form both
+// have to survive HTML parsing and then argv splitting, and a model that
+// writes the string form without quotes loses half its prompt silently — the
+// film gets the wrong music and nothing reports a fault.
+func TestTheContractRecommendsTheUnambiguousForm(t *testing.T) {
+	c := AuthoringContract
+	if !strings.Contains(c, "A JSON ARRAY of arguments") {
+		t.Fatal("the contract does not say which form to write the command in")
+	}
+	if !strings.Contains(c, "cannot be lost") {
+		t.Fatal("the contract does not say why the array form matters")
+	}
+}
+
+// Resolve is mostly free and generate is charged, and a model that does not
+// know the difference reaches for the expensive one by habit.
+func TestTheContractSaysWhichSubcommandCostsMoney(t *testing.T) {
+	c := AuthoringContract
+	for _, want := range []string{"resolve", "generate", "charged", "Prefer resolve"} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("the contract never says %q", want)
 		}
 	}
 }

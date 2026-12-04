@@ -85,13 +85,7 @@ func placeMediaAtMoment(source string, req placeMediaRequest, kind, assetPath, i
 	} else {
 		b.WriteString(` class="clip"`)
 	}
-	if assetPath != "" {
-		// data-media as well as the file, so the document says what this
-		// is — without it an uploaded voiceover reads back as music.
-		fmt.Fprintf(&b, ` data-media=%q src=%q data-media-resolved=%q`, kind, assetPath, assetPath)
-	} else {
-		fmt.Fprintf(&b, ` data-media=%q data-media-intent=%q`, kind, intent)
-	}
+	b.WriteString(mediaDeclaration(kind, assetPath, intent))
 	if tag == "img" {
 		b.WriteString(" />")
 	} else {

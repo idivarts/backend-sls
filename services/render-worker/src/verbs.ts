@@ -52,6 +52,7 @@ import { mkdtemp, readdir, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
+import { BANNED_FLAGS, screenArg } from "./cli-args";
 import { hyperframesEnv, runHyperframes, type CliResult } from "./hyperframes";
 import { downloadPrefix } from "./s3";
 
@@ -149,8 +150,6 @@ const BATCH_ONLY: Record<string, string> = Object.assign(Object.create(null), {
         "media-use generate is refused here: generation is paid work. It runs on AWS Batch, priced by --plan before it is called.",
 });
 
-/** Flags that would redirect the CLI at another account, or another key. */
-const BANNED_FLAGS = ["--api-key", "--provider"];
 
 /**
  * Why a subcommand that writes is refused, in words a model can act on.
@@ -471,41 +470,12 @@ export function withBudget(verb: string, args: string[], timeoutMs = VERB_TIMEOU
 /**
  * Screen one argument.
  *
- * Returns a refusal sentence, or null when the argument is fine. Written as a
- * pure function with no I/O so the refusals can be tested without S3, without
- * Chromium and without a project — the only way a security boundary stays one.
+ * ⚠️ The implementation moved to `cli-args.ts` in Phase 21b, because the media
+ * preparation now takes model-written arguments too and a boundary implemented
+ * twice is a boundary that drifts. Re-exported here so every caller and test
+ * of the verb service keeps reaching it by the name it has always had.
  */
-export function screenArg(arg: string): string | null {
-    if (typeof arg !== "string" || arg === "") {
-        return "an empty argument was passed; drop it.";
-    }
-    if (/[\0\n\r]/.test(arg)) {
-        return `an argument contains a line break or a null byte, which no verb takes: ${JSON.stringify(arg)}`;
-    }
-
-    const lower = arg.toLowerCase();
-    for (const flag of BANNED_FLAGS) {
-        if (lower === flag || lower.startsWith(`${flag}=`)) {
-            return `${flag} is refused: the credentials and the provider are the deployment's to choose, not the prompt's.`;
-        }
-    }
-
-    // `--out=../x` hides its path after the equals sign; a bare `../x` does not.
-    const candidate = arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
-    if (candidate === "") return null;
-
-    // A traversal segment anywhere, flag or not. Checked before resolution so
-    // the message names the cause rather than the resolved path.
-    if (candidate.split(/[/\\]/).some((seg) => seg === "..")) {
-        return `a path argument may not leave the project directory: ${arg}`;
-    }
-    if (!arg.startsWith("-") || arg.includes("=")) {
-        if (isAbsolute(candidate)) {
-            return `a path argument may not be absolute: ${arg}`;
-        }
-    }
-    return null;
-}
+export { screenArg };
 
 /**
  * Screen the verb and its arguments together.
@@ -679,6 +649,49 @@ function answer(
  * turn, and a throw would reach the model as a dead tool call with nothing to
  * read. The same reason `preview` answers this way.
  */
+/**
+ * helpArgs turns a help or docs topic into the CLI arguments that describe it.
+ *
+ * ── A SUBCOMMAND IS A NAME TOO ───────────────────────────────────────────
+ * This took ONE word, so `hf_help("media-use generate")` answered
+ * `"media-use generate" is not a verb or topic name` — and that is the single
+ * most useful help page in the CLI for a model about to write a media command,
+ * because `generate` is where --first-frame, --motion, --model, --reference
+ * and --seconds are documented. The parent's help lists the subcommands and
+ * none of their flags, so without this the model could see that `generate`
+ * exists and never find out what it takes. Measured on the deployed service
+ * before the fix, and that is the whole premise of Phase 21b.
+ *
+ * Several words, each a name on its own. `media-use params --help` and
+ * `media-use candidates --help` both print the flag list and exit 0, and
+ * `--help` is answered by the argument parser BEFORE anything is dispatched —
+ * so this cannot run a subcommand, only ask one to describe itself. That is
+ * also why the run allowlist does not apply here and should not: the model
+ * must be able to read about `generate` precisely because it may not run it.
+ *
+ * Pure, and exported, because the refusal and the ONE-topic rule for `docs`
+ * are the parts worth pinning and the rest of this branch spawns a process.
+ */
+export function helpArgs(
+    mode: "help" | "docs",
+    verb?: string,
+): { args: string[] } | { refused: string } {
+    const topic = (verb ?? "").trim();
+    const words = topic === "" ? [] : topic.split(/\s+/);
+    const bad = words.find((word) => !VERB_NAME.test(word));
+    if (bad !== undefined) {
+        return {
+            refused:
+                `"${bad}" is not a verb or topic name. Pass a verb, or a verb and its subcommand ` +
+                `("media-use generate"), or nothing at all to list them.`,
+        };
+    }
+    if (mode === "help") return { args: [...words, "--help"] };
+    // `docs` takes ONE topic and would read a second word as a second
+    // argument, so only the first is passed on.
+    return { args: words.length > 0 ? ["docs", words[0]] : ["docs"] };
+}
+
 export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     const startedAt = Date.now();
     // One line per invocation, naming the film. Without it a verb that starts
@@ -712,15 +725,12 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     // model must be able to ask about a verb it may not run, which is how it
     // finds out that the thing it wants happens on Batch instead.
     if (event.mode === "help" || event.mode === "docs") {
-        const topic = (event.verb ?? "").trim();
-        if (topic !== "" && !VERB_NAME.test(topic)) {
+        const plan = helpArgs(event.mode, event.verb);
+        if ("refused" in plan) {
             say("refused:not-a-name");
-            return {
-                ok: false,
-                refused: `"${topic}" is not a verb or topic name. Pass one word, or nothing at all to list them.`,
-            };
+            return { ok: false, refused: plan.refused };
         }
-        const args = event.mode === "help" ? (topic ? [topic, "--help"] : ["--help"]) : topic ? ["docs", topic] : ["docs"];
+        const args = plan.args;
         // An empty directory, not a project: these verbs read the installed
         // CLI, so materialising 25 MB of film to print a help page would be
         // the one slow thing about the cheapest call in the service.
