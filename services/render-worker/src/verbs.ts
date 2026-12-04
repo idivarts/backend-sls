@@ -48,7 +48,7 @@
  * below are the only things standing between the model and the CLI's full
  * surface. They are tested, not trusted.
  */
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
@@ -243,30 +243,68 @@ const SCRATCH_PREFIX = "hfv-scratch-";
  * Failures are swallowed on purpose: a sweep that cannot run is not a reason
  * to refuse a verb.
  */
-export async function sweepStrays(root: string = tmpdir()): Promise<number> {
-    let removed = 0;
+export async function sweepStrays(root: string = tmpdir()): Promise<SweepResult> {
+    const result: SweepResult = { removed: 0 };
     try {
         const entries = await readdir(root);
         const strays = entries
             // `hfv-` and `hfv-help-` are ours, from a call that died before its
-            // `finally`; `hf-` is the CLI's own, which is what actually filled
-            // the disk (`hf-chrome-probe-XXXXXX` and the profiles beside it).
+            // `finally`; `hf-` is the CLI's own.
             .filter((name) => name.startsWith("hfv-") || name.startsWith("hf-"))
             .map((name) => join(root, name));
         await Promise.all(
             strays.map(async (path) => {
                 try {
                     await rm(path, { recursive: true, force: true });
-                    removed += 1;
+                    result.removed += 1;
                 } catch {
                     // One stubborn directory does not stop the rest.
                 }
             })
         );
+        result.freeMb = await freeMegabytes(root);
+        // ⚠️ Only when the volume is genuinely tight, because this is the one
+        // question the logs could not answer. The sweep was removing a stray
+        // per call and the volume STILL filled, which means something here is
+        // named neither `hfv-` nor `hf-` — and no amount of reading this file
+        // will say what. Naming the residents settles it in one deploy.
+        if (result.freeMb !== undefined && result.freeMb < LOW_DISK_MB) {
+            const left = await readdir(root);
+            result.residents = left.slice(0, 40).join(",");
+            result.residentCount = left.length;
+        }
     } catch {
         // No readdir, no sweep. The verb still runs.
     }
-    return removed;
+    return result;
+}
+
+/**
+ * Free space on the volume holding `dir`, in whole megabytes.
+ *
+ * Undefined rather than throwing where `statfs` is unavailable: this is
+ * diagnostics, and diagnostics must never be the reason a verb fails.
+ */
+async function freeMegabytes(dir: string): Promise<number | undefined> {
+    try {
+        const s = await statfs(dir);
+        return Math.round((Number(s.bsize) * Number(s.bavail)) / (1024 * 1024));
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Below this many free megabytes, the sweep also names what is living in the
+ * temp root. 2048 MB is the whole volume, so this is "about a quarter gone".
+ */
+const LOW_DISK_MB = 1500;
+
+interface SweepResult {
+    removed: number;
+    freeMb?: number;
+    residents?: string;
+    residentCount?: number;
 }
 
 /** How much CLI output travels back. `check --json` is ~16 KB; `inspect` can be far more. */
@@ -630,7 +668,13 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     // something, so a healed container leaves a trace in CloudWatch instead of
     // silently recovering and leaving the next person to wonder.
     const swept = await sweepStrays();
-    if (swept > 0) say(`swept=${swept}`);
+    // Always, not only when it removed something: the free-space figure is the
+    // point, and a call that swept nothing on a full volume is the interesting
+    // case rather than the boring one.
+    say(
+        `swept=${swept.removed} freeMb=${swept.freeMb ?? "?"}` +
+            (swept.residents ? ` residents=${swept.residentCount}:${swept.residents}` : "")
+    );
 
     // ── help and docs: no project, no S3, no allowlist ────────────────────
     // Both only ever print. Keeping them off the allowlist is deliberate: the
