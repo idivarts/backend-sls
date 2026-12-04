@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -455,4 +455,36 @@ test("relativeToProject leaves a path it does not recognise alone", () => {
     );
     assert.equal(relativeToProject(undefined, "/tmp/hfp-abc"), undefined);
     assert.equal(relativeToProject("index.html", "/tmp/hfp-abc"), "index.html");
+});
+
+// ── A writable HOME, and only where it is cleaned up ──────────────────────
+// Lambda sets HOME=/home/sbx_user1051, which does not exist; everything the
+// CLI caches under $HOME then fails, and the font-cache rescan is most of why
+// a cold `check` measured >45 s against ~11.5 s warm. The repair is deliberately
+// narrow: only a caller that supplies homeDir — and therefore cleans it up —
+// gets it, because hyperframesEnv() is also render_image's default and a shared
+// /tmp directory would persist for a warm container's whole life on a 2 GB
+// volume. These two tests are the fence around that.
+
+test("a caller that supplies no homeDir keeps the HOME it had", () => {
+    const before = process.env.HOME;
+    const env = hyperframesEnv();
+    assert.equal(env.HOME, before, "the render path's HOME must not be rewritten");
+});
+
+test("a supplied homeDir is created, not merely trusted", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "hf-home-test-"));
+    // Deliberately absent: the CLI does not mkdir -p its own HOME, so a path
+    // that is only passed through would fail to write exactly as Lambda's does.
+    const home = join(parent, ".hf-home");
+    const env = hyperframesEnv({ homeDir: home });
+    assert.equal(env.HOME, home);
+    const info = await stat(home);
+    assert.ok(info.isDirectory(), "the directory must exist by the time the CLI runs");
+});
+
+test("an unusable homeDir leaves HOME alone rather than guessing", () => {
+    // Under a regular file, so mkdir cannot succeed.
+    const env = hyperframesEnv({ homeDir: "/etc/passwd/nope" });
+    assert.equal(env.HOME, process.env.HOME);
 });

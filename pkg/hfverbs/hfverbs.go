@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/session"
@@ -53,6 +54,9 @@ type Request struct {
 	Args          []string `json:"args,omitempty"`
 	ProjectPrefix string   `json:"projectPrefix,omitempty"`
 	DesignID      string   `json:"designId,omitempty"`
+	// BudgetMs is how long THIS caller can still wait. Filled in by Invoke
+	// from the context deadline; the worker clamps its own timeout down to it.
+	BudgetMs int64 `json:"budgetMs,omitempty"`
 }
 
 // Response is the worker's VerbResponse. Keep in sync with verbs.ts.
@@ -103,6 +107,31 @@ func Invoke(ctx context.Context, req Request) (*Response, error) {
 	req.Kind = "verbs"
 	if req.Mode == "" {
 		req.Mode = ModeRun
+	}
+	// Tell the worker how long we can wait, so it answers inside OUR window.
+	//
+	// ⚠️ The two callers' windows differ by an order of magnitude: the AI
+	// package runs in t_websocket (timeout 900) and in trendly_ai_apis
+	// (timeout 30, behind API Gateway's hard 29 s integration limit). The verb
+	// service's own ceiling is 100 s, which is right for the socket and
+	// impossible over HTTP. Without this the gateway would cut the HTTP caller
+	// at 29 s while the verb function kept running and billing, and the model
+	// would read a transport error instead of findings. A margin is subtracted
+	// for the invoke round trip and for marshalling the answer back.
+	//
+	// ⚠️ Zero means "no budget" to the worker, which falls back to its full
+	// ceiling — so a caller with almost nothing left must NOT send zero, or
+	// the least patient caller would get the longest timeout and the function
+	// would run for a minute and a half after the caller had gone. Below the
+	// margin we send 1 ms and let the worker's own floor decide.
+	if req.BudgetMs == 0 {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline) - 3*time.Second
+			if remaining < time.Millisecond {
+				remaining = time.Millisecond
+			}
+			req.BudgetMs = remaining.Milliseconds()
+		}
 	}
 
 	payload, err := json.Marshal(req)

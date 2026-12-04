@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, screenArg, screenVerb } from "./verbs";
+import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, screenArg, screenVerb, verbTimeoutMs, withBudget } from "./verbs";
 
 test("the read-only verbs pass", () => {
     for (const verb of ALLOWED_VERBS) {
@@ -197,4 +197,51 @@ test("stripping is a no-op when there is nothing to strip", () => {
     assert.equal(deScratch("timeline 10s", "/tmp/hfv-x"), "timeline 10s");
     assert.equal(deScratch("", "/tmp/hfv-x"), "");
     assert.equal(deScratch("anything", ""), "anything");
+});
+
+// ── The window a call actually has ────────────────────────────────────────
+// Added after the deployed function proved the local timings wrong: `check`
+// exceeded 45 s on a cold container against 11.5 s warm, and the two callers'
+// windows differ by an order of magnitude (t_websocket 900 s, trendly_ai_apis
+// 30 s behind a 29 s gateway). These keep the clamp honest in both directions.
+
+test("no caller budget leaves the full ceiling", () => {
+    assert.equal(verbTimeoutMs(undefined), 100_000);
+    assert.equal(verbTimeoutMs(0), 100_000);
+    assert.equal(verbTimeoutMs(-1), 100_000);
+    assert.equal(verbTimeoutMs(NaN), 100_000);
+});
+
+test("a caller's budget clamps DOWN but never up", () => {
+    // The HTTP caller's real window.
+    assert.equal(verbTimeoutMs(26_000), 26_000);
+    // A socket caller offering more than the ceiling still gets the ceiling:
+    // the function's own timeout is 120 s and the verb must answer inside it.
+    assert.equal(verbTimeoutMs(800_000), 100_000);
+});
+
+test("an almost-expired budget still leaves time to answer", () => {
+    assert.equal(verbTimeoutMs(10), 5_000);
+});
+
+test("check gets a budget it did not ask for, and keeps one it did", () => {
+    assert.deepEqual(withBudget("check", ["--json"], 100_000), ["--json", "--budget", "60s"]);
+    // Supplied by the caller — left exactly as asked, in both spellings.
+    assert.deepEqual(withBudget("check", ["--budget", "90s"], 100_000), ["--budget", "90s"]);
+    assert.deepEqual(withBudget("check", ["--budget=90s"], 100_000), ["--budget=90s"]);
+});
+
+test("only check gets a budget", () => {
+    for (const verb of ["timeline", "audio", "lint", "info", "measure"]) {
+        assert.deepEqual(withBudget(verb, ["--json"], 100_000), ["--json"], verb);
+    }
+});
+
+test("a short window leaves the flag off rather than passing one the CLI rejects", () => {
+    // The CLI's own floor is 30s. Under it, the process ceiling is the only
+    // bound — a kill is the honest answer when there was never time to report.
+    assert.deepEqual(withBudget("check", ["--json"], 26_000), ["--json"]);
+    assert.deepEqual(withBudget("check", ["--json"], 69_000), ["--json"]);
+    // Just over: 75s - 40s of materialisation headroom = 35s, above the floor.
+    assert.deepEqual(withBudget("check", ["--json"], 75_000), ["--json", "--budget", "35s"]);
 });

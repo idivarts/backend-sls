@@ -928,11 +928,28 @@ functions:
     # `check --json` — the only allowlisted verb that boots Chromium — 8.9s.
     # The five minutes in hyperframes.ts is a KILL ceiling, not a cost.
     #
-    # 60s because a chat turn is blocked on this. The 900s the websocket
-    # function gets is that function's budget for a whole agentic turn, not
-    # this one's for a single verb: a verb that cannot answer inside a minute
-    # should tell the model so rather than hold the turn open.
-    timeout: 60
+    # ⚠️ Those were LOCAL timings, and they were the wrong thing to size this
+    # from. Measured again against this deployed function, a cold container
+    # costs a verb far more than its local time — and not as cold-start
+    # latency, which is the documented 205–1118 ms, but as a first-touch cost
+    # inside the first invocation (Chromium's first launch, the font scan, the
+    # SDK's first S3 round trip):
+    #
+    #                 cold              warm
+    #   check         >45s (KILLED)     11.3–11.6s
+    #   audio         19.9s             —
+    #   media-use     16.1s             1.2s
+    #   timeline      1.6s              1.0s
+    #
+    # With reservedConcurrency 10 and no provisioned concurrency a cold miss
+    # is ordinary, so the call that failed was a user's FIRST check of the day.
+    # 120s, with the verb itself capped at 100s in verbs.ts, so the answer is
+    # always a sentence the model can read rather than a Lambda timeout. Warm
+    # calls are unaffected; they finish in a tenth of it.
+    #
+    # The 900s the websocket function gets is still that function's budget for
+    # a whole agentic turn, not this one's for a single verb.
+    timeout: 120
     # Same reasoning as render_preview: questions are bursty per-turn, and a
     # model stuck in a loop should hit this before it hits anything expensive.
     reservedConcurrency: 10
