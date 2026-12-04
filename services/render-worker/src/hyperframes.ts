@@ -78,6 +78,32 @@ export interface HyperframesEnvOptions {
      * caller that does not clean up would simply move the leak.
      */
     scratchDir?: string;
+    /**
+     * Force the CLI's browser GPU mode instead of letting it probe for one.
+     *
+     * ── Why a caller would want to ───────────────────────────────────────
+     * Before each browser pass the CLI launches a THROWAWAY Chrome to find
+     * out whether the GPU works (`/tmp/hf-chrome-probe-XXXXXX`), then uses
+     * the answer. In Lambda that probe does not merely fail, it CRASHES:
+     *
+     *     [hyperframes] browserGpuMode probe → software
+     *       (probe failed (Protocol error (Target.setDiscoverTargets): Target closed))
+     *
+     * and a crashed Chrome is dumped to disk by the kernel — every one of its
+     * ~17 processes, as `core.chrome.<pid>`. Measured on dev: 313 MB of core
+     * dumps PER `check` call, which exhausts a 2048 MB ephemeral volume in
+     * about seven calls. See SWEEP_PREFIXES in verbs.ts for the other half.
+     *
+     * Set to "software" this skips the probe entirely — the same mode the
+     * probe lands on in this environment anyway, reached without launching a
+     * browser that dies. It is also the deterministic one (SwiftShader), which
+     * is what a contrast measurement wants.
+     *
+     * ⚠️ Opt-in, and deliberately NOT set for renders. A render in Fargate may
+     * well have a GPU the probe can find, and forcing software there would
+     * change the output of a paid step to fix a problem it does not have.
+     */
+    gpuMode?: "software" | "hardware";
 }
 
 /**
@@ -207,6 +233,12 @@ export function hyperframesEnv(opts: HyperframesEnvOptions = {}): NodeJS.Process
         env.TMP = scratch.tmp;
         env.TEMP = scratch.tmp;
     }
+    // Skip the GPU probe, where the caller asked for that. `PRODUCER_*` is the
+    // CLI's own convention for these (see PRODUCER_HEADLESS_SHELL_PATH below),
+    // and `check --help` documents this variable as overriding both
+    // --browser-gpu and --no-browser-gpu. See HyperframesEnvOptions.gpuMode for
+    // the crash it avoids and why renders are left alone.
+    if (opts.gpuMode) env.PRODUCER_BROWSER_GPU_MODE = opts.gpuMode;
     // ffmpeg is pointed at only when we actually know where it is.
     //
     // An earlier version defaulted to /usr/bin/ffmpeg, which is right for our

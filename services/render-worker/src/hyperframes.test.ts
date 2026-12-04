@@ -504,3 +504,24 @@ test("an unusable scratchDir leaves HOME and TMPDIR alone rather than guessing",
     assert.equal(env.TMPDIR, process.env.TMPDIR);
     assert.equal(env.TMP, process.env.TMP);
 });
+
+// ── The GPU probe, and why the render path must not inherit this ──────────
+// The probe is a throwaway Chrome launched before every browser pass. In
+// Lambda it crashes, and the kernel dumps every process of the dead browser
+// to the temp root — 313 MB of `core.chrome.*` per `check` call, measured on
+// dev. Forcing the mode skips the probe; doing it to EVERY caller would change
+// a paid render's GPU in Fargate to fix a Lambda problem.
+
+test("a gpuMode is passed to the CLI as its own override variable", () => {
+    const env = hyperframesEnv({ gpuMode: "software" });
+    assert.equal(env.PRODUCER_BROWSER_GPU_MODE, "software");
+});
+
+test("a caller that names no gpuMode leaves the CLI to probe, as renders do", () => {
+    const env = hyperframesEnv();
+    assert.equal(
+        env.PRODUCER_BROWSER_GPU_MODE,
+        undefined,
+        "render_image and media.ts must keep the GPU they would have chosen"
+    );
+});

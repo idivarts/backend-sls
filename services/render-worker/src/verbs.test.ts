@@ -278,6 +278,27 @@ test("the sweep removes every stray and touches nothing else", async () => {
     assert.deepEqual(left, ["playwright-artifacts-1", "tmp-something-else"]);
 });
 
+test("the sweep collects crash dumps, which are files rather than directories", async () => {
+    // What actually filled the disk on dev: the GPU-probe Chrome crashes, and
+    // the kernel writes one core file per process of the dead browser — about
+    // seventeen of them a call, 313 MB in all. They are plain files, and they
+    // are named `core.<exe>.<pid>`, which is why a sweep looking only for
+    // directories named `hf*` reported `swept=1` on every call while the
+    // volume kept filling until `check` silently stopped using a browser.
+    const root = await mkdtemp(join(tmpdir(), "sweep-core-"));
+    await writeFile(join(root, "core.chrome.1234"), "ELF", "utf8");
+    await writeFile(join(root, "core.chrome.1235"), "ELF", "utf8");
+    // Not a crash dump. A file whose name merely begins with the word is
+    // somebody's data, and the sweep is prefix-matched on `core.` for exactly
+    // this reason.
+    await writeFile(join(root, "corefile-keepme"), "data", "utf8");
+
+    const swept = await sweepStrays(root);
+
+    assert.equal(swept.removed, 2, "both dumps, and not the file beside them");
+    assert.deepEqual(await readdir(root), ["corefile-keepme"]);
+});
+
 test("the sweep runs before any work directory exists, so it keeps nothing back", async () => {
     // It is called at the top of runVerbs, ahead of every mkdtemp — because
     // mkdtemp itself fails with ENOSPC on a full volume, so a sweep placed

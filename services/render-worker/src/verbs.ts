@@ -218,6 +218,39 @@ const PROJECT_PREFIX = /^design-projects\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+(\/revis
 const SCRATCH_PREFIX = "hfv-scratch-";
 
 /**
+ * What the sweep is allowed to delete out of the temp root.
+ *
+ * `hfv-` and `hfv-help-` are ours, left by a call that died before its
+ * `finally`. `hf-` is the CLI's own — its Chromium profiles and GPU probes.
+ *
+ * ⚠️ `core.` is a CRASH DUMP, and it is what actually filled the disk. The
+ * CLI launches a throwaway Chrome to probe for a GPU; in Lambda that probe
+ * crashes, and the kernel writes a core file for every process of the dead
+ * browser — about seventeen of them, `core.chrome.<pid>`, 313 MB in all, PER
+ * `check` call. Measured on dev: a 2048 MB volume gone in roughly seven calls,
+ * `freeMb` falling 2049 → 1736 → 1423 → 1110 → 798 one call at a time.
+ *
+ * `gpuMode: "software"` (hyperframes.ts) stops that probe from being launched
+ * at all, which is the real fix. This line is here because it is not the only
+ * thing that can crash: any future Chrome fault dumps the same way, and a
+ * container that can crash itself into an unusable state is one we would be
+ * debugging a second time. A core file is never anything but debris.
+ */
+const SWEEP_PREFIXES = ["hfv-", "hf-", "core."];
+
+/**
+ * The browser GPU mode every verb runs with.
+ *
+ * Fixed rather than probed, because the probe is what crashes here — see
+ * SWEEP_PREFIXES above for the 313 MB of core dumps it produced per call, and
+ * HyperframesEnvOptions.gpuMode for why this is set for VERBS only and not for
+ * renders. "software" is where the probe landed in this environment anyway, so
+ * nothing about how a film is measured changes; it is reached without starting
+ * a browser that dies.
+ */
+const BROWSER_GPU_MODE = "software" as const;
+
+/**
  * Remove what earlier calls left loose in the temp root.
  *
  * ⚠️ This is the cure; `scratchDir` is the prevention. Measured on dev: after
@@ -248,9 +281,7 @@ export async function sweepStrays(root: string = tmpdir()): Promise<SweepResult>
     try {
         const entries = await readdir(root);
         const strays = entries
-            // `hfv-` and `hfv-help-` are ours, from a call that died before its
-            // `finally`; `hf-` is the CLI's own.
-            .filter((name) => name.startsWith("hfv-") || name.startsWith("hf-"))
+            .filter((name) => SWEEP_PREFIXES.some((prefix) => name.startsWith(prefix)))
             .map((name) => join(root, name));
         await Promise.all(
             strays.map(async (path) => {
@@ -702,7 +733,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
                 // since one caller sits behind a 29 s gateway. Same clamp as
                 // the run branch; this branch is not an exception to it.
                 timeoutMs: Math.min(30_000, verbTimeoutMs(event.budgetMs)),
-                env: hyperframesEnv({ scratchDir }),
+                env: hyperframesEnv({ scratchDir, gpuMode: BROWSER_GPU_MODE }),
             });
             say(`exit=${res.code}`);
             return answer(res, undefined, startedAt, workDir, scratchDir);
@@ -759,7 +790,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
             // container serves many calls, and anything left in the shared
             // temp root fills a 2 GB ephemeral volume quietly — which is
             // exactly how this service came to answer ENOSPC to everything.
-            env: hyperframesEnv({ scratchDir }),
+            env: hyperframesEnv({ scratchDir, gpuMode: BROWSER_GPU_MODE }),
         });
         say(`exit=${res.code} files=${files}`);
         return answer(res, files, startedAt, workDir, scratchDir);
