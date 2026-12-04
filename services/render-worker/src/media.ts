@@ -61,6 +61,7 @@ import {
     planArgs,
     priceFromPlan,
     readCommand,
+    saysNothing,
     withFlag,
     type MediaCommand,
 } from "./media-command";
@@ -589,7 +590,7 @@ export async function resolveProjectMedia(
                 // is the one thing that can teach it. `cliError` reads both
                 // envelope shapes; `cliFailure` catches a failure that never
                 // produced an envelope at all.
-                const why = cliError(envelope) || cliFailure(run.stderr, run.stdout) || `exit ${run.code}`;
+                const why = bestReason(envelope, run.stderr, run.stdout, run.code);
                 console.log(`[media] ${label(d)} FAILED after ${Date.now() - startedAt}ms: ${why}`);
                 result.problems.push(`${label(d)}: ${why}`);
                 failed.add(key);
@@ -735,6 +736,39 @@ export async function resolveProjectMedia(
 }
 
 /**
+ * Why a call failed, in the most useful words available.
+ *
+ * ⚠️ The envelope is NOT always the better source, and assuming it was cost a
+ * verification run. `resolve --type hologram` answered
+ * `{"error":{"code":"runtime_error","message":"Command failed"}}` on stdout
+ * with the actual diagnosis — `unknown media type: hologram (known: bgm, sfx,
+ * image, …)` — on stderr as a plain line. Preferring the envelope
+ * unconditionally put "hologram: Command failed" on the design, which tells
+ * the model precisely as little as the silent skip this phase replaced.
+ *
+ * So: the envelope first, because for an argument fault it carries the better
+ * sentence and a hint with it — unless it says nothing, in which case the
+ * plain output is read instead. Both, when both have something: the envelope's
+ * code is worth keeping beside the explanation.
+ */
+function bestReason(
+    envelope: Record<string, unknown> | null,
+    stderr: string,
+    stdout: string,
+    code: number | null
+): string {
+    const said = cliError(envelope);
+    const plain = cliFailure(stderr, stdout);
+    if (!saysNothing(said)) return said as string;
+    if (plain !== "" && !saysNothing(plain)) {
+        // The generic envelope message is dropped rather than prefixed: "the
+        // command failed — unknown media type: hologram" reads as two faults.
+        return plain;
+    }
+    return said || plain || `exit ${code ?? "?"}`;
+}
+
+/**
  * Whether this declaration is served by HeyGen's TTS rather than by the CLI.
  *
  * ⚠️ A voiceover does NOT go through `media-use`: resolveProjectMedia
@@ -854,7 +888,7 @@ async function priceGenerations(
         const run = await runHyperframes(projectDir, args, { env, timeoutMs: PLAN_TIMEOUT_MS });
         const price = priceFromPlan(run.stdout);
         if ("error" in price) {
-            const why = cliError(lastJSON(run.stdout)) || cliFailure(run.stderr, run.stdout) || price.error;
+            const why = bestReason(lastJSON(run.stdout), run.stderr, run.stdout, run.code) || price.error;
             console.log(`[media] ${label(d)} NOT PRICED: ${why}`);
             // Refused, not run. See the warning in this function's header.
             pricing.refusals.set(d.key, why);

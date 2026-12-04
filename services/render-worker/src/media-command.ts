@@ -298,6 +298,35 @@ export function priceFromPlan(stdout: string): Price | { error: string } {
  * for exactly the class of failure this phase is meant to make legible —
  * a command the model wrote and got slightly wrong.
  */
+/**
+ * Envelope messages that say a command failed and nothing about why.
+ *
+ * ⚠️ MEASURED ON DEV, and it is the failure this phase exists to make legible.
+ * A film asked for `resolve --type hologram`, and the CLI printed
+ *
+ *     error: unknown media type: hologram (known: bgm, sfx, image, icon, logo,
+ *            voice, video, brand, grade, lut)
+ *     {"ok":false,"error":{"code":"runtime_error","message":"Command failed"}}
+ *
+ * — the diagnosis on **stderr as a plain line**, and nothing but
+ * `"Command failed"` in the JSON. So the design read "hologram: Command
+ * failed", which tells the model exactly as little as the silent skip it
+ * replaced. The envelope is still preferred, because for an argument fault it
+ * carries the better sentence; it is only when the envelope says one of these
+ * that the plain output is the one worth having.
+ */
+const USELESS_ERRORS = new Set(["command failed", "failed", "error", "runtime_error", "unknown error"]);
+
+/** Whether this is a message that names no cause, so stderr should be read. */
+export function saysNothing(message: string | null): boolean {
+    if (message === null) return true;
+    const text = message.trim().toLowerCase().replace(/[.!]+$/, "");
+    if (text === "") return true;
+    // The code may be appended by cliError as " — <code>"; either half being
+    // empty of meaning is enough, since both are generic together.
+    return text.split(/\s+—\s+/).every((part) => USELESS_ERRORS.has(part));
+}
+
 export function cliError(envelope: Record<string, unknown> | null): string | null {
     if (!envelope) return null;
     const err = envelope.error;
