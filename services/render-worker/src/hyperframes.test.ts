@@ -466,25 +466,41 @@ test("relativeToProject leaves a path it does not recognise alone", () => {
 // /tmp directory would persist for a warm container's whole life on a 2 GB
 // volume. These two tests are the fence around that.
 
-test("a caller that supplies no homeDir keeps the HOME it had", () => {
-    const before = process.env.HOME;
+test("a caller that supplies no scratchDir keeps the HOME and TMPDIR it had", () => {
     const env = hyperframesEnv();
-    assert.equal(env.HOME, before, "the render path's HOME must not be rewritten");
+    assert.equal(env.HOME, process.env.HOME, "the render path's HOME must not be rewritten");
+    assert.equal(env.TMPDIR, process.env.TMPDIR, "nor its temp root");
 });
 
-test("a supplied homeDir is created, not merely trusted", async () => {
-    const parent = await mkdtemp(join(tmpdir(), "hf-home-test-"));
-    // Deliberately absent: the CLI does not mkdir -p its own HOME, so a path
-    // that is only passed through would fail to write exactly as Lambda's does.
-    const home = join(parent, ".hf-home");
-    const env = hyperframesEnv({ homeDir: home });
-    assert.equal(env.HOME, home);
-    const info = await stat(home);
-    assert.ok(info.isDirectory(), "the directory must exist by the time the CLI runs");
+test("a supplied scratchDir redirects HOME and ALL THREE temp variables", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "hf-scratch-test-"));
+    // Deliberately absent: the CLI does not mkdir -p either of these, so paths
+    // only passed through would fail to write exactly as Lambda's HOME does.
+    const scratch = join(parent, ".hf-scratch");
+    const env = hyperframesEnv({ scratchDir: scratch });
+
+    assert.equal(env.HOME, join(scratch, "home"));
+    // All three, because os.tmpdir() reads TMPDIR, TMP and TEMP in that order
+    // and stops at the first set — a stale TMP would send half the CLI's temp
+    // files back to the shared /tmp, which is the ENOSPC this prevents.
+    assert.equal(env.TMPDIR, join(scratch, "tmp"));
+    assert.equal(env.TMP, join(scratch, "tmp"));
+    assert.equal(env.TEMP, join(scratch, "tmp"));
+
+    for (const dir of [env.HOME, env.TMPDIR]) {
+        const info = await stat(dir as string);
+        assert.ok(info.isDirectory(), `${dir} must exist by the time the CLI runs`);
+    }
+    // And both live under the one directory the caller deletes, which is the
+    // property that makes the whole arrangement correct.
+    assert.ok((env.HOME as string).startsWith(parent));
+    assert.ok((env.TMPDIR as string).startsWith(parent));
 });
 
-test("an unusable homeDir leaves HOME alone rather than guessing", () => {
+test("an unusable scratchDir leaves HOME and TMPDIR alone rather than guessing", () => {
     // Under a regular file, so mkdir cannot succeed.
-    const env = hyperframesEnv({ homeDir: "/etc/passwd/nope" });
+    const env = hyperframesEnv({ scratchDir: "/etc/passwd/nope" });
     assert.equal(env.HOME, process.env.HOME);
+    assert.equal(env.TMPDIR, process.env.TMPDIR);
+    assert.equal(env.TMP, process.env.TMP);
 });

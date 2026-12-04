@@ -10,9 +10,12 @@
  * project.
  */
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, screenArg, screenVerb, verbTimeoutMs, withBudget } from "./verbs";
+import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, screenArg, screenVerb, sweepStrays, verbTimeoutMs, withBudget } from "./verbs";
 
 test("the read-only verbs pass", () => {
     for (const verb of ALLOWED_VERBS) {
@@ -244,4 +247,71 @@ test("a short window leaves the flag off rather than passing one the CLI rejects
     assert.deepEqual(withBudget("check", ["--json"], 69_000), ["--json"]);
     // Just over: 75s - 40s of materialisation headroom = 35s, above the floor.
     assert.deepEqual(withBudget("check", ["--json"], 75_000), ["--json", "--budget", "35s"]);
+});
+
+// ── Sweeping the temp root ────────────────────────────────────────────────
+// The cure for a container already poisoned before this shipped. A sweep that
+// deletes the wrong directory is far worse than the disk it reclaims, so what
+// it must and must not touch is pinned here rather than reasoned about.
+
+test("the sweep removes every stray and touches nothing else", async () => {
+    const root = await mkdtemp(join(tmpdir(), "sweep-test-"));
+    const paths = {
+        staleRun: join(root, "hfv-abc123"),
+        staleHelp: join(root, "hfv-help-xyz"),
+        cliProbe: join(root, "hf-chrome-probe-QQ11"),
+        cliHome: join(root, "hf-home"),
+        // Not ours and not the CLI's. A sweep that takes these is a sweep that
+        // breaks whatever else shares the volume.
+        somebodyElse: join(root, "tmp-something-else"),
+        playwright: join(root, "playwright-artifacts-1"),
+    };
+    for (const p of Object.values(paths)) {
+        await mkdir(p, { recursive: true });
+        await writeFile(join(p, "f"), "x", "utf8");
+    }
+
+    const removed = await sweepStrays(root);
+
+    assert.equal(removed, 4, "the four hfv-/hf- directories, and only those");
+    const left = (await readdir(root)).sort();
+    assert.deepEqual(left, ["playwright-artifacts-1", "tmp-something-else"]);
+});
+
+test("the sweep runs before any work directory exists, so it keeps nothing back", async () => {
+    // It is called at the top of runVerbs, ahead of every mkdtemp — because
+    // mkdtemp itself fails with ENOSPC on a full volume, so a sweep placed
+    // after it would never run on the containers that need it. That means no
+    // directory of ours is live when it runs, and it may take them all.
+    const root = await mkdtemp(join(tmpdir(), "sweep-order-"));
+    await mkdir(join(root, "hfv-from-a-dead-call"), { recursive: true });
+    assert.equal(await sweepStrays(root), 1);
+    assert.deepEqual(await readdir(root), []);
+});
+
+test("the sweep is silent when the root cannot be read", async () => {
+    // Must not throw: a sweep that cannot run is not a reason to refuse a verb.
+    assert.equal(await sweepStrays("/nowhere/at/all"), 0);
+});
+
+test("the scratch directory is named, not blanked, in what the model reads", () => {
+    const work = "/tmp/hfv-AbCd";
+    const scratch = "/tmp/hfv-scratch-WxYz";
+    // A project path becomes relative — the model can act on it.
+    assert.equal(deScratch(`${work}/index.html:86:7 bad`, work, scratch), "index.html:86:7 bad");
+    // A scratch path must NOT become relative: "Cache/x.html" would read as a
+    // file in the user's film. It is named instead.
+    assert.equal(
+        deScratch(`${scratch}/tmp/profile/Cache/x.html failed`, work, scratch),
+        "a temporary directory/tmp/profile/Cache/x.html failed"
+    );
+    // Both in one line, and neither absolute path survives.
+    const both = deScratch(`${work}/a.html and ${scratch}/b`, work, scratch);
+    assert.ok(!both.includes(work), both);
+    assert.ok(!both.includes(scratch), both);
+});
+
+test("deScratch still works with no scratch directory given", () => {
+    assert.equal(deScratch("/tmp/hfv-X/index.html", "/tmp/hfv-X"), "index.html");
+    assert.equal(deScratch("nothing to strip", "/tmp/hfv-X"), "nothing to strip");
 });
