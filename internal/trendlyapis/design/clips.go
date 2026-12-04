@@ -32,7 +32,7 @@ func clipsOf(p *hfproject.Project) []trendlymodels.DesignClip {
 		out = append(out, trendlymodels.DesignClip{
 			ElementID: c.ElementID, Kind: c.Kind, TrackIndex: c.TrackIndex,
 			Authored: c.Authored, StartMs: c.StartMs, DurationMs: c.DurationMs,
-			Label: c.Label, Src: c.Src,
+			Label: c.Label, Src: c.Src, Pending: c.Pending,
 		})
 	}
 	return out

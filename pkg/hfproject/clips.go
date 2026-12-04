@@ -68,6 +68,19 @@ type Clip struct {
 
 	// Src is the file behind it, where it has one.
 	Src string `json:"src,omitempty" firestore:"src,omitempty"`
+
+	// Pending is true when this clip is on the timeline and the film cannot
+	// play it yet: media that was asked for and not fetched, or a caption
+	// track declared with no words in it.
+	//
+	// ⚠️ Written here so the rule lives in ONE place. It was spelled out
+	// three times — unresolvedMedia in hyperframes_tools.go, pendingMedia in
+	// design_studio_chat.go, and the worker's own detection — and the copies
+	// did not agree: none of them counted a caption track, so a caption-only
+	// edit queued no preparation at all and the words were never built. The
+	// model reported the captions added, truthfully as far as it could tell,
+	// over a film that showed none.
+	Pending bool `json:"pending,omitempty" firestore:"pending,omitempty"`
 }
 
 // Track kinds, in the order they are drawn. The order is the point: the
@@ -177,6 +190,7 @@ func Clips(index string) []Clip {
 			StartMs:    msOf(el.Attrs["data-start"]),
 			DurationMs: durationOf(el),
 			Src:        strings.TrimSpace(el.Attrs["src"]),
+			Pending:    pendingClip(index, el, kind),
 		}
 		c.Label = labelFor(index, el, kind, c.Src)
 		out = append(out, c)
@@ -214,19 +228,16 @@ func clipKind(el hfedit.Element) string {
 	// still a declaration — by data-media. The declaration is the better
 	// answer, because an <audio> is music or a voiceover and the tag
 	// cannot tell you which.
-	switch strings.ToLower(strings.TrimSpace(el.Attrs["data-media"])) {
-	case "voice":
-		return ClipVoice
-	case "bgm":
-		return ClipMusic
-	case "sfx":
-		return ClipSound
-	case "image", "icon", "logo":
-		return ClipImage
-	case "avatar":
-		// A talking photograph is a video clip, on the video row: the
-		// declaration produces an mp4, not a still.
-		return ClipVideo
+	if kind := kindForMediaType(strings.TrimSpace(el.Attrs["data-media"])); kind != "" {
+		return kind
+	}
+	// ── A film that carries its own command says its type inside it ─────
+	// Phase 21b: `data-media-args` replaced `data-media`, so the `--type` in
+	// the command is where the answer is now. Without this an <audio> asking
+	// for a sound effect drew on the MUSIC row, because the tag fallback
+	// below cannot tell a sound from a soundtrack.
+	if kind := kindForMediaType(mediaArgType(el.Attrs["data-media-args"])); kind != "" {
+		return kind
 	}
 
 	switch strings.ToLower(el.TagName) {
@@ -300,6 +311,114 @@ func labelFor(index string, el hfedit.Element, kind, src string) string {
 		}
 	}
 	return shorten(el.Attrs["id"])
+}
+
+// pendingClip is whether the film is still waiting for this clip's content.
+//
+// Two ways to be waiting, and the second is the one that was missing:
+//
+//   - MEDIA that was declared and not fetched. A kind that needs a file,
+//     with no file behind it.
+//   - A CAPTION TRACK with no words. It is declared by data-captions (or by
+//     the caption-track class) and filled in by the prepare job from the
+//     voiceover's transcript, so one with empty content has not been built.
+//     Counted by its CONTENT and not by its label, because labelFor falls
+//     back to the element id — which makes an empty track look identical to
+//     a full one from the outside.
+func pendingClip(index string, el hfedit.Element, kind string) bool {
+	switch kind {
+	case ClipVideo, ClipImage, ClipVoice, ClipMusic, ClipSound:
+		return strings.TrimSpace(el.Attrs["src"]) == ""
+	case ClipCaptions:
+		return strings.TrimSpace(collapse(innerTextOf(index, el))) == ""
+	}
+	return false
+}
+
+// kindForMediaType is the timeline row a declared media type belongs on, or
+// "" when the type says nothing.
+//
+// Both vocabularies, because both are real: the `resolve` types a film has
+// always been able to ask for, and the `generate` types Phase 21b reaches —
+// `lipsync`, `cutout` and `music` had no mapping here at all, so a film
+// generating a music bed drew it as a voiceover.
+func kindForMediaType(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "voice":
+		return ClipVoice
+	case "bgm", "music":
+		return ClipMusic
+	case "sfx":
+		return ClipSound
+	case "image", "icon", "logo":
+		return ClipImage
+	case "avatar", "video", "lipsync", "cutout":
+		// A talking photograph is a video clip, on the video row: the
+		// declaration produces an mp4, not a still.
+		return ClipVideo
+	}
+	return ""
+}
+
+// mediaArgType is the --type a written command asks for, or "".
+//
+// Deliberately a SCAN of the attribute's value, not a parse of it, and not a
+// regex: this file's header rules regex out, and it is right to — though the
+// hazard there is regex over the DOCUMENT, and this only ever sees one
+// attribute value that hfedit has already isolated.
+//
+// A scan is enough because of what the answer is used for. The worker is what
+// validates and runs the command (media-command.ts); this is only choosing
+// which ROW to draw the clip on. A row guessed wrong is cosmetic; a parser
+// here that disagreed with the worker's would be a real fault, so this does
+// not try to be one.
+//
+// Handles every spelling the attribute can hold — the JSON array
+// ["generate","--type","avatar",…], the command line --type avatar, and
+// --type=avatar — by finding the flag and taking the next run of name
+// characters after it.
+func mediaArgType(args string) string {
+	rest := args
+	for {
+		i := strings.Index(rest, "--type")
+		if i < 0 {
+			return ""
+		}
+		rest = rest[i+len("--type"):]
+		// Step over whatever separates the flag from its value: a quote, an
+		// equals sign, a comma, whitespace, a colon.
+		value := strings.TrimLeft(rest, "\"' \t\r\n,=:")
+		// Then the value itself, which is a plain name or nothing. It must
+		// START with a letter: otherwise `--type --json` reads `--json` as the
+		// type, because a dash is legal inside a name but never begins one.
+		end := 0
+		if len(value) > 0 && isTypeLetter(value[0]) {
+			for end < len(value) && isTypeChar(value[end]) {
+				end++
+			}
+		}
+		if end > 0 {
+			return value[:end]
+		}
+		// `--type` with no value after it: keep looking, in case the command
+		// says it twice and the second one is real.
+	}
+}
+
+// isTypeLetter is what a media type name may BEGIN with.
+func isTypeLetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// isTypeChar is what a media type name may contain.
+func isTypeChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	case c == '-' || c == '_':
+		return true
+	}
+	return false
 }
 
 // innerTextOf is the element's content with its tags removed.

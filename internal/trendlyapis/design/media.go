@@ -25,6 +25,7 @@ package design
 // path into the element.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path"
@@ -39,9 +40,16 @@ import (
 	"github.com/idivarts/backend-sls/pkg/mysentry"
 )
 
-// The media kinds a film can declare, as `media-use resolve --type` names
-// them. Mirrors MEDIA_TYPES in the worker's media.ts; the two must agree,
-// and this is the end that validates a request.
+// The media kinds THIS ENDPOINT offers, as media-use resolve --type names
+// them.
+//
+// ⚠️ Not a mirror of the worker any more, and the distinction matters. Phase
+// 21b removed the worker's type list: a film written by the MODEL carries a
+// media-use command, and the CLI is what decides which types exist. This list
+// survives because this endpoint is driven by the APP — a person choosing
+// "music" or "a photograph" from a panel — and a request validator for a
+// fixed set of buttons is a different thing from a gate on what a film may
+// ask for. It needs to cover what the panel offers and nothing more.
 var mediaTypes = map[string]bool{
 	"image": true, "icon": true, "logo": true, "bgm": true, "sfx": true, "voice": true,
 	// Made rather than found: a person in a photograph, speaking. Needs a
@@ -57,6 +65,59 @@ var mediaTag = map[string]string{
 	// moment it is declared — the element has to be right before the file
 	// exists, because the gate and the player read the tag, not the src.
 	"avatar": "video",
+}
+
+// mediaDeclaration is the attributes that say what media an element wants.
+//
+// ⚠️ Phase 21b: this writes the COMMAND form, data-media-args, and that is
+// deliberate even though the worker still reads the old pair. The adapter
+// that reads data-media/data-media-intent exists for the designs ALREADY in
+// S3 — it is a migration, not a second supported form. A panel that kept
+// writing the old pair would keep minting new films that need migrating, and
+// the two forms would have to be maintained side by side for ever.
+//
+// A file the project already holds carries the command too, not only the src.
+// Without something saying what it is, an uploaded voiceover is an <audio>
+// like any other and reads back as music — the one pair the tag cannot tell
+// apart. The worker skips it either way: a declaration whose
+// data-media-resolved already agrees with its src is done.
+func mediaDeclaration(kind, assetPath, intent string) string {
+	if assetPath != "" {
+		// ⚠️ The command carries the KIND and no --intent, because there is
+		// no intent: the user picked this file, nobody searched for it. The
+		// path is not one either — passing it as --intent would mean that
+		// clearing the src (which is how the panel asks for a replacement)
+		// left behind a catalogue search for a file path, which finds
+		// nothing and reads like a bug in the search. With no intent the
+		// CLI refuses and says what is missing, which is a sentence someone
+		// can act on.
+		return fmt.Sprintf(" data-media-args=%s src=%q data-media-resolved=%q",
+			mediaArgsAttr(kind, ""), assetPath, assetPath)
+	}
+	return fmt.Sprintf(" data-media-args=%s", mediaArgsAttr(kind, intent))
+}
+
+// mediaArgsAttr is the command, as a single-quoted HTML attribute.
+//
+// Single quotes because the value is JSON and JSON is full of double ones.
+// The JSON array form rather than a command line, for the reason the
+// authoring contract gives the model: an intent almost always contains a
+// comma or a space, and the array is the only form where neither can be
+// lost. Any single quote inside is escaped as an entity, or it would end the
+// attribute early — "it's bright" is an ordinary thing for someone to type
+// into the panel.
+func mediaArgsAttr(kind, intent string) string {
+	args := []string{"resolve", "--type", kind}
+	if intent != "" {
+		args = append(args, "--intent", intent)
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		// json.Marshal of a []string cannot fail; this is here so a future
+		// change to the argument type cannot fail silently.
+		return "''"
+	}
+	return "'" + strings.ReplaceAll(string(raw), "'", "&#39;") + "'"
 }
 
 type placeMediaRequest struct {
@@ -353,16 +414,7 @@ func applyMediaPlacement(source string, req placeMediaRequest) (string, string, 
 	} else {
 		b.WriteString(` class="clip"`)
 	}
-	if assetPath != "" {
-		// data-media as well as the file, so the document SAYS what this
-		// is. Without it an uploaded voiceover is an <audio> like any
-		// other, and reads back as music — the one pair the tag cannot
-		// tell apart. The worker skips it: a declaration whose
-		// data-media-resolved already agrees with its src is done.
-		fmt.Fprintf(&b, ` data-media=%q src=%q data-media-resolved=%q`, kind, assetPath, assetPath)
-	} else {
-		fmt.Fprintf(&b, ` data-media=%q data-media-intent=%q`, kind, intent)
-	}
+	b.WriteString(mediaDeclaration(kind, assetPath, intent))
 	if tag == "img" {
 		b.WriteString(" />")
 	} else {

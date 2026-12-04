@@ -14,6 +14,7 @@ import { FieldValue, getFirestore, Firestore } from "firebase-admin/firestore";
 import { config } from "./config";
 import type { Composition } from "../../../shared-libs/design/composition-runtime";
 import { studioAudioMediaIds } from "../../../shared-libs/design/studio-runtime";
+import { COST_REFUSAL } from "./media";
 import type { ContentAudio, DesignRevision, RenderTarget } from "./types";
 
 export const RenderStatus = {
@@ -431,16 +432,39 @@ export async function setDesignV3PreviewFrames(
  * The frames stay. What was made is still worth looking at; it is simply
  * not finished, and the status says so.
  */
+/**
+ * mediaFailureReason is the one sentence the studio shows for a film whose
+ * media did not all come through.
+ *
+ * ⚠️ A COST refusal is not a missing file, and it wins.
+ *
+ * The summary form ("missing 3 things it asked for") is right for media that
+ * failed and wrong for a credit ceiling: nothing is missing, the film was
+ * simply not paid for, and every other entry in the list is a consequence of
+ * that one. It also has to be the REASON rather than a finding, because
+ * `previewError` is what the studio renders (components/designs/design-status.ts
+ * in trendly-brands) and `previewFindings` is not — summarised, the only
+ * sentence the user can act on would never reach them. The standing
+ * entitlements rule is that a gate is enforced AND warned on both sides, and
+ * the backend refusing silently is exactly the half it forbids.
+ *
+ * Pure and exported so the two halves of that contract can be pinned without
+ * a Firestore write.
+ */
+export function mediaFailureReason(problems: string[]): string {
+    const cost = problems.find((p) => p.includes(COST_REFUSAL));
+    if (cost !== undefined) return cost;
+    if (problems.length === 1) return `This film is missing something it asked for — ${problems[0]}`;
+    return `This film is missing ${problems.length} things it asked for.`;
+}
+
 export async function markDesignV3PreviewIncomplete(
     brandId: string,
     designId: string,
     problems: string[]
 ): Promise<void> {
     if (problems.length === 0) return;
-    const reason =
-        problems.length === 1
-            ? `This film is missing something it asked for — ${problems[0]}`
-            : `This film is missing ${problems.length} things it asked for.`;
+    const reason = mediaFailureReason(problems);
     await designRef(brandId, designId).set(
         {
             previewStatus: "failed",

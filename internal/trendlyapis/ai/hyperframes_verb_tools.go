@@ -57,8 +57,11 @@ func hyperframesVerbTools() []openrouter.Tool {
 				"instead.",
 			openrouter.ObjectSchema(map[string]any{
 				"command": openrouter.StringProp(
-					"The command to describe, one word, e.g. \"timeline\", " +
-						"\"media-use\", \"transcribe\". Omit to list them all."),
+					"The command to describe, e.g. \"timeline\", \"media-use\", " +
+						"\"transcribe\" — or a command and its subcommand, which is where " +
+						"the flags actually are: \"media-use generate\" lists every " +
+						"argument for making media, and the parent on its own lists only " +
+						"the subcommands. Omit to list every command there is."),
 			}, nil),
 		),
 		openrouter.NewFunctionTool(

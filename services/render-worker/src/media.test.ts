@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import { applyEdits, findElements, removeAttribute, setAttribute } from "./html-edit";
 import { stripPlayerRuntime } from "./hyperframes";
+import { readCommand } from "./media-command";
 import {
     captionSpans,
     declarationKey,
@@ -22,6 +23,7 @@ import {
     voiceChanged,
     voiceIdFromEntity,
     wordsFromTranscribeJSON,
+    splitDeclarations,
 } from "./media";
 
 /**
@@ -58,9 +60,21 @@ describe("readDeclarations", () => {
     });
 
     // A paid call on a guess is the thing to avoid: no words, no search.
-    it("skips a declaration with no intent and one with a type we do not know", () => {
-        const html = `<div data-media="image"></div><div data-media="hologram" data-media-intent="x"></div>`;
-        assert.equal(readDeclarations(html).length, 0);
+    it("skips a declaration with no intent, which is a search on nothing", () => {
+        assert.equal(readDeclarations(`<div data-media="image"></div>`).length, 0);
+    });
+
+    // ⚠️ This assertion is INVERTED from what it said before Phase 21b, and
+    // the inversion is the whole point of the phase. A type we did not
+    // recognise used to be dropped silently — `if (!MEDIA_TYPES.has(type))
+    // continue;` — so a film went out missing its sound and nothing anywhere
+    // said why. It is now attempted, and the CLI is what refuses it, in words
+    // that name the types it does accept and that reach the model and the
+    // user as a problem on the design.
+    it("attempts a type we have never heard of, and lets the CLI be the one to refuse it", () => {
+        const found = readDeclarations(`<div data-media="hologram" data-media-intent="x"></div>`);
+        assert.equal(found.length, 1);
+        assert.deepEqual(found[0].command.args, ["resolve", "--type", "hologram", "--intent", "x"]);
     });
 });
 
@@ -613,36 +627,66 @@ describe("cliFailure", () => {
 // refusal cannot come back however the element was authored.
 describe("soundDeclaration", () => {
     function el(html: string) {
-        return findElements(html, (e) => e.attrs["data-media"] !== undefined)[0];
+        return findElements(html, (e) => e.attrs["data-media"] !== undefined || e.attrs["data-media-args"] !== undefined)[0];
     }
+
+    function cmd(raw: string) {
+        const got = readCommand(raw);
+        assert.ok(!("error" in got), raw);
+        return got;
+    }
+
+    const AVATAR = cmd('["generate","--type","avatar","--photo","assets/u.jpg","--script","Hello"]');
 
     it("declares the sound of a generated avatar that says nothing about it", () => {
         const html = `<video id="f" data-start="0" data-duration="6" data-media="avatar"></video>`;
-        const edit = soundDeclaration(el(html), "avatar");
+        const edit = soundDeclaration(el(html), AVATAR);
         assert.ok(edit, "an avatar talks, so the clip has sound");
         assert.match(applyEdits(html, [edit]), /data-has-audio="true"/);
     });
 
     it("leaves a deliberately muted avatar muted", () => {
         const html = `<video id="f" muted data-start="0" data-duration="6" data-media="avatar"></video>`;
-        assert.equal(soundDeclaration(el(html), "avatar"), null);
+        assert.equal(soundDeclaration(el(html), AVATAR), null);
     });
 
     it("does not write the attribute twice", () => {
         const html = `<video id="f" data-has-audio="true" data-start="0" data-media="avatar"></video>`;
-        assert.equal(soundDeclaration(el(html), "avatar"), null);
+        assert.equal(soundDeclaration(el(html), AVATAR), null);
     });
 
     // Nobody here knows whether a clip the catalogue returned has a
     // soundtrack, and claiming it does would mix unknown audio into the film.
     it("says nothing about media that was found rather than made", () => {
         const html = `<video id="f" data-start="0" data-duration="6" data-media="video"></video>`;
-        assert.equal(soundDeclaration(el(html), "video"), null);
+        assert.equal(soundDeclaration(el(html), cmd('["resolve","--type","video","--intent","a street"]')), null);
     });
 
     it("says nothing about an image", () => {
         const html = `<img id="f" data-start="0" data-duration="3" data-media="image" />`;
-        assert.equal(soundDeclaration(el(html), "image"), null);
+        assert.equal(soundDeclaration(el(html), cmd('["generate","--type","image","--prompt","a dog"]')), null);
+    });
+
+    // ── New in Phase 21b: a lipsync speaks, and a prompted shot does not ──
+    // The type used to decide this and `avatar` was the only one that could
+    // ever be true. Now the COMMAND decides, which is the difference between
+    // knowing a file has sound and guessing that it might.
+    it("declares the sound of a lipsync, which is also someone speaking", () => {
+        const html = `<video id="f" data-start="0" data-duration="6" data-media-args='["generate","--type","lipsync","--video","assets/a.mp4","--audio","assets/v.mp3"]'></video>`;
+        assert.ok(soundDeclaration(el(html), cmd('["generate","--type","lipsync","--video","assets/a.mp4","--audio","assets/v.mp3"]')));
+    });
+
+    it("says nothing about a shot generated from a prompt, which is silent", () => {
+        const html = `<video id="f" data-start="0" data-duration="5" data-media-args='["generate","--type","video","--prompt","city at dusk"]'></video>`;
+        assert.equal(soundDeclaration(el(html), cmd('["generate","--type","video","--prompt","city at dusk"]')), null);
+    });
+
+    it("declares the sound of a shot whose command passed --audio", () => {
+        // `--audio` on a video IS the speech the person in it says, so the
+        // flag decides rather than the type. Unreachable before 21b.
+        const raw = '["generate","--type","video","--reference","assets/p.jpg","--audio","assets/line.mp3"]';
+        const html = `<video id="f" data-start="0" data-duration="5" data-media-args='${raw}'></video>`;
+        assert.ok(soundDeclaration(el(html), cmd(raw)));
     });
 });
 
@@ -677,12 +721,17 @@ describe("soundDeclarations, over a whole film", () => {
     // the src and the audio flag are written in the same pass — so the keys
     // resolved this run count as having a file.
     it("covers an avatar whose file is being written in this same pass", () => {
+        // data-media-photo is part of the fixture because an avatar without
+        // one is not a request anybody can serve — the whole point is THIS
+        // person — so it is not a declaration, and its command is therefore
+        // not a key that anything can resolve under.
         const fresh = `<video id="f" data-start="0" data-duration="6" data-media="avatar"
+               data-media-photo="assets/upload-1.jpg"
                data-media-intent="Hey, I am Rahul"></video>`;
         assert.deepEqual(soundDeclarations(fresh), [], "nothing to play yet");
         // Through declarationKey rather than spelled out: the two must agree,
         // and a key written by hand here is one that can agree by accident.
-        const key = declarationKey({ type: "avatar", intent: "Hey, I am Rahul" });
+        const key = declarationKey(asCommand('["generate","--type","avatar","--photo","assets/upload-1.jpg","--script","Hey, I am Rahul"]'));
         assert.equal(soundDeclarations(fresh, new Set([key])).length, 1);
     });
 
@@ -740,11 +789,17 @@ describe("a film whose media is all already resolved", () => {
     });
 });
 
+function asCommand(raw: string) {
+    const got = readCommand(raw);
+    if ("error" in got) throw new Error(`${raw}: ${got.error}`);
+    return got;
+}
+
 describe("declarationKey", () => {
     it("is one request however many elements ask for it", () => {
         assert.equal(
-            declarationKey({ type: "bgm", intent: "upbeat lo-fi" }),
-            declarationKey({ type: "BGM", intent: " upbeat lo-fi " })
+            declarationKey(asCommand('["resolve","--type","bgm","--intent","upbeat lo-fi"]')),
+            declarationKey(asCommand('["resolve","--type","BGM","--intent","upbeat lo-fi"]'))
         );
     });
 
@@ -753,10 +808,10 @@ describe("declarationKey", () => {
     // second clip was handed the first one's recording and then stamped as
     // served, which made it unfixable.
     it("tells two voices of the same line apart", () => {
-        const male = declarationKey({ type: "avatar", intent: "Hello", voice: "male" });
-        const female = declarationKey({ type: "avatar", intent: "Hello", voice: "female" });
+        const male = declarationKey(asCommand('["generate","--type","avatar","--photo","p.jpg","--script","Hello","--voice","male"]'));
+        const female = declarationKey(asCommand('["generate","--type","avatar","--photo","p.jpg","--script","Hello","--voice","female"]'));
         assert.notEqual(male, female);
-        assert.notEqual(male, declarationKey({ type: "avatar", intent: "Hello" }));
+        assert.notEqual(male, declarationKey(asCommand('["generate","--type","avatar","--photo","p.jpg","--script","Hello"]')));
     });
 });
 
@@ -766,8 +821,211 @@ describe("declarationKey", () => {
 describe("declarationKey, over two faces", () => {
     it("tells two photographs of the same line apart", () => {
         assert.notEqual(
-            declarationKey({ type: "avatar", intent: "Welcome", photo: "assets/upload-1.jpg" }),
-            declarationKey({ type: "avatar", intent: "Welcome", photo: "assets/upload-2.jpg" })
+            declarationKey(asCommand('["generate","--type","avatar","--script","Welcome","--photo","assets/upload-1.jpg"]')),
+            declarationKey(asCommand('["generate","--type","avatar","--script","Welcome","--photo","assets/upload-2.jpg"]'))
         );
+    });
+});
+
+// ── Phase 21b: the film carries the command ──────────────────────────────
+
+describe("a film that carries its own command", () => {
+    async function project(index: string) {
+        const dir = await mkdtemp(join(tmpdir(), "cmd-film-"));
+        await writeFile(join(dir, "index.html"), index, "utf8");
+        return dir;
+    }
+
+    it("reads a command and the flags no backend code mentions", () => {
+        const html =
+            `<video id="shot" data-start="0" data-duration="5" ` +
+            `data-media-args='["generate","--type","video","--first-frame","assets/plate.png","--seconds","5"]'></video>`;
+        const [d] = readDeclarations(html);
+        assert.equal(d.command.subverb, "generate");
+        assert.equal(d.type, "video");
+        assert.ok(d.command.args.includes("--first-frame"), "a capability with no Go code reaches the CLI");
+    });
+
+    it("says why a command cannot be read, instead of dropping the element", async () => {
+        // The defect this phase exists to remove. No CLI runs: this fails
+        // before anything is dispatched, and the film still gets its report.
+        const dir = await project(
+            `<div id="root"><audio id="s" data-media-args='["doctor"]'></audio></div>`
+        );
+        const out = await resolveProjectMedia(dir);
+        assert.equal(out.resolved, 0);
+        assert.equal(out.problems.length, 1, "exactly one problem, naming the element");
+        assert.match(out.problems[0], /^s: /);
+        assert.match(out.problems[0], /resolve or generate/);
+    });
+
+    it("reports an unreadable command even on a film with nothing else to do", async () => {
+        // There are no declarations and no caption tracks here, so the whole
+        // function used to return at the top. A problem found before that
+        // return has to survive it, or the one film that needs the report is
+        // the one that does not get it.
+        const dir = await project(`<div id="root"><img id="i" data-media-args='[not json' /></div>`);
+        const out = await resolveProjectMedia(dir);
+        assert.equal(out.problems.length, 1);
+        assert.match(out.problems[0], /^i: /);
+    });
+
+    it("leaves a served clip alone when its command has not changed", () => {
+        const args = '["resolve","--type","bgm","--intent","upbeat lo-fi"]';
+        const html =
+            `<audio id="score" src=".media/audio/a.mp3" data-media-resolved=".media/audio/a.mp3" ` +
+            `data-media-args='${args}' data-media-args-used='${args}'></audio>`;
+        assert.deepEqual(readDeclarations(html), []);
+    });
+
+    it("re-resolves a served clip whose command was EDITED", () => {
+        // ⚠️ The silent no-op, generalised. A clip counts as served when
+        // data-media-resolved agrees with its src, so changing the command on
+        // a clip that already had a file did nothing whatever — the same bug
+        // voiceChanged was written for, except it now applies to every flag.
+        const used = '["resolve","--type","bgm","--intent","upbeat lo-fi"]';
+        const asked = '["resolve","--type","bgm","--intent","slow piano, melancholy"]';
+        const html =
+            `<audio id="score" src=".media/audio/a.mp3" data-media-resolved=".media/audio/a.mp3" ` +
+            `data-media-args='${asked}' data-media-args-used='${used}'></audio>`;
+        const found = readDeclarations(html);
+        assert.equal(found.length, 1, "a changed command is a request again");
+        assert.equal(found[0].intent, "slow piano, melancholy");
+    });
+
+    it("does not call a clip stale for lacking an attribute that did not used to exist", () => {
+        // Every design made before data-media-args-used is in this state, and
+        // treating them as stale would re-generate — and re-charge for — work
+        // already paid for, on the next preview of a film nobody had touched.
+        const html =
+            `<video id="f" src=".media/video/avatar_001.mp4" data-media-resolved=".media/video/avatar_001.mp4" ` +
+            `data-media="avatar" data-media-photo="assets/u.jpg" data-media-intent="Hello"></video>`;
+        assert.deepEqual(readDeclarations(html), []);
+    });
+
+    it("treats two spellings of one command as one command", () => {
+        // A film re-saved with its JSON formatted differently has not changed
+        // its request, and must not pay again for the same music.
+        const used = '["resolve","--type","bgm","--intent","upbeat lo-fi"]';
+        const asked = '[ "resolve", "--type", "BGM", "--intent", "upbeat lo-fi" ]';
+        const html =
+            `<audio id="score" src="a.mp3" data-media-resolved="a.mp3" ` +
+            `data-media-args='${asked}' data-media-args-used='${used}'></audio>`;
+        assert.deepEqual(readDeclarations(html), [], "same request, already served");
+    });
+
+    it("gives two elements asking the same thing one file, and two asking differently two", () => {
+        const one = readDeclarations(
+            `<audio id="a" data-media-args='["resolve","--type","bgm","--intent","lo-fi"]'></audio>` +
+                `<audio id="b" data-media-args='["resolve","--type","bgm","--intent","lo-fi"]'></audio>`
+        );
+        assert.equal(one.length, 2);
+        assert.equal(one[0].key, one[1].key, "one purchase, two elements");
+
+        const two = readDeclarations(
+            `<audio id="a" data-media-args='["resolve","--type","bgm","--intent","lo-fi"]'></audio>` +
+                `<audio id="b" data-media-args='["resolve","--type","sfx","--intent","lo-fi"]'></audio>`
+        );
+        assert.notEqual(two[0].key, two[1].key);
+    });
+
+    it("still reads an old film, and reads it as the command it always meant", () => {
+        // The migration. Nothing in S3 is rewritten; the old attributes are
+        // translated once, here, and everything downstream sees a command.
+        const [d] = readDeclarations(
+            `<img id="hero" data-start="0" data-duration="3" data-media="image" ` +
+                `data-media-intent="cold brew over ice" />`
+        );
+        assert.deepEqual(d.command.args, ["resolve", "--type", "image", "--intent", "cold brew over ice"]);
+        assert.equal(d.type, "image");
+        assert.equal(d.intent, "cold brew over ice");
+    });
+
+    it("prefers the written command over the old attributes on the same element", () => {
+        // A film being migrated by hand, or one the model updated in place.
+        // The command is the newer and more specific statement of intent.
+        const [d] = readDeclarations(
+            `<audio id="s" data-media="bgm" data-media-intent="old words" ` +
+                `data-media-args='["resolve","--type","sfx","--intent","a soft whoosh"]'></audio>`
+        );
+        assert.equal(d.type, "sfx");
+        assert.equal(d.intent, "a soft whoosh");
+    });
+});
+
+// ── The cost refusal has to survive the trip to the studio ──────────────
+//
+// `priceGenerations` refuses the whole film before spending anything, which is
+// half of the standing entitlements rule. The other half is that the user is
+// TOLD — and the sentence travels as one entry in `problems`, which the
+// Firestore writer summarises. Summarised, "This film is missing 3 things it
+// asked for." is what the studio would show for a film that is missing
+// nothing and simply cost too much, and the figures the user needs would be
+// left in `previewFindings`, which the status line does not render.
+describe("the cost refusal reaching the studio", () => {
+    it("becomes the reason, not a counted finding", async () => {
+        const { COST_REFUSAL } = await import("./media");
+        const { mediaFailureReason } = await import("./firestore");
+
+        const cost =
+            `This film ${COST_REFUSAL} — its generations would cost 900 credits and 250 are left, ` +
+            `so none of them were made. Shorten a clip, ask for fewer, or top the wallet up. ` +
+            `Nothing has been charged.`;
+
+        // Alone.
+        assert.equal(mediaFailureReason([cost]), cost);
+        // And among the consequences of itself, which is the real shape: every
+        // clip it refused also reports.
+        assert.equal(
+            mediaFailureReason(["<video id=\"a\">: it was not made", cost, "<video id=\"b\">: it was not made"]),
+            cost,
+            "the cost sentence must win over the count"
+        );
+        // An ordinary list is untouched.
+        assert.ok(mediaFailureReason(["a: gone", "b: gone"]).includes("2 things"));
+        assert.ok(mediaFailureReason(["a: gone"]).includes("a: gone"));
+        });
+});
+
+// ── A voiceover is not bought from media-use, whichever way it is asked ──
+//
+// resolveProjectMedia intercepts `type === "voice"` and calls HeyGen's /v3 TTS
+// directly, so a voice declaration never reaches the branch that runs a
+// command — and must therefore never be priced. `generate --type voice` is a
+// command the model may well write: it is the CLI's own vocabulary for speech
+// and media-command.ts maps an output path for it. Priced, it would charge the
+// film for a call that never happens, and a `--plan` that could not answer
+// would DROP a line the TTS path would have spoken for free.
+//
+// Both the interception and the pricing exclusion key on the TYPE, so this
+// pins the one thing they share: that the type is read out of either spelling.
+describe("a voiceover's type, however the command asks for it", () => {
+    const film = (attr: string) =>
+        `<!DOCTYPE html><html><body><div id="root">` +
+        `<audio id="vo" ${attr} data-start="0" data-duration="4"></audio>` +
+        `</div></body></html>`;
+
+    it("is read from a generate command", () => {
+        const { declarations } = splitDeclarations(
+            film(`data-media-args='["generate","--type","voice","--script","Hello there"]'`)
+        );
+        assert.equal(declarations.length, 1);
+        assert.equal(declarations[0].type, "voice");
+        assert.equal(declarations[0].command.subverb, "generate");
+        assert.equal(declarations[0].intent, "Hello there", "the script is the words, for the TTS call");
+    });
+
+    it("is read from a resolve command", () => {
+        const { declarations } = splitDeclarations(
+            film(`data-media-args='["resolve","--type","voice","--intent","Hello there"]'`)
+        );
+        assert.equal(declarations[0].type, "voice");
+        assert.equal(declarations[0].intent, "Hello there");
+    });
+
+    it("is read from an old film's attributes", () => {
+        const { declarations } = splitDeclarations(film(`data-media="voice" data-media-intent="Hello there"`));
+        assert.equal(declarations[0].type, "voice");
+        assert.equal(declarations[0].intent, "Hello there");
     });
 });

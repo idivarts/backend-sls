@@ -180,7 +180,7 @@ func runWriteHyperframesProject(ctx context.Context, brandID, arguments string) 
 		clips = append(clips, trendlymodels.DesignClip{
 			ElementID: c.ElementID, Kind: c.Kind, TrackIndex: c.TrackIndex,
 			Authored: c.Authored, StartMs: c.StartMs, DurationMs: c.DurationMs,
-			Label: c.Label, Src: c.Src,
+			Label: c.Label, Src: c.Src, Pending: c.Pending,
 		})
 	}
 
@@ -458,20 +458,40 @@ func splitFamilies(value string) []string {
 	return out
 }
 
-// unresolvedMedia counts the elements that ask for media and have none.
+// unresolvedMedia counts what the film is still waiting for.
 //
-// A clip's Src is the file behind it. Empty, on a kind that is media,
-// means the project declared it and nothing has fetched it yet.
+// ⚠️ This used to spell the rule out here — a media kind with an empty Src —
+// and that copy of it was missing a case: a CAPTION TRACK. A caption-only
+// edit therefore queued no preparation at all, so the words were never built
+// and the model reported captions added, truthfully as far as it could tell,
+// over a film that showed none. The rule now lives on the clip itself, where
+// the parser can see the element's content as well as its attributes. See
+// hfproject.pendingClip.
 func unresolvedMedia(project *hfproject.Project) int {
 	n := 0
 	for _, c := range project.Clips {
-		switch c.Kind {
-		case hfproject.ClipMusic, hfproject.ClipVoice, hfproject.ClipSound,
-			hfproject.ClipImage, hfproject.ClipVideo:
-			if strings.TrimSpace(c.Src) == "" {
-				n++
-			}
+		if c.Pending || missingFile(c.Kind, c.Src) {
+			n++
 		}
 	}
 	return n
+}
+
+// missingFile is the pre-Phase-21b rule: a kind that needs a file, with no
+// file behind it.
+//
+// ⚠️ Pending OR the old rule, and the "or" is load-bearing. Pending is set
+// when a document is PARSED, so every clip already stored in Firestore — every
+// design that existed before this field did — carries false. Reading Pending
+// alone made this return 0 for all of them, which is to say it stopped
+// noticing unfetched media on every film that already exists. The Src test
+// still answers for media; Pending is what adds the caption track, which
+// nothing could see before because a caption track has no Src to be empty.
+func missingFile(kind, src string) bool {
+	switch kind {
+	case hfproject.ClipMusic, hfproject.ClipVoice, hfproject.ClipSound,
+		hfproject.ClipImage, hfproject.ClipVideo:
+		return strings.TrimSpace(src) == ""
+	}
+	return false
 }
