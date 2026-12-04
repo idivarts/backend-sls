@@ -371,14 +371,39 @@ function parseJson(stdout: string): unknown {
     }
 }
 
-function answer(res: CliResult, files: number | undefined, startedAt: number): VerbResponse {
-    const out = clip(res.stdout);
-    const err = clip(res.stderr);
+/**
+ * Take the work directory out of whatever the CLI said.
+ *
+ * ⚠️ The CLI reports many findings against an ABSOLUTE path, and the project
+ * lives in an mkdtemp directory that is deleted the moment this call returns.
+ * Left in, a `check` answer reads
+ *
+ *     /tmp/hfv-Qn1PCQbb/index.html:86:7  <audio id="bgm"> has src but no data-start
+ *
+ * — a path to a directory that no longer exists, on a machine the model has
+ * never seen. At best it is noise in the window; at worst the model goes
+ * looking for it, or repeats it to the user as though it meant something. The
+ * Batch gate already strips this (hyperframes.ts, `relativeToProject`), and a
+ * verb answer is read in exactly the same places.
+ *
+ * Measured leaks before this: `check --json` 2 in stdout and 1 in stderr,
+ * `lint` 3, `snapshot` 1.
+ */
+export function deScratch(text: string, workDir: string): string {
+    if (!text || !workDir) return text;
+    // Longest first: the trailing slash turns the absolute path into the
+    // project-relative one the model can actually act on.
+    return text.split(`${workDir}/`).join("").split(workDir).join("the project directory");
+}
+
+function answer(res: CliResult, files: number | undefined, startedAt: number, workDir: string): VerbResponse {
+    const out = clip(deScratch(res.stdout, workDir));
+    const err = clip(deScratch(res.stderr, workDir));
     // Parsed from the FULL stdout, but only sent when it fits the same cap —
     // otherwise the cap that protects the model's context window would apply to
     // `stdout` and be bypassed by the larger field beside it. Over the cap the
     // truncated text travels alone, which is still readable.
-    const parsed = out.truncated ? undefined : parseJson(res.stdout);
+    const parsed = out.truncated ? undefined : parseJson(deScratch(res.stdout, workDir));
     return {
         // ok means "the verb ran", not "the verb was happy". `check` exits 1
         // when it has findings, and a model told that call failed would retry
@@ -432,7 +457,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
         try {
             const res = await runHyperframes(workDir, args, { timeoutMs: 30_000 });
             say(`exit=${res.code}`);
-            return answer(res, undefined, startedAt);
+            return answer(res, undefined, startedAt, workDir);
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             say(`failed:${message}`);
@@ -472,7 +497,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
         // guess at. `check` is the slow one at ~9 s measured.
         const res = await runHyperframes(workDir, [verb, ...args], { timeoutMs: 45_000 });
         say(`exit=${res.code} files=${files}`);
-        return answer(res, files, startedAt);
+        return answer(res, files, startedAt, workDir);
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         say(`failed:${message}`);

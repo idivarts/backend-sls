@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, screenArg, screenVerb } from "./verbs";
+import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, screenArg, screenVerb } from "./verbs";
 
 test("the read-only verbs pass", () => {
     for (const verb of ALLOWED_VERBS) {
@@ -169,4 +169,32 @@ test("a verb that names something on Object.prototype still gets a sentence", ()
         const refused = screenVerb("timeline", [sub]);
         assert.equal(typeof refused, "string", `timeline ${sub} must be refused with a sentence`);
     }
+});
+
+// ⚠️ The CLI reports findings against ABSOLUTE paths inside the throwaway work
+// directory, which is deleted before the answer reaches the model. Measured
+// leaks before this was fixed: `check --json` 2 in stdout and 1 in stderr,
+// `lint` 3, `snapshot` 1. The Batch gate already strips this (hyperframes.ts
+// `relativeToProject`) and a verb answer is read in the same places — a path to
+// a directory that no longer exists is noise at best, and something for the
+// model to go looking for at worst.
+test("the work directory never reaches the answer", () => {
+    const dir = "/tmp/hfv-Qn1PCQbb3B4F";
+    const said =
+        `${dir}/index.html:86:7  <audio id="bgm"> has src but no data-start\n` +
+        `report saved to ${dir}/.hyperframes/artifacts/checks/abc.json\n` +
+        `project root: ${dir}`;
+    const cleaned = deScratch(said, dir);
+    assert.ok(!cleaned.includes(dir), `the work dir survived: ${cleaned}`);
+    // And what is left is the path the model can act on.
+    assert.ok(cleaned.includes("index.html:86:7"), cleaned);
+    assert.ok(cleaned.includes(".hyperframes/artifacts/checks/abc.json"), cleaned);
+    // A bare mention of the directory itself becomes words, not an empty string.
+    assert.ok(cleaned.includes("the project directory"), cleaned);
+});
+
+test("stripping is a no-op when there is nothing to strip", () => {
+    assert.equal(deScratch("timeline 10s", "/tmp/hfv-x"), "timeline 10s");
+    assert.equal(deScratch("", "/tmp/hfv-x"), "");
+    assert.equal(deScratch("anything", ""), "anything");
 });
