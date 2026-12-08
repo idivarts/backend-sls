@@ -309,9 +309,9 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 	// exit — including the ones that give up early, which are the runs whose
 	// cost is most surprising.
 	defer func() {
-		log.Printf("design %s/%s: authoring ran %s — %d model call(s), %d draft(s), %d token(s), $%.4f",
+		log.Printf("design %s/%s: authoring ran %s — %d model call(s), %d draft(s), %d model token(s), $%.4f = %d wallet token(s)",
 			brandID, designID, time.Since(started).Round(time.Second),
-			run.spent, run.drafts, run.tokens, run.cost)
+			run.spent, run.drafts, run.tokens, run.cost, run.wallet)
 	}()
 
 	for attempt := 1; ; attempt++ {
@@ -465,6 +465,8 @@ type authorRun struct {
 	spent  int
 	cost   float64
 	tokens int
+	// wallet is what the run charged the org, in wallet tokens. See step().
+	wallet int64
 }
 
 // persist validates a project the model wrote, stores it, and points the
@@ -564,10 +566,14 @@ func (a *authorRun) persist(ctx context.Context, files []hfproject.File, index s
 	// disappeared, Render became pressable, and the revision the user was
 	// looking at was replaced under them a minute later.
 	//
-	// So the status goes back to writing, carrying the draft number, which is
-	// what the app already renders as the attempt. converse marks the run
-	// done when it is actually done.
-	if merr := trendlymodels.MarkDesignRewriting(ctx, brandID, designID, a.drafts); merr != nil {
+	// So the status goes back to writing. The number it carries is the
+	// ATTEMPT, not the draft count: authorAttempt is one field, the app
+	// renders it as "attempt N of 2", and the first version of this passed
+	// a.drafts — so a run on its first attempt that had written six drafts
+	// told the user it was on attempt 6 of 2. The draft count is in the log,
+	// which is where it belongs. converse marks the run done when it is
+	// actually done.
+	if merr := trendlymodels.MarkDesignRewriting(ctx, brandID, designID, a.attempt); merr != nil {
 		log.Printf("design %s/%s: could not keep the design marked as writing: %v", brandID, designID, merr)
 	}
 
@@ -595,11 +601,17 @@ func (a *authorRun) persist(ctx context.Context, files []hfproject.File, index s
 	log.Printf("design %s/%s: attempt %d stored draft %d as revision %d (%d file(s), %dms)",
 		brandID, designID, a.attempt, a.drafts, rev, len(project.Files), project.DurationMs)
 
+	paths := make([]string, 0, len(project.Files))
+	for _, f := range project.Files {
+		paths = append(paths, f.Path)
+	}
+
 	return &authorDraft{
 		indexHTML:  index,
 		prefix:     prefix,
 		rev:        rev,
 		files:      len(project.Files),
+		paths:      paths,
 		durationMs: project.DurationMs,
 	}, "", false, nil
 }

@@ -2,9 +2,25 @@ package design
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/idivarts/backend-sls/pkg/hfproject"
 )
+
+// readSource reads a file of this package, for the handful of assertions that
+// are about the code rather than its behaviour — the ones where reaching the
+// behaviour would need S3, Firestore and a frontier model.
+func readSource(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(".", name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return string(b)
+}
 
 // The toolset is the phase: a writer and the three ways to ask Hyperframes
 // about Hyperframes. A model that cannot run `check` cannot repair its own
@@ -237,5 +253,123 @@ func TestAPartialReportStillRepairsWhatItDidFind(t *testing.T) {
 	}
 	if !strings.Contains(v.problems[0], "opaque element") {
 		t.Fatalf("the wrong finding survived: %v", v.problems)
+	}
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Regressions from the first real looping run on dev (2026-12-08).
+// ─────────────────────────────────────────────────────────────────────────
+
+// The one that mattered. answerWrite's success path returned the tool JSON
+// and a nil draft, so the project it had just stored was dropped on the floor:
+// every later hf_run saw no prefix, the verdict was never reached with a draft
+// and the gate this whole phase exists to run NEVER RAN on a tool-written
+// film. The plain-document path kept working, which is what hid it.
+//
+// There is no network in a unit test, so this asserts the shape rather than a
+// stored draft: the success branch is the only one that reports ok, and the
+// only one that must hand a draft back. A nil draft with ok:true is the bug.
+func TestTheWriteToolHandsTheStoredDraftBack(t *testing.T) {
+	// Every refusal answerWrite can produce without touching storage. Each
+	// one must report ok:false — if any of them said ok:true while returning
+	// no draft, the loop would believe a draft existed and never check one.
+	a := &authorRun{brandID: "b", designID: "d"}
+	for _, args := range []string{
+		`not json at all`,
+		`{"files":[]}`,
+		`{"files":[{"path":"scene.html","content":"<div/>"}]}`,
+		`{"files":[{"path":"index.html","content":"   "}]}`,
+	} {
+		out, draft := a.answerWrite(nil, args)
+		if draft != nil {
+			t.Fatalf("a refusal returned a draft for %q", args)
+		}
+		var res struct {
+			OK bool `json:"ok"`
+		}
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("refusal is not JSON for %q: %v", args, err)
+		}
+		if res.OK {
+			t.Fatalf("a refusal reported ok:true for %q — the loop would then\n"+
+				"believe a draft was stored and hand the model an empty prefix", args)
+		}
+	}
+	// And the source itself: the success return is `}), d`, not `}), nil`.
+	// Asserted on the text because reaching it needs S3 and Firestore, and a
+	// future edit that drops the draft again is exactly this bug returning.
+	src := readSource(t, "author_loop.go")
+	i := strings.Index(src, `"ok":         true,`)
+	if i < 0 {
+		t.Fatal("could not find the write tool's success result")
+	}
+	tail := src[i:]
+	if j := strings.Index(tail, "\n}"); j > 0 {
+		tail = tail[:j]
+	}
+	if !strings.Contains(tail, "}), d") {
+		t.Fatalf("the write tool's success path does not return the draft:\n%s", tail)
+	}
+}
+
+// prepare refuses a film that names a file nothing supplies, and the
+// Hyperframes check cannot see it — the kit's files are copied in after
+// authoring. So this has to be ours, computed where a fix costs one repair
+// instead of a whole second attempt.
+func TestAnAssetNobodySuppliesIsAFindingOfOurs(t *testing.T) {
+	kit := &brandKit{Files: []hfproject.File{{Path: "assets/logo.svg", Content: "<svg/>"}}}
+	up := &uploadSet{Files: []hfproject.File{{Path: "assets/upload-1.jpg", Content: "x"}}}
+
+	// The dev failure, exactly: a presenter invented as a filename.
+	d := &authorDraft{
+		indexHTML: `<img src="assets/presenter.png"><img src="assets/logo.svg">`,
+		paths:     []string{"index.html"},
+	}
+	got := unreachableAssets(d, kit, up)
+	// The accusation is the first clause; the rest of the message lists what
+	// IS available, so logo.svg is expected later in the text and must not be
+	// expected in the clause that says what is missing.
+	accusation, _, _ := strings.Cut(got, " — ")
+	if !strings.Contains(accusation, "assets/presenter.png") {
+		t.Fatalf("the unsuppliable asset was not named: %q", got)
+	}
+	if strings.Contains(accusation, "assets/logo.svg") {
+		t.Fatalf("a file the brand kit supplies was reported missing: %q", accusation)
+	}
+	// It has to say what IS available, or the repair is a guess — and name
+	// the one way to get a picture that is not a file: declare it as media.
+	for _, want := range []string{"assets/upload-1.jpg", "data-media"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the finding does not mention %q: %q", want, got)
+		}
+	}
+
+	// Everything reachable — the kit's, the user's, and a file the project
+	// writes itself — is silence.
+	ok := &authorDraft{
+		indexHTML: `<img src="assets/logo.svg"><img src="assets/upload-1.jpg"><img src="assets/own.png">`,
+		paths:     []string{"index.html", "assets/own.png"},
+	}
+	if got := unreachableAssets(ok, kit, up); got != "" {
+		t.Fatalf("a film referencing only files it has was refused: %q", got)
+	}
+	// No kit and no uploads is the common case for a brand with no design
+	// system; a film that references nothing must still pass.
+	if got := unreachableAssets(&authorDraft{indexHTML: "<div>no assets</div>"}, nil, nil); got != "" {
+		t.Fatalf("a film with no asset references was refused: %q", got)
+	}
+}
+
+// authorAttempt is one field and the app renders it as "attempt N of 2". The
+// first version of the status write passed the draft count into it, so a run
+// still on its first attempt reported attempt 6 of 2.
+func TestTheStatusWriteCarriesTheAttemptNotTheDraftCount(t *testing.T) {
+	src := readSource(t, "author.go")
+	if strings.Contains(src, "MarkDesignRewriting(ctx, brandID, designID, a.drafts)") {
+		t.Fatal("the draft count is being written into authorAttempt, which the app\n" +
+			"shows as 'attempt N of 2' — a first attempt would read as attempt 6 of 2")
+	}
+	if !strings.Contains(src, "MarkDesignRewriting(ctx, brandID, designID, a.attempt)") {
+		t.Fatal("the mid-run status write no longer carries the attempt number")
 	}
 }

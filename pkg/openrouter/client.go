@@ -184,6 +184,24 @@ type ChatRequest struct {
 	// ["image","text"] — the generated image comes back on the assistant
 	// message's Images field.
 	Modalities []string `json:"modalities,omitempty"`
+	// Usage asks OpenRouter for usage accounting. Set by ChatCompletion and
+	// ChatCompletionStream, never by a caller — see UsageAccounting.
+	Usage *UsageAccounting `json:"usage,omitempty"`
+}
+
+// UsageAccounting asks OpenRouter for usage accounting, which puts `cost` and
+// the `cost_details` breakdown on the response's usage object.
+//
+// Asked for explicitly because the billing of this product depends on that one
+// field, and an API default is not a contract. It is NOT, on its own, what
+// makes a call priced: measured against the live API on 2026-12-08, a
+// completion returns `cost` with or without this flag. What leaves `cost` at 0
+// is a model served through our own provider key — see pricing.go, which is
+// where that hole is actually closed. Setting it costs nothing on a
+// non-streamed call, and it is set in one place rather than left to twenty
+// call sites.
+type UsageAccounting struct {
+	Include bool `json:"include"`
 }
 
 // APIError is a non-2xx answer from OpenRouter, with the status kept separate
@@ -281,6 +299,7 @@ type StreamCallbacks struct {
 
 func ChatCompletion(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
 	req.Stream = false
+	req.Usage = &UsageAccounting{Include: true}
 	body, err := doRequest(ctx, "/chat/completions", req)
 	if err != nil {
 		return nil, err
@@ -291,11 +310,20 @@ func ChatCompletion(ctx context.Context, req ChatRequest) (*ChatResponse, error)
 	if err := json.NewDecoder(body).Decode(&resp); err != nil {
 		return nil, fmt.Errorf("decode openrouter response: %w", err)
 	}
+	// What this call cost, before any caller sees it. OpenRouter reports no
+	// cost at all for a model served through our own provider key, and every
+	// meter in the codebase reads this one field — see pricing.go.
+	// Both ids: the one the response names first, since OpenRouter resolves
+	// aliases and may route a request to a different variant than it was asked
+	// for — then the one we asked for, because a resolved name that is not
+	// itself listed in /models must not cost us the charge.
+	priceUsage(resp.Usage, resp.Model, req.Model)
 	return &resp, nil
 }
 
 func ChatCompletionStream(ctx context.Context, req ChatRequest, cb StreamCallbacks) error {
 	req.Stream = true
+	req.Usage = &UsageAccounting{Include: true}
 	body, err := doRequest(ctx, "/chat/completions", req)
 	if err != nil {
 		return err
@@ -376,6 +404,12 @@ func ChatCompletionStream(ctx context.Context, req ChatRequest, cb StreamCallbac
 		}
 	}
 	if cb.OnDone != nil {
+		// Same as the non-streamed path: the charge is filled in before the
+		// caller meters it. See pricing.go. Only the requested id here — the
+		// stream's chunks are not parsed for a model field — so an alias that
+		// is not itself listed in /models falls back to no charge, which is
+		// what happened everywhere before this existed.
+		priceUsage(usage, req.Model)
 		cb.OnDone(usage)
 	}
 	return nil

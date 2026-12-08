@@ -130,10 +130,13 @@ func writeProjectTool() openrouter.Tool {
 // anyone decides it is the film, and pointing the document at an unchecked
 // draft is how a broken film becomes the one the user sees.
 type authorDraft struct {
-	indexHTML  string
-	prefix     string
-	rev        int
-	files      int
+	indexHTML string
+	prefix    string
+	rev       int
+	files     int
+	// paths are the project's own file paths, needed to tell an assets/ ref
+	// the project supplies itself from one only the brand kit could supply.
+	paths      []string
 	durationMs int
 }
 
@@ -373,6 +376,12 @@ func (a *authorRun) step(ctx context.Context, msgs []openrouter.Message) (*openr
 	if resp.Usage != nil {
 		a.cost += resp.Usage.Cost
 		a.tokens += resp.Usage.TotalTokens
+		// What the user is actually charged, accumulated here so the run's
+		// price log reports the wallet figure rather than leaving whoever
+		// reads it to convert dollars in their head. The wallet is what the
+		// plan's allotment is denominated in, and a free plan's whole month
+		// is 200,000 of these.
+		a.wallet += trendlymodels.TokensForCost(resp.Usage.Cost)
 	}
 	return resp, nil
 }
@@ -451,6 +460,17 @@ func (a *authorRun) answerWrite(ctx context.Context, arguments string) (string, 
 		// whole so the next turn is a correction rather than a guess.
 		return jsonTool(map[string]any{"ok": false, "error": why}), nil
 	}
+	// ⚠️ `d` is returned, and that is the whole loop working or not.
+	//
+	// This line used to end `, nil` — the stored draft was thrown away at the
+	// moment it was stored. Measured on dev before the fix: a run whose model
+	// used the tool wrote six projects, and the gate never ran ONCE on any of
+	// them, because every hf_run saw an empty prefix and was told "nothing has
+	// been written for this film yet", and the verdict was never reached with
+	// a draft to verdict. The model's last turn was a complaint that its own
+	// writes could not be read back, and the job failed with a film in S3.
+	// The plain-document path kept working, which is why half the runs looked
+	// fine. A tool that stores a thing has to hand the thing back.
 	return jsonTool(map[string]any{
 		"ok":         true,
 		"files":      d.files,
@@ -458,7 +478,7 @@ func (a *authorRun) answerWrite(ctx context.Context, arguments string) (string, 
 		"revision":   d.rev,
 		"note": "Stored. Run `check` on it now — that is the gate this film has to pass. " +
 			"Media you declared has no file yet, so media_missing_src findings are expected and not yours to fix.",
-	}), nil
+	}), d
 }
 
 // verdict runs the gate on a draft and reads what it says.
@@ -476,6 +496,10 @@ func (a *authorRun) verdict(ctx context.Context, d *authorDraft) gateVerdict {
 	// by then a fix costs a whole second attempt.
 	var ours []string
 	if miss := unusedUploads(d.indexHTML, a.uploads); miss != "" {
+		ours = append(ours, miss)
+	}
+	// Cheaper than the gate and invisible to it — see unreachableAssets.
+	if miss := unreachableAssets(d, a.kit, a.uploads); miss != "" {
 		ours = append(ours, miss)
 	}
 
@@ -702,4 +726,79 @@ func jsonTool(v map[string]any) string {
 		return `{"ok":false,"error":"could not encode the answer"}`
 	}
 	return string(b)
+}
+
+// unreachableAssets names the assets/… paths a draft references that nothing
+// will ever put in the project directory.
+//
+// ⚠️ This is NOT something `check` can tell us, and that is the point. The
+// Hyperframes check runs inside the project directory, and at authoring time
+// the brand kit's files are not in it yet — prepare copies them in afterwards.
+// So the check cannot distinguish "assets/logo.svg, which the kit supplies" from
+// "assets/presenter.png, which nobody supplies", and it reports neither.
+// prepare then refuses the film for the second one, minutes later, and the only
+// way out is a whole second attempt at the full price of one.
+//
+// Measured on dev: the first real looping run wrote a presenter as
+// <img src="assets/presenter.png">, passed the in-job gate, and was refused by
+// prepare with "references assets/presenter.png and the brand kit has no such
+// file". Four drafts of work thrown away over a filename. Computing it here
+// costs nothing and turns that into one repair inside the same job.
+//
+// A reference is reachable when the project writes the file itself, the brand
+// kit supplies it, or the user's attachments do. Anything else is a finding.
+func unreachableAssets(d *authorDraft, kit *brandKit, up *uploadSet) string {
+	if d == nil {
+		return ""
+	}
+	have := map[string]bool{}
+	for _, p := range d.paths {
+		have[p] = true
+	}
+	if kit != nil {
+		for _, f := range kit.Files {
+			have[f.Path] = true
+		}
+	}
+	if up != nil {
+		for _, f := range up.Files {
+			have[f.Path] = true
+		}
+	}
+	var missing []string
+	for _, ref := range assetRefsIn(d.indexHTML) {
+		if !have[ref] {
+			missing = append(missing, ref)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	var supplies []string
+	if kit != nil {
+		for _, f := range kit.Files {
+			supplies = append(supplies, f.Path)
+		}
+	}
+	if up != nil {
+		for _, f := range up.Files {
+			supplies = append(supplies, f.Path)
+		}
+	}
+	had := "nothing under assets/ is available to this film"
+	if len(supplies) > 0 {
+		had = "the only files under assets/ this film has are " + strings.Join(supplies, ", ")
+	}
+	return fmt.Sprintf(
+		"This film references %s, and no such file exists or ever will — %s. "+
+			"A reference to a file that is not there is refused before the film "+
+			"renders, so this is not cosmetic. There is no way to add a picture by "+
+			"naming one: either use a file listed above, or declare the thing you "+
+			"wanted as media and let it be generated — a person who speaks is a "+
+			"<video data-media=\"avatar\" data-media-intent=\"their line\">, a "+
+			"photograph is an <img data-media=\"image\" data-media-intent=\"what it "+
+			"shows\">, and footage is a <video data-media=\"video\" "+
+			"data-media-intent=\"what happens\">. Fix the reference and keep "+
+			"everything else about the film as it is.",
+		strings.Join(missing, ", "), had)
 }
