@@ -95,7 +95,14 @@ func TestOurHalfOverridesTheirsByName(t *testing.T) {
 	for _, want := range []string{
 		"data-composition-src",          // their attribute, refused here
 		"WHERE THIS DEPLOYMENT DIFFERS", // and said to be an override
-		"even though the attribute reference above documents it",
+		"even though the renderer's own attribute reference documents it",
+		// ⚠️ Worded to be TRUE when nothing was quoted. The first draft said
+		// "the contract above", which in the degraded path pointed at nothing
+		// and told the model its overrides overrode a document that was not
+		// there. Asserted on a phrase that does not straddle a line break —
+		// the prompt is hard-wrapped prose, so an assertion spanning two
+		// lines fails on the wrap rather than on the meaning.
+		"which is where these overrides win",
 	} {
 		if !strings.Contains(AuthoringContract, want) {
 			t.Fatalf("our half no longer overrides theirs by name: missing %q", want)
@@ -173,5 +180,79 @@ func TestLiveTheInstalledPackageStillStatesItsContract(t *testing.T) {
 	again := RenderContract(ctx)
 	if again != got {
 		t.Fatal("the second call did not come from the cache")
+	}
+}
+
+// ── The cache ────────────────────────────────────────────────────────────
+// Found in review: the first version wrote every fetch result into the
+// cache, so a failed refetch replaced a good contract with "". The text is a
+// property of the installed image and cannot change while the container
+// lives, so a success is kept and a failure may only schedule a retry.
+
+func withFetch(t *testing.T, f func(context.Context) string) {
+	t.Helper()
+	prev := fetchContract
+	fetchContract = f
+	contractMu.Lock()
+	contractText, contractRetry = "", time.Time{}
+	contractMu.Unlock()
+	t.Cleanup(func() {
+		fetchContract = prev
+		contractMu.Lock()
+		contractText, contractRetry = "", time.Time{}
+		contractMu.Unlock()
+	})
+}
+
+func TestAFailureNeverDiscardsAContractAlreadyRead(t *testing.T) {
+	calls := 0
+	withFetch(t, func(context.Context) string {
+		calls++
+		if calls == 1 {
+			return "the real contract"
+		}
+		return "" // the worker is mid-deploy
+	})
+
+	if got := RenderContract(context.Background()); got != "the real contract" {
+		t.Fatalf("first read = %q", got)
+	}
+	// Every later call is served from the cache and never reaches the
+	// service at all — which is both the saving and the protection.
+	for i := 0; i < 3; i++ {
+		if got := RenderContract(context.Background()); got != "the real contract" {
+			t.Fatalf("call %d lost the contract: %q", i+2, got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("the service was asked %d times; a held contract cannot go stale", calls)
+	}
+}
+
+func TestAFailureHoldsOffButStillLetsALaterCallSucceed(t *testing.T) {
+	calls := 0
+	withFetch(t, func(context.Context) string {
+		calls++
+		if calls == 1 {
+			return ""
+		}
+		return "the real contract"
+	})
+
+	if got := RenderContract(context.Background()); got != "" {
+		t.Fatalf("a failed fetch should answer empty, got %q", got)
+	}
+	// Inside the hold-off window the service is not asked again: an
+	// authoring run must not spend 20 s on a door that was just shut.
+	if got := RenderContract(context.Background()); got != "" || calls != 1 {
+		t.Fatalf("the hold-off window was not honoured: %q after %d calls", got, calls)
+	}
+	// Past it, the real contract still arrives — the emptiness was never
+	// recorded as an answer.
+	contractMu.Lock()
+	contractRetry = time.Now().Add(-time.Second)
+	contractMu.Unlock()
+	if got := RenderContract(context.Background()); got != "the real contract" {
+		t.Fatalf("after the hold-off, got %q", got)
 	}
 }

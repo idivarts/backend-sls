@@ -58,15 +58,10 @@ import (
 // a slightly thinner prompt for no film at all.
 
 const (
-	// contractTTL is a retry window, not a freshness window. The installed
-	// version cannot change without a redeploy, so a container that has the
-	// text has the right text for as long as it lives; the TTL only decides
-	// how soon a container that FAILED to get it tries again.
-	contractTTL = 30 * time.Minute
-	// contractFailTTL is the shorter window after a failure — a cold verb
-	// container or a clash with a deploy should not cost this container the
-	// contract for half an hour.
-	contractFailTTL = 90 * time.Second
+	// contractRetryAfter is how long a container that FAILED to read the
+	// contract waits before trying again. There is no expiry for a SUCCESS:
+	// see the cache note on RenderContract.
+	contractRetryAfter = 90 * time.Second
 	// contractWait is how long assembly may take in total. Both calls are
 	// sub-second warm; this is sized for a cold verb container, the same
 	// problem the gate's 90 s wait exists for, except that here a timeout
@@ -76,35 +71,56 @@ const (
 )
 
 var (
-	contractMu     sync.Mutex
-	contractText   string
-	contractExpiry time.Time
+	contractMu    sync.Mutex
+	contractText  string
+	contractRetry time.Time
 )
 
 // RenderContract returns the renderer's own contract, or "" if it could not be
 // read. Safe to call on every authoring run: the answer is cached per
 // container.
+//
+// ── The cache keeps a success for ever and never lets a failure replace it ─
+// ⚠️ This started out as a TTL and that was wrong. The text is a property of
+// the package installed in the worker image, so it CANNOT change while this
+// container lives — only a deploy changes it, and a deploy replaces the
+// container. An expiry therefore buys nothing, and it costs something real:
+// the refetch it forces can fail (a worker deploy in flight, a throttle), and
+// the old code then wrote "" over a contract that was still perfectly correct.
+// Every authoring run in that container for the next 90 seconds would have
+// paid full price for a film written with no contract, with the right text
+// sitting in memory a moment earlier.
+//
+// So: once read, kept. A failure only schedules the next attempt.
 func RenderContract(ctx context.Context) string {
 	contractMu.Lock()
-	if time.Now().Before(contractExpiry) {
+	if contractText != "" || time.Now().Before(contractRetry) {
 		text := contractText
 		contractMu.Unlock()
 		return text
 	}
 	contractMu.Unlock()
 
-	text := fetchRenderContract(ctx)
+	text := fetchContract(ctx)
 
 	contractMu.Lock()
 	defer contractMu.Unlock()
-	contractText = text
 	if text == "" {
-		contractExpiry = time.Now().Add(contractFailTTL)
-	} else {
-		contractExpiry = time.Now().Add(contractTTL)
+		// Hold off, but do not record the emptiness as an answer: a later
+		// call in this container should still get the real contract once the
+		// service can serve it.
+		contractRetry = time.Now().Add(contractRetryAfter)
+		return ""
 	}
+	contractText = text
 	return text
 }
+
+// fetchContract is a var so a test can make the service succeed, fail, and
+// then succeed again — which is the only way to assert that a failure does
+// not discard an answer already held. Same reason as fetchPrices in
+// pkg/openrouter.
+var fetchContract = fetchRenderContract
 
 // fetchRenderContract asks the verb service for both halves at once.
 //
@@ -164,6 +180,12 @@ func askVerbText(ctx context.Context, req hfverbs.Request) string {
 		}
 		log.Printf("design: contract fetch %s/%s refused: %s", req.Mode, req.Verb, reason)
 		return ""
+	}
+	if res.Truncated {
+		// Latent today — the skills are 5–8 KiB against the worker's 32 KiB
+		// cap — but a contract cut mid-rule, ending in a sentence about
+		// truncation, is worth a line rather than a silent slice.
+		log.Printf("design: contract fetch %s/%s came back truncated", req.Mode, req.Verb)
 	}
 	return strings.TrimSpace(res.Stdout)
 }

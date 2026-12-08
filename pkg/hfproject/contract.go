@@ -76,21 +76,21 @@ package hfproject
 // AuthoringContract is the shape and the rules of a Hyperframes project.
 const AuthoringContract = `A Hyperframes project is rendered to MP4 by seeking a paused GSAP timeline frame by frame.
 
-WHERE THIS DEPLOYMENT DIFFERS FROM THE CONTRACT ABOVE. Everything above is the
-renderer's own, read from the version installed here, and it holds except where
-this section says otherwise. These are not preferences; each one is a measured
-failure of this deployment's render path.
+WHERE THIS DEPLOYMENT DIFFERS FROM STOCK HYPERFRAMES. The renderer's own
+contract holds except where this section overrides it — including where it is
+quoted above, which is where these overrides win. They are not preferences;
+each one is a measured failure of this deployment's render path.
 
 WRITE ONE FILE: index.html. Everything — styles, scenes, the timeline — lives in it.
 Do NOT create files under compositions/ and do NOT use data-composition-src,
-even though the attribute reference above documents it: a mounted
+even though the renderer's own attribute reference documents it: a mounted
 sub-composition does not render in this environment, and the film comes out as
 unstyled default-serif text in the corner of every frame. One document means one
 <head>, one script tag and one timeline, registered as window.__timelines["main"]
 on a root carrying data-composition-id="main".
 
 THE FILM'S SIZE IS GIVEN TO YOU below, per design, and is usually portrait.
-Ignore any default resolution named above.
+Ignore any default resolution named anywhere else.
 
 YOU CANNOT RUN THE CLI. No init, capture, snapshot, preview, render or
 catch-up — the only tools you have are the ones you were given, and media is
