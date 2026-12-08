@@ -250,32 +250,6 @@ const SWEEP_PREFIXES = ["hfv-", "hf-", "core."];
 const BROWSER_GPU_MODE = "software" as const;
 
 /**
- * Remove what earlier calls left loose in the temp root.
- *
- * ⚠️ This is the cure; `scratchDir` is the prevention. Measured on dev: after
- * ~40 verb calls on one warm container, every further call failed with
- * `ENOSPC: no space left on device` — permanently, while fresh containers
- * served the same request in 1.3 s. A Lambda container serves calls for hours
- * on a 2048 MB volume, so a user asking for `check` through an afternoon would
- * reach it without any unusual load at all.
- *
- * Redirecting the CLI's temp root stops new calls from leaking, but a container
- * ALREADY poisoned stays poisoned for its whole life, and that includes every
- * container warm at the moment this ships. So each run also clears the strays
- * it can recognise.
- *
- * ⚠️ It spares NOTHING, which is safe only because of where it is called: at
- * the very top of `runVerbs`, before any `mkdtemp`, so no directory of ours is
- * live when it runs. Do not move it later. `mkdtemp` is itself what fails with
- * ENOSPC on a full volume, so a sweep placed after it would never run on the
- * containers that need it — and it would then be deleting the project it is
- * about to read. Lambda runs one invocation per container at a time, so there
- * is no other call whose directories these could be.
- *
- * Failures are swallowed on purpose: a sweep that cannot run is not a reason
- * to refuse a verb.
- */
-/**
  * Delete this call's working directories, and never fail the call for it.
  *
  * ⚠️ This used to be a bare `await Promise.all([rm, rm])` in a `finally`,
@@ -303,6 +277,32 @@ async function discard(dirs: string[], say: (line: string) => void): Promise<voi
     );
 }
 
+/**
+ * Remove what earlier calls left loose in the temp root.
+ *
+ * ⚠️ This is the cure; `scratchDir` is the prevention. Measured on dev: after
+ * ~40 verb calls on one warm container, every further call failed with
+ * `ENOSPC: no space left on device` — permanently, while fresh containers
+ * served the same request in 1.3 s. A Lambda container serves calls for hours
+ * on a 2048 MB volume, so a user asking for `check` through an afternoon would
+ * reach it without any unusual load at all.
+ *
+ * Redirecting the CLI's temp root stops new calls from leaking, but a container
+ * ALREADY poisoned stays poisoned for its whole life, and that includes every
+ * container warm at the moment this ships. So each run also clears the strays
+ * it can recognise.
+ *
+ * ⚠️ It spares NOTHING, which is safe only because of where it is called: at
+ * the very top of `runVerbs`, before any `mkdtemp`, so no directory of ours is
+ * live when it runs. Do not move it later. `mkdtemp` is itself what fails with
+ * ENOSPC on a full volume, so a sweep placed after it would never run on the
+ * containers that need it — and it would then be deleting the project it is
+ * about to read. Lambda runs one invocation per container at a time, so there
+ * is no other call whose directories these could be.
+ *
+ * Failures are swallowed on purpose: a sweep that cannot run is not a reason
+ * to refuse a verb.
+ */
 export async function sweepStrays(root: string = tmpdir()): Promise<SweepResult> {
     const result: SweepResult = { removed: 0 };
     try {
@@ -760,7 +760,8 @@ export function skillDocPath(doc?: string): string | null {
 }
 
 /**
- * Read one of the installed package's SKILL.md files.
+ * Read one of the installed package's skill documents: a SKILL.md, or
+ * a markdown reference file beneath it such as references/mixing.md.
  *
  * ── Why this is a mode of this service and not a file in our repo ─────────
  * The authoring prompt used to carry a HAND-WRITTEN paraphrase of the

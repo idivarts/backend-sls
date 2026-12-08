@@ -361,7 +361,7 @@ func TestATrimmedDuckingBedReportsItsMixing(t *testing.T) {
 	if c.MediaStartMs != 2500 {
 		t.Errorf("trim point: want 2500ms, got %d", c.MediaStartMs)
 	}
-	if c.Volume != 0.8 {
+	if c.Volume == nil || *c.Volume != 0.8 {
 		t.Errorf("gain: want 0.8, got %v", c.Volume)
 	}
 	if c.FadeInMs != 500 || c.FadeOutMs != 1000 {
@@ -499,5 +499,46 @@ func TestTheRootCompositionIsStillNotAClip(t *testing.T) {
 		if c.ElementID == "root" {
 			t.Fatal("the composition wrapper was drawn as a clip")
 		}
+	}
+}
+
+// ⚠️ data-end is absolute, so inheriting a START without re-measuring the
+// length runs the clip past the end the film states. Caught in review of
+// this phase: the bar drew 3s→8s for a clip the film ends at 5s.
+func TestAnEndWithoutAStartKeepsTheEndTheFilmStates(t *testing.T) {
+	const doc = `<div id="root" data-composition-id="m" data-duration="12">
+	  <section id="s" data-scene="s" data-start="3" data-duration="6">
+	    <img id="pic" src="a.jpg" data-end="5" />
+	    <img id="daft" src="b.jpg" data-end="1" />
+	  </section>
+	</div>`
+	cs := Clips(doc)
+	if c, _ := byID(cs, "pic"); c.StartMs != 3000 || c.DurationMs != 2000 {
+		t.Errorf("pic: want 3000+2000 (ending at the stated 5s), got %d+%d (ends %d)",
+			c.StartMs, c.DurationMs, c.StartMs+c.DurationMs)
+	}
+	// Ends before the scene holding it begins. The film contradicts itself
+	// and that is not ours to resolve, so it is left exactly as written.
+	if c, _ := byID(cs, "daft"); c.StartMs != 0 || c.DurationMs != 1000 {
+		t.Errorf("daft: want it left as written at 0+1000, got %d+%d", c.StartMs, c.DurationMs)
+	}
+}
+
+// ⚠️ 0 is silence, not "unsaid". A float64 stored both as the same zero,
+// omitempty dropped both, and the app read a deliberate mute as full gain.
+func TestAnExplicitSilenceIsNotTheSameAsNoGainAtAll(t *testing.T) {
+	const doc = `<div id="root" data-composition-id="m" data-duration="9">
+	  <audio id="muted" src="a.wav" data-start="0" data-duration="9" data-volume="0"></audio>
+	  <audio id="unsaid" src="b.wav" data-start="0" data-duration="9"></audio>
+	</div>`
+	cs := Clips(doc)
+	muted, _ := byID(cs, "muted")
+	if muted.Volume == nil {
+		t.Error("an explicit data-volume=0 was reported as if the film said nothing")
+	} else if *muted.Volume != 0 {
+		t.Errorf("muted: want 0, got %v", *muted.Volume)
+	}
+	if unsaid, _ := byID(cs, "unsaid"); unsaid.Volume != nil {
+		t.Errorf("a clip with no data-volume should report nil, got %v", *unsaid.Volume)
 	}
 }

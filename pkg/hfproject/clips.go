@@ -77,10 +77,15 @@ type Clip struct {
 	MediaStartMs int `json:"mediaStartMs,omitempty" firestore:"mediaStartMs,omitempty"`
 
 	// Volume is `data-volume`: the clip's gain, where 1 is 0 dB, 0 is
-	// silence and the renderer boosts to 3.98 (+12 dB). Zero here means the
-	// film did not say, which is NOT the same as silence — so the app must
-	// read the omission as "1", and this is why it is omitempty.
-	Volume float64 `json:"volume,omitempty" firestore:"volume,omitempty"`
+	// silence and the renderer boosts to 3.98 (+12 dB).
+	//
+	// ⚠️ A POINTER because 0 is a real answer. The contract says plainly
+	// that `data-volume="0"` is silence, so a plain float64 would store an
+	// explicitly muted bed and a bed that never set a gain as the same
+	// zero — and `omitempty` would then drop both, leaving the app to read
+	// the deliberate mute as "unsaid" and draw it at full level. nil means
+	// the film did not say, which readers take as 1.
+	Volume *float64 `json:"volume,omitempty" firestore:"volume,omitempty"`
 
 	// FadeInMs and FadeOutMs are the clip-edge fades, `data-fade-in` and
 	// `data-fade-out`. Linear ramps anchored to this clip's own ends, which
@@ -93,7 +98,8 @@ type Clip struct {
 	// film has no lane on this clip.
 	//
 	// ⚠️ A SUMMARY, not the authority. The renderer allows 512 points a
-	// lane; this keeps at most maxLanePoints of them (see why there), so a
+	// lane; this keeps at most maxLanePointsPerClip of them, and
+	// maxLanePointsPerFilm across the film (see why at each), so a
 	// hand-drawn envelope is drawn approximately. Anything that needs the
 	// true shape reads the document.
 	VolumeLane []VolumePoint `json:"volumeLane,omitempty" firestore:"volumeLane,omitempty"`
@@ -628,19 +634,37 @@ func inherit(c *Clip, el hfedit.Element, scenes []sceneWindow) {
 	// not on the parsed values, because `data-start="0"` is a real answer
 	// and a zero that means "the film said zero" must not be overwritten.
 	saysStart := strings.TrimSpace(el.Attrs["data-start"]) != ""
-	saysLength := strings.TrimSpace(el.Attrs["data-duration"]) != "" ||
-		strings.TrimSpace(el.Attrs["data-end"]) != ""
-	if saysStart && saysLength {
+	saysDuration := strings.TrimSpace(el.Attrs["data-duration"]) != ""
+	saysEnd := strings.TrimSpace(el.Attrs["data-end"]) != ""
+	if saysStart && (saysDuration || saysEnd) {
 		return
 	}
 	scene := enclosing(scenes, el)
 	if scene == nil || scene.durationMs <= 0 {
 		return
 	}
+
+	// ⚠️ data-end is ABSOLUTE, so a clip that states its end and not its
+	// start has already had its length measured from zero by durationOf.
+	// Moving the start without re-measuring runs the bar past the end the
+	// film states — a scene at 3s holding `data-end="5"` drew 3s→8s.
+	if !saysStart && saysEnd && !saysDuration {
+		end := msOf(el.Attrs["data-end"])
+		if end <= scene.startMs {
+			// The film ends this clip before the scene holding it begins.
+			// Contradictory, and not ours to resolve: leave it as written
+			// rather than invent a window for it.
+			return
+		}
+		c.StartMs = scene.startMs
+		c.DurationMs = end - scene.startMs
+		return
+	}
+
 	if !saysStart {
 		c.StartMs = scene.startMs
 	}
-	if !saysLength {
+	if !saysDuration && !saysEnd {
 		// To the end of the scene, so a clip that states only its start
 		// still runs out with the scene rather than for the scene's whole
 		// length from a later beginning.
@@ -650,24 +674,23 @@ func inherit(c *Clip, el hfedit.Element, scenes []sceneWindow) {
 	}
 }
 
-// gainOf reads data-volume.
+// gainOf reads data-volume, or nil where the film does not say.
 //
-// Returned as 0 when the film says nothing, which readers must take as
-// "unset" rather than "silent" — the field is omitempty for that reason.
-// A negative value is nonsense and is dropped; the renderer's ceiling is
-// 3.98, and a number above it is kept as written rather than clamped here,
-// because this reports what the film says and the renderer is what decides
-// what it does.
-func gainOf(raw string) float64 {
+// nil rather than 0 because 0 is silence and the two must stay apart — see
+// Clip.Volume. A negative value is nonsense and reads as unsaid; the
+// renderer's ceiling is 3.98, and a number above it is kept as written
+// rather than clamped here, because this reports what the film says and
+// the renderer is what decides what to do with it.
+func gainOf(raw string) *float64 {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return 0
+		return nil
 	}
 	f, err := strconv.ParseFloat(raw, 64)
 	if err != nil || f < 0 {
-		return 0
+		return nil
 	}
-	return f
+	return &f
 }
 
 // automation is the shape of data-automation, as the renderer documents it.
