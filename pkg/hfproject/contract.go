@@ -268,6 +268,15 @@ this audio will be SILENT in renders".
 
 resolve --type is one of: image, icon, logo, bgm, sfx, voice. generate
 --type is one of: image, video, lipsync, avatar, cutout, voice, music.
+
+THE ELEMENT MUST MATCH THE --type, and this is checked only after the file has
+been made and paid for — then the whole film is refused with "<video id=...>
+src is an image, not a video". image, icon, logo and cutout make a still and
+belong on an <img>. video, lipsync and avatar make moving footage and belong
+on a <video>. bgm, sfx, voice and music make sound and belong on an <audio>.
+An <img class="clip"> is timed exactly like a <video>, with data-start and
+data-duration, so needing a still ON THE TIMELINE is not a reason to make it a
+<video> — that is the mistake this paragraph exists to stop.
 --intent (resolve) and --prompt or --script (generate) are what it should be,
 in plain words — the more specific, the better the result. For a logo, add
 --entity "<the brand>". A sound effect is resolve --type sfx, it answers
