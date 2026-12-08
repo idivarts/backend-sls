@@ -656,6 +656,17 @@ functions:
         Ref: RenderJobQueue
       VIDEO_RENDER_JOB_DEFINITION:
         Ref: RenderJobDefinition
+      # The Hyperframes verb service. The authoring job now runs `check` on
+      # its own draft before it hands the film on, and `timeline` is how the
+      # model confirms a caption track landed — both go through pkg/hfverbs,
+      # which reads this name.
+      #
+      # ⚠️ Without it the loop would still run and still report that it had
+      # checked: hfverbs answers ErrNotConfigured, the verdict comes back
+      # empty, and every draft would be accepted unexamined. The IAM grant for
+      # invoking it is already on the shared role (see the iamRoleStatements
+      # note above), so this variable is the whole wiring.
+      DESIGN_VERBS_FUNCTION: ${self:service}-${sls:stage}-design_verbs
     package:
       include:
         - 'service-account.json'

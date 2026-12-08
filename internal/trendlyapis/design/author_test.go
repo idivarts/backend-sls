@@ -197,9 +197,11 @@ func TestARewriteCarriesTheDocumentAndEveryFinding(t *testing.T) {
 	if !strings.Contains(got, "Keep the film it already is") {
 		t.Fatal("the rewrite prompt does not ask for a minimal change")
 	}
-	// And still asks for the same answer shape the parser expects.
-	if !strings.Contains(got, "complete corrected index.html") {
-		t.Fatal("the rewrite prompt does not ask for the whole document")
+	// And asks for the project through the tool, which is what the
+	// conversation stores. A rewrite that asks for a bare document would get
+	// one, and the loop would have nothing to run `check` against.
+	if !strings.Contains(got, "write_hyperframes_project") {
+		t.Fatal("the rewrite prompt does not ask for the project through the tool")
 	}
 }
 
@@ -292,18 +294,24 @@ func TestTheLoopCannotOutliveTheLambda(t *testing.T) {
 
 // Three versions all labelled with the same brief tell the user nothing about
 // why there are three.
+//
+// ⚠️ Counted in DRAFTS, not attempts. The conversation can store three
+// projects inside one attempt — a draft, a repair and a repair of the repair —
+// and labelling all three with the attempt number put the same word on all of
+// them. revisionNote is called by persist AFTER it has counted the draft, so
+// the first one sees drafts == 1.
 func TestARewriteSaysSoInTheRevisionList(t *testing.T) {
-	first := &authorRun{brief: "a 9s reel about cold brew", attempt: 1}
+	first := &authorRun{brief: "a 9s reel about cold brew", drafts: 1}
 	if got := first.revisionNote(); got != "a 9s reel about cold brew" {
 		t.Fatalf("the first version was labelled as a fix: %q", got)
 	}
-	second := &authorRun{brief: "a 9s reel about cold brew", attempt: 2}
-	if got := second.revisionNote(); !strings.HasPrefix(got, "Fix 1 ·") {
-		t.Fatalf("the first rewrite is not labelled as one: %q", got)
+	second := &authorRun{brief: "a 9s reel about cold brew", drafts: 2}
+	if got := second.revisionNote(); !strings.HasPrefix(got, "Draft 2 ·") {
+		t.Fatalf("the second draft is not labelled as one: %q", got)
 	}
-	third := &authorRun{brief: "a 9s reel about cold brew", attempt: 3}
-	if got := third.revisionNote(); !strings.HasPrefix(got, "Fix 2 ·") {
-		t.Fatalf("the second rewrite is not labelled as one: %q", got)
+	third := &authorRun{brief: "a 9s reel about cold brew", drafts: 3}
+	if got := third.revisionNote(); !strings.HasPrefix(got, "Draft 3 ·") {
+		t.Fatalf("the third draft is not labelled as one: %q", got)
 	}
 }
 

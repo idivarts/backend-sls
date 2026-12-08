@@ -39,78 +39,194 @@ const (
 
 // hyperframesVerbTools are appended to the studio chat's tools.
 func hyperframesVerbTools() []openrouter.Tool {
-	return []openrouter.Tool{
-		openrouter.NewFunctionTool(
-			toolHFHelp,
-			"Read the real help text for a Hyperframes command, from the exact "+
-				"version this backend runs.\n\n"+
-				"Use it BEFORE guessing at a flag, and whenever you are about to "+
-				"tell the user something is not possible. The renderer can do a "+
-				"great deal that nobody has written into these instructions — "+
-				"trimming media, nesting one composition inside another, ducking "+
-				"music under a voiceover, generating a shot from a first frame — "+
-				"and the help text is the only description of it that cannot be "+
-				"out of date.\n\n"+
-				"Pass no command to list every command there is. Asking about a "+
-				"command works even when you are not allowed to RUN it: that is "+
-				"how you find out which of them happen as background jobs "+
-				"instead.",
-			openrouter.ObjectSchema(map[string]any{
-				"command": openrouter.StringProp(
-					"The command to describe, e.g. \"timeline\", \"media-use\", " +
-						"\"transcribe\" — or a command and its subcommand, which is where " +
-						"the flags actually are: \"media-use generate\" lists every " +
-						"argument for making media, and the parent on its own lists only " +
-						"the subcommands. Omit to list every command there is."),
-			}, nil),
-		),
-		openrouter.NewFunctionTool(
-			toolHFDocs,
-			"Read a Hyperframes documentation topic, from the exact version this "+
-				"backend runs.\n\n"+
-				"\"data-attributes\" is the one that matters most: it is the "+
-				"authoritative list of every attribute a film can carry — timing, "+
-				"media, volume and fades, automation lanes, nested compositions — "+
-				"and it is more complete than the instructions you were given. "+
-				"Read it before writing a project if you are unsure what an "+
-				"attribute does.\n\n"+
-				"Pass no topic to list the topics.",
-			openrouter.ObjectSchema(map[string]any{
-				"topic": openrouter.StringProp(
-					"The topic, one word, e.g. \"data-attributes\". Omit to list them."),
-			}, nil),
-		),
-		openrouter.NewFunctionTool(
-			toolHFRun,
-			"Run one read-only Hyperframes command against a film and read what "+
-				"it says.\n\n"+
-				"This is how you find out what is TRUE about a film rather than "+
-				"what you intended. `check` runs the renderer's own gate — the "+
-				"same gate a render has to pass — and reports hidden text, "+
-				"unreadable contrast, silent audio and missing media. `timeline` "+
-				"prints the clips as they will actually play, which is how you "+
-				"confirm a caption track or a voiceover really landed instead of "+
-				"telling the user it did. `audio`, `info`, `compositions`, "+
-				"`measure` and `lint` answer the rest.\n\n"+
-				"⚠️ Run `check` after any substantial rewrite, before telling the "+
-				"user the film is ready. A non-zero exit code is not a failure of "+
-				"this tool — it means the command has findings, and the findings "+
-				"are the answer.\n\n"+
-				"Call hf_help first if you do not know a command's arguments. "+
-				"Commands that render or cost money are refused here and run as "+
-				"background jobs instead; the refusal says which.",
-			openrouter.ObjectSchema(map[string]any{
-				"designId": openrouter.StringProp("The film to run it against."),
-				"command": openrouter.StringProp(
-					"The command, one word, e.g. \"check\", \"timeline\", \"audio\"."),
-				"args": openrouter.ArrayProp(
-					"The command's arguments, one per entry, exactly as hf_help "+
-						"spells them — e.g. [\"--json\"], or [\"candidates\", "+
-						"\"--type\", \"bgm\"] for media-use. Omit for none.",
-					map[string]any{"type": "string"}),
-			}, []string{"designId", "command"}),
-		),
+	return []openrouter.Tool{hfHelpTool(), hfDocsTool(), hfRunTool(false)}
+}
+
+// VerbToolsForFilm is the same three tools for a caller that already knows
+// which film they run against — the async authoring job, which IS one film's
+// worth of work from its first message to its last.
+//
+// ⚠️ The difference is not cosmetic. In the chat the model names the design,
+// because the user can change the subject mid-conversation. In the authoring
+// job the design is the job, so a designId argument would be one more thing
+// for a model to get wrong — and getting it wrong means reading a DIFFERENT
+// film of the same brand and repairing this one against what it found there.
+func VerbToolsForFilm() []openrouter.Tool {
+	return []openrouter.Tool{hfHelpTool(), hfDocsTool(), hfRunTool(true)}
+}
+
+// The three descriptions are consts because there are now two builders each,
+// and a description that says "pass the design id" to one caller and not the
+// other is the kind of drift this phase exists to stop.
+const hfHelpDescription = "Read the real help text for a Hyperframes command, from the exact " +
+	"version this backend runs.\n\n" +
+	"Use it BEFORE guessing at a flag, and whenever you are about to " +
+	"tell the user something is not possible. The renderer can do a " +
+	"great deal that nobody has written into these instructions — " +
+	"trimming media, nesting one composition inside another, ducking " +
+	"music under a voiceover, generating a shot from a first frame — " +
+	"and the help text is the only description of it that cannot be " +
+	"out of date.\n\n" +
+	"Pass no command to list every command there is. Asking about a " +
+	"command works even when you are not allowed to RUN it: that is " +
+	"how you find out which of them happen as background jobs " +
+	"instead."
+
+const hfDocsDescription = "Read a Hyperframes documentation topic, from the exact version this " +
+	"backend runs.\n\n" +
+	"\"data-attributes\" is the one that matters most: it is the " +
+	"authoritative list of every attribute a film can carry — timing, " +
+	"media, volume and fades, automation lanes, nested compositions — " +
+	"and it is more complete than the instructions you were given. " +
+	"Read it before writing a project if you are unsure what an " +
+	"attribute does.\n\n" +
+	"Pass no topic to list the topics."
+
+const hfRunDescription = "Run one read-only Hyperframes command against a film and read what " +
+	"it says.\n\n" +
+	"This is how you find out what is TRUE about a film rather than " +
+	"what you intended. `check` runs the renderer's own gate — the " +
+	"same gate a render has to pass — and reports hidden text, " +
+	"unreadable contrast, silent audio and missing media. `timeline` " +
+	"prints the clips as they will actually play, which is how you " +
+	"confirm a caption track or a voiceover really landed instead of " +
+	"telling the user it did. `audio`, `info`, `compositions`, " +
+	"`measure` and `lint` answer the rest.\n\n" +
+	"⚠️ Run `check` after any substantial rewrite, before telling the " +
+	"user the film is ready. A non-zero exit code is not a failure of " +
+	"this tool — it means the command has findings, and the findings " +
+	"are the answer.\n\n" +
+	"Call hf_help first if you do not know a command's arguments. " +
+	"Commands that render or cost money are refused here and run as " +
+	"background jobs instead; the refusal says which."
+
+func hfHelpTool() openrouter.Tool {
+	return openrouter.NewFunctionTool(
+		toolHFHelp,
+		hfHelpDescription,
+		openrouter.ObjectSchema(map[string]any{
+			"command": openrouter.StringProp(
+				"The command to describe, e.g. \"timeline\", \"media-use\", " +
+					"\"transcribe\" — or a command and its subcommand, which is where " +
+					"the flags actually are: \"media-use generate\" lists every " +
+					"argument for making media, and the parent on its own lists only " +
+					"the subcommands. Omit to list every command there is."),
+		}, nil),
+	)
+}
+
+func hfDocsTool() openrouter.Tool {
+	return openrouter.NewFunctionTool(
+		toolHFDocs,
+		hfDocsDescription,
+		openrouter.ObjectSchema(map[string]any{
+			"topic": openrouter.StringProp(
+				"The topic, one word, e.g. \"data-attributes\". Omit to list them."),
+		}, nil),
+	)
+}
+
+// hfRunTool builds hf_run. scoped drops the designId argument for a caller
+// that has already fixed which film this is.
+func hfRunTool(scoped bool) openrouter.Tool {
+	props := map[string]any{
+		"command": openrouter.StringProp(
+			"The command, one word, e.g. \"check\", \"timeline\", \"audio\"."),
+		"args": openrouter.ArrayProp(
+			"The command's arguments, one per entry, exactly as hf_help "+
+				"spells them — e.g. [\"--json\"], or [\"candidates\", "+
+				"\"--type\", \"bgm\"] for media-use. Omit for none.",
+			map[string]any{"type": "string"}),
 	}
+	required := []string{"command"}
+	description := hfRunDescription
+	if scoped {
+		description += "\n\nIt runs against the film you are writing. You do not name " +
+			"the film and cannot reach another one."
+	} else {
+		props["designId"] = openrouter.StringProp("The film to run it against.")
+		required = []string{"designId", "command"}
+	}
+	return openrouter.NewFunctionTool(toolHFRun, description, openrouter.ObjectSchema(props, required))
+}
+
+// FilmRef is one film, already resolved by the caller: the design it is, and
+// the S3 prefix its current project lives under.
+//
+// ⚠️ The prefix is passed rather than read from the design document, because
+// the authoring job checks a draft it has JUST uploaded — and pointing the
+// document at a draft before the gate has looked at it is how a broken film
+// becomes the film the user sees.
+type FilmRef struct {
+	DesignID      string
+	ProjectPrefix string
+}
+
+// RunVerbToolForFilm answers hf_help, hf_docs and hf_run for a caller holding
+// a FilmRef. handled is false for any other tool name, so the caller can keep
+// its own tools in the same switch.
+func RunVerbToolForFilm(ctx context.Context, name, arguments string, film FilmRef) (string, bool) {
+	switch name {
+	case toolHFHelp:
+		return describeOrSay(ctx, hfverbs.ModeHelp, arguments), true
+	case toolHFDocs:
+		return describeOrSay(ctx, hfverbs.ModeDocs, arguments), true
+	case toolHFRun:
+		return runHFRunOn(ctx, film, arguments), true
+	}
+	return "", false
+}
+
+// describeOrSay is runHFSelfDescribe with its error turned into something the
+// model can read.
+//
+// ⚠️ The error is always nil today — both calls answer a failure as content,
+// on purpose — but dropping it would mean a future non-nil error reaching the
+// model as an EMPTY tool result, which reads as "the command printed nothing"
+// rather than as a failure.
+func describeOrSay(ctx context.Context, mode hfverbs.Mode, arguments string) string {
+	out, err := runHFSelfDescribe(ctx, mode, arguments)
+	if err != nil {
+		return hfErrorResult(err)
+	}
+	return out
+}
+
+// runHFRunOn is hf_run against a prefix the caller already holds. The model's
+// own designId, if it sent one anyway, is ignored.
+func runHFRunOn(ctx context.Context, film FilmRef, arguments string) string {
+	var a struct {
+		Command string   `json:"command"`
+		Verb    string   `json:"verb"`
+		Args    []string `json:"args"`
+	}
+	if err := json.Unmarshal([]byte(arguments), &a); err != nil {
+		return jsonResult(map[string]any{"ok": false, "error": "could not read the arguments"})
+	}
+	command := strings.TrimSpace(a.Command)
+	if command == "" {
+		command = strings.TrimSpace(a.Verb)
+	}
+	if command == "" {
+		return jsonResult(map[string]any{"ok": false, "error": "say which command to run"})
+	}
+	if film.ProjectPrefix == "" {
+		return jsonResult(map[string]any{
+			"ok":   true,
+			"note": "Nothing has been written for this film yet, so there is nothing to run a command against. Write the project first.",
+		})
+	}
+	res, err := hfverbs.Invoke(ctx, hfverbs.Request{
+		Mode:          hfverbs.ModeRun,
+		Verb:          command,
+		Args:          a.Args,
+		ProjectPrefix: film.ProjectPrefix,
+		DesignID:      film.DesignID,
+	})
+	if err != nil {
+		return hfErrorResult(err)
+	}
+	return hfResult(res)
 }
 
 // dispatchHyperframesVerbTool answers the three verb tools.
