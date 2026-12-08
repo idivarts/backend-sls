@@ -50,7 +50,7 @@
  */
 import { mkdtemp, readdir, readFile, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 
 import { BANNED_FLAGS, screenArg } from "./cli-args";
 import { hyperframesEnv, hyperframesRoot, runHyperframes, type CliResult } from "./hyperframes";
@@ -275,6 +275,34 @@ const BROWSER_GPU_MODE = "software" as const;
  * Failures are swallowed on purpose: a sweep that cannot run is not a reason
  * to refuse a verb.
  */
+/**
+ * Delete this call's working directories, and never fail the call for it.
+ *
+ * ⚠️ This used to be a bare `await Promise.all([rm, rm])` in a `finally`,
+ * and a throw in a `finally` REPLACES the value the function was about to
+ * return. So a `docs` read that had already produced its text came back to
+ * the caller as `ENOTEMPTY: directory not empty, rmdir '/tmp/hfv-scratch-…'`
+ * — the answer thrown away by the tidying up after it. Seen on dev: the same
+ * call failed, then succeeded unchanged on a cold container.
+ *
+ * `rm` with `force: true` still throws ENOTEMPTY when something writes into
+ * the tree while it is being walked, which on a warm container is exactly
+ * what a Chromium profile left behind by the previous invocation does. The
+ * directory is not leaked: `sweepStrays` removes it at the head of the next
+ * call, which is what that function is for.
+ */
+async function discard(dirs: string[], say: (line: string) => void): Promise<void> {
+    await Promise.all(
+        dirs.map(async (dir) => {
+            try {
+                await rm(dir, { recursive: true, force: true });
+            } catch (err) {
+                say(`cleanup-failed:${err instanceof Error ? err.message : String(err)}`);
+            }
+        })
+    );
+}
+
 export async function sweepStrays(root: string = tmpdir()): Promise<SweepResult> {
     const result: SweepResult = { removed: 0 };
     try {
@@ -705,6 +733,33 @@ export function helpArgs(
 export const ALLOWED_SKILLS: ReadonlySet<string> = new Set(["hyperframes", "hyperframes-cli", "media-use"]);
 
 /**
+ * The document of a skill to read, relative to the skill's own directory.
+ *
+ * `undefined` means SKILL.md, which is what every caller wanted until the
+ * timeline needed `media-use/references/mixing.md` — the automation-lane
+ * spec is documented there and nowhere else, so a parser written without it
+ * is a guess at someone else's format.
+ *
+ * Returns null for anything that is not a plain markdown file beneath the
+ * skill: no absolute paths, no "..", no backslashes, nothing without a .md
+ * suffix. This is the allow-list half; `readSkill` also checks the resolved
+ * path, because a string test alone cannot see a symlink.
+ */
+export function skillDocPath(doc?: string): string | null {
+    const want = (doc ?? "").trim();
+    if (want === "") return "SKILL.md";
+    if (!want.toLowerCase().endsWith(".md")) return null;
+    if (want.includes("\\") || want.startsWith("/") || want.startsWith("~")) return null;
+    // Every segment must be an ordinary name. "." and ".." are both out: one
+    // is pointless and the other is the whole attack.
+    const parts = want.split("/");
+    for (const part of parts) {
+        if (part === "" || part === "." || part === "..") return null;
+    }
+    return parts.join("/");
+}
+
+/**
  * Read one of the installed package's SKILL.md files.
  *
  * ── Why this is a mode of this service and not a file in our repo ─────────
@@ -723,7 +778,7 @@ export const ALLOWED_SKILLS: ReadonlySet<string> = new Set(["hyperframes", "hype
  * this image it would write to a $HOME nothing reads. The files below ship
  * inside the npm package already.
  */
-export async function readSkill(name: string): Promise<VerbResponse> {
+export async function readSkill(name: string, doc?: string): Promise<VerbResponse> {
     const skill = (name ?? "").trim();
     if (!ALLOWED_SKILLS.has(skill)) {
         return {
@@ -733,19 +788,38 @@ export async function readSkill(name: string): Promise<VerbResponse> {
                 `Ask for one of: ${[...ALLOWED_SKILLS].join(", ")}.`,
         };
     }
-    const path = join(hyperframesRoot(), "dist", "skills", skill, "SKILL.md");
+    const root = join(hyperframesRoot(), "dist", "skills", skill);
+    const rel = skillDocPath(doc);
+    if (rel === null) {
+        return {
+            ok: false,
+            refused:
+                `"${doc}" is not a document of the ${skill} skill. ` +
+                `Ask for SKILL.md, or a markdown file beneath it such as references/mixing.md.`,
+        };
+    }
+    // ⚠️ Checked on the RESOLVED path, not on the string. `skillDocPath`
+    // already refuses the obvious spellings, but the only claim worth making
+    // is about the path that will actually be opened — a symlink inside the
+    // package, or a separator this code did not think of, is caught here and
+    // nowhere else.
+    const path = resolve(root, rel);
+    if (path !== root && !path.startsWith(root + sep)) {
+        return { ok: false, refused: `"${doc}" resolves outside the ${skill} skill.` };
+    }
     try {
         const text = await readFile(path, "utf8");
         const { text: out, truncated } = clip(text);
         return { ok: true, exitCode: 0, stdout: out, truncated };
     } catch (err) {
         // The installed layout changed under us — a version bump moved or
-        // dropped dist/skills. Said plainly, because the caller's fallback
+        // dropped dist/skills — or the caller asked for a reference file this
+        // version does not carry. Said plainly, because the caller's fallback
         // depends on telling this apart from "the service is unreachable".
         return {
             ok: false,
             error:
-                `the installed hyperframes package has no ${skill} skill at dist/skills/${skill}/SKILL.md ` +
+                `the installed hyperframes package has no ${rel} for the ${skill} skill ` +
                 `(${err instanceof Error ? err.message : String(err)})`,
         };
     }
@@ -767,7 +841,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     // the authoring prompt is exactly the thing that must not fail on a
     // disk-space problem somewhere else in the service.
     if (event.mode === "skill") {
-        const res = await readSkill(event.verb ?? "");
+        const res = await readSkill(event.verb ?? "", event.args?.[0]);
         say(res.ok ? `skill=${event.verb} chars=${res.stdout?.length ?? 0}` : `skill=${event.verb} ${res.refused ?? res.error}`);
         return { ...res, durationMs: Date.now() - startedAt };
     }
@@ -826,10 +900,7 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
             say(`failed:${message}`);
             return { ok: false, error: message };
         } finally {
-            await Promise.all([
-                rm(workDir, { recursive: true, force: true }),
-                rm(scratchDir, { recursive: true, force: true }),
-            ]);
+            await discard([workDir, scratchDir], say);
         }
     }
 
@@ -902,9 +973,6 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
         say(`failed:${message}`);
         return { ok: false, error: message };
     } finally {
-        await Promise.all([
-            rm(workDir, { recursive: true, force: true }),
-            rm(scratchDir, { recursive: true, force: true }),
-        ]);
+        await discard([workDir, scratchDir], say);
     }
 }

@@ -130,7 +130,9 @@ func hfDocsTool() openrouter.Tool {
 			"topic": openrouter.StringProp(
 				"The topic, one word, e.g. \"data-attributes\" — or a skill name: " +
 					"\"hyperframes\", \"hyperframes-cli\", \"media-use\". " +
-					"Omit to list the doc topics."),
+					"A skill's own reference file is the skill, a slash and the path it " +
+					"gives, e.g. \"media-use/references/mixing.md\" for ducking, gain " +
+					"envelopes and fades. Omit to list the doc topics."),
 		}, nil),
 	)
 }
@@ -286,15 +288,48 @@ func runHFSelfDescribe(ctx context.Context, mode hfverbs.Mode, arguments string)
 	// and a tool per answer shape is how a tool list stops being read. The
 	// worker refuses an unknown name in either mode with a sentence, so a
 	// guess costs one turn and teaches the model the real list.
-	if mode == hfverbs.ModeDocs && hyperframesSkills[subject] {
-		mode = hfverbs.ModeSkill
+	var docPath string
+	if mode == hfverbs.ModeDocs {
+		mode, subject, docPath = docsTarget(subject)
 	}
 
-	res, err := hfverbs.Invoke(ctx, hfverbs.Request{Mode: mode, Verb: subject})
+	req := hfverbs.Request{Mode: mode, Verb: subject}
+	if docPath != "" {
+		req.Args = []string{docPath}
+	}
+	res, err := hfverbs.Invoke(ctx, req)
 	if err != nil {
 		return hfErrorResult(err), nil
 	}
 	return hfResult(res), nil
+}
+
+// docsTarget decides what a doc subject actually asks for.
+//
+// Three answers, and the third is why this is a function:
+//
+//   - a doc topic ("data-attributes") → the docs mode, unchanged;
+//   - a skill name ("media-use") → that skill's SKILL.md;
+//   - a skill AND one of its documents ("media-use/references/mixing.md")
+//     → that file.
+//
+// The reference files are where the detail lives. The data-attributes page
+// names the automation lane and then sends the reader to
+// references/mixing.md for its shape — so a model that can reach the first
+// and not the second has been told an answer exists and cannot read it,
+// which is worse than not mentioning it.
+//
+// A slash with an unknown prefix is left alone rather than guessed at: the
+// worker refuses it with a sentence naming the real list, which costs one
+// turn and teaches the model more than a silent rewrite would.
+func docsTarget(subject string) (hfverbs.Mode, string, string) {
+	if name, doc, hasDoc := strings.Cut(subject, "/"); hasDoc && hyperframesSkills[name] {
+		return hfverbs.ModeSkill, name, doc
+	}
+	if hyperframesSkills[subject] {
+		return hfverbs.ModeSkill, subject, ""
+	}
+	return hfverbs.ModeDocs, subject, ""
 }
 
 // hyperframesSkills are the SKILL.md files the installed package ships.

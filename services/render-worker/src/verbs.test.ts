@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { ALLOWED_MEDIA_USE, ALLOWED_SKILLS, ALLOWED_VERBS, deScratch, helpArgs, readSkill, runVerbs, screenArg, screenVerb, sweepStrays, verbTimeoutMs, withBudget } from "./verbs";
+import { ALLOWED_MEDIA_USE, ALLOWED_SKILLS, ALLOWED_VERBS, deScratch, helpArgs, readSkill, runVerbs, skillDocPath, screenArg, screenVerb, sweepStrays, verbTimeoutMs, withBudget } from "./verbs";
 
 test("the read-only verbs pass", () => {
     for (const verb of ALLOWED_VERBS) {
@@ -409,6 +409,53 @@ test("every allowlisted skill is actually installed", async () => {
         const res = await readSkill(name);
         assert.equal(res.ok, true, `${name}: ${res.refused ?? res.error}`);
         assert.ok((res.stdout ?? "").length > 500, `${name} is suspiciously short`);
+    }
+});
+
+test("a skill's reference files are readable, which is why the argument exists", async () => {
+    // Phase 21e: the data-automation envelope — what makes a bed duck under
+    // a voiceover — is specified in this file and nowhere else. A parser
+    // written without it is a guess at someone else's format, so a version
+    // bump that moves or drops it has to fail here.
+    const res = await readSkill("media-use", "references/mixing.md");
+    assert.equal(res.ok, true, res.refused ?? res.error);
+    assert.match(res.stdout ?? "", /data-automation/);
+    assert.match(res.stdout ?? "", /"target"|target` is/);
+});
+
+test("no argument still means SKILL.md", async () => {
+    const bare = await readSkill("media-use");
+    const explicit = await readSkill("media-use", "SKILL.md");
+    assert.equal(bare.ok, true, bare.refused ?? bare.error);
+    assert.equal(explicit.stdout, bare.stdout);
+});
+
+test("a document path that leaves the skill, or is not markdown, is refused", async () => {
+    for (const doc of [
+        "../../../etc/passwd",
+        "../hyperframes/SKILL.md",
+        "references/../../package.json",
+        "/etc/passwd.md",
+        "~/secrets.md",
+        "references\\mixing.md",
+        "references/mixing.txt",
+        "package.json",
+    ]) {
+        const res = await readSkill("media-use", doc);
+        assert.equal(res.ok, false, `${doc} should not be readable`);
+        // Refused, not errored: the caller treats the two differently, and a
+        // traversal attempt answered with ENOENT would read as a bad install.
+        assert.ok(res.refused, `${doc} was answered with an error, not a refusal`);
+    }
+});
+
+test("skillDocPath keeps the plain cases and drops every escape", () => {
+    assert.equal(skillDocPath(undefined), "SKILL.md");
+    assert.equal(skillDocPath("  "), "SKILL.md");
+    assert.equal(skillDocPath("references/mixing.md"), "references/mixing.md");
+    assert.equal(skillDocPath("SKILL.MD"), "SKILL.MD");
+    for (const bad of ["..", "a/../b.md", "./a.md", "/a.md", "a//b.md", "a.txt", "~/a.md", "a\\b.md"]) {
+        assert.equal(skillDocPath(bad), null, `${bad} should be refused`);
     }
 });
 
