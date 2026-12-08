@@ -972,6 +972,13 @@ what you leave behind is the film. Work in this order:
   3. Fix what it reported, store the project again, and check again.
   4. Answer with ONE short sentence saying what you made. That ends the run.
 
+WRITE IT ONCE, THEN CHECK IT. A rewrite nobody asked for costs as much as the
+draft did, and until check has run, nothing has refused anything — so a second
+draft before the first check is money spent to replace a film that may well
+have been fine. Measured: a run that wrote three drafts before checking any of
+them spent its whole allowance on itself and had nothing left to fix the one
+problem the gate did find. Store, check, and fix what comes back.
+
 hf_run also has "timeline", which prints the clips as they will really play.
 Run it before you believe a caption track or a voiceover landed — a container
 nothing will ever fill looks exactly like one that works, in the document.
