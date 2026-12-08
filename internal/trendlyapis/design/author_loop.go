@@ -1,0 +1,670 @@
+package design
+
+// The authoring conversation.
+//
+// ── What replaced the single completion ───────────────────────────────────
+// Until this, authoring was one model call: a prompt in, a document out, and
+// the first thing that ever looked at the film was the gate in the render
+// worker — minutes later, after the media had been paid for, with the user
+// watching. Half the designs written against a real brief came back refused,
+// and the two worst failures were both things the model could have seen for
+// itself:
+//
+//   • "Text is hidden beneath an opaque element." A z-index the model could
+//     have measured in ten free seconds reached the user as a broken film.
+//   • "I added captions" over a container nothing will ever fill. `timeline`
+//     prints the clips as they will really play; nothing was reading it.
+//
+// So the job hands the model the loop the chat has had all along: write the
+// project, run the renderer's own commands against it, read what they say,
+// write it again. The expensive part of authoring is the media and the
+// render, and both happen AFTER this; a repair inside the conversation costs
+// one completion and nothing else.
+//
+// ── Why the gate is also run by us, not only by the model ─────────────────
+// A model told to check its work sometimes says it did. The loop therefore
+// runs `check` itself when the model stops, and pushes the findings back as
+// another turn — so a lazy run is repaired exactly like a diligent one, and
+// "the film is ready" is a measurement rather than a claim.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
+	"github.com/idivarts/backend-sls/internal/trendlyapis/ai"
+	"github.com/idivarts/backend-sls/pkg/hfproject"
+	"github.com/idivarts/backend-sls/pkg/mysentry"
+	"github.com/idivarts/backend-sls/pkg/openrouter"
+)
+
+const (
+	// maxAuthorSteps caps the model calls ONE attempt may make.
+	//
+	// Not a cost limit — the budget is, and at roughly 90 seconds a draft it
+	// bites first: twelve minutes of run, minus a preparation and its poll,
+	// is about six steps. This is the belt for a model that calls hf_help in
+	// a circle.
+	//
+	// Ten rather than eight because a diligent run spends a step on each of
+	// its own answers: write, check, "done", repair, check, "done", repair,
+	// check, "done" is nine before the loop has refused anything twice.
+	maxAuthorSteps = 10
+
+	// maxAuthorRepairs is how many times this job pushes the gate's findings
+	// back at the model inside one attempt.
+	//
+	// Two, because of what the whole run has to fit inside. A draft is around
+	// 90 seconds of frontier model, a check is ten free seconds, and the outer
+	// loop still needs a preparation (70s) and its poll (up to 4 minutes)
+	// inside authorLoopBudget. Three repairs plus a second attempt does not
+	// fit, and a run killed by the Lambda leaves the design at "writing" with
+	// nobody working on it.
+	maxAuthorRepairs = 2
+)
+
+// gateWait caps one call to the verb service.
+//
+// The service's own Lambda timeout is 60s and `check --json` measured 8.9s on
+// a real dev revision, so this is the outer bound rather than the expected
+// cost: it exists so a service that never answers costs this run ninety
+// seconds instead of the whole budget.
+const gateWait = 90 * time.Second
+
+const toolWriteProject = "write_hyperframes_project"
+
+// authorTools is the authoring job's toolset: the project writer, plus the
+// three self-describing Hyperframes tools scoped to this one film.
+//
+// Deliberately the SAME tool name and shape the studio chat uses, so a model
+// that has written a project in a chat writes one here the same way — but
+// without designId, because the design is the job (see ai.VerbToolsForFilm).
+func authorTools() []openrouter.Tool {
+	return append([]openrouter.Tool{writeProjectTool()}, ai.VerbToolsForFilm()...)
+}
+
+// writeProjectTool's description is deliberately SHORT.
+//
+// ⚠️ The contract (hfproject.AuthoringContract) is 20-odd KB and it is already
+// in this run's system prompt. The chat's copy of this tool carries it in the
+// description because a chat has no authoring system prompt; carrying it in
+// both here would put the whole contract in the window twice, on every step of
+// a loop that can run eight of them.
+func writeProjectTool() openrouter.Tool {
+	return openrouter.NewFunctionTool(
+		toolWriteProject,
+		"Write the film: every file of the Hyperframes project, against the "+
+			"contract in your instructions. Call it again to replace what you "+
+			"wrote — each call is a revision, and the answer tells you what the "+
+			"project it stored actually contains.",
+		openrouter.ObjectSchema(map[string]any{
+			"files": map[string]any{
+				"type":        "array",
+				"description": "Every file of the project. Must include index.html.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{
+							"type":        "string",
+							"description": "Relative path, e.g. index.html or compositions/hook.html.",
+						},
+						"content": map[string]any{"type": "string"},
+					},
+					"required": []string{"path", "content"},
+				},
+			},
+		}, []string{"files"}),
+	)
+}
+
+// authorDraft is a project this attempt has written and stored.
+//
+// prefix is what the verb service reads to check it. It is carried here rather
+// than read back off the design document because the two are not the same
+// thing at the moment it matters: a draft is uploaded and checked BEFORE
+// anyone decides it is the film, and pointing the document at an unchecked
+// draft is how a broken film becomes the one the user sees.
+type authorDraft struct {
+	indexHTML  string
+	prefix     string
+	rev        int
+	files      int
+	durationMs int
+}
+
+// converse runs one attempt: a bounded tool loop that ends with a project
+// this job is willing to prepare.
+//
+// Returns the model's own index.html, before the brand kit's CSS was injected
+// into it — the same contract the single completion had, because that is what
+// a rewrite is fed on the next attempt.
+func (a *authorRun) converse(ctx context.Context) (string, error) {
+	msgs := []openrouter.Message{
+		{Role: "system", Content: hyperframesAuthoringSystemPrompt(a.design, a.kit, a.uploads)},
+		{Role: "user", Content: a.userMessage()},
+	}
+
+	var draft *authorDraft
+	repairs := 0
+	// Set once per attempt, for the message that ends the run empty-handed.
+	stopped := ""
+
+	for step := 1; step <= maxAuthorSteps; step++ {
+		a.remaining = a.left()
+		if a.remaining < minGenerationTime {
+			stopped = fmt.Sprintf("%s left of the budget at step %d, not enough for another call",
+				a.remaining.Round(time.Second), step)
+			break
+		}
+		// ⚠️ Priced per CALL, and this loop makes several. The request gated
+		// the first one; nothing has gated the fourth. A wallet emptied by the
+		// draft that just ran must not be overdrawn by its repair, so the
+		// balance is read before every step rather than once per attempt.
+		if a.orgID != "" && trendlymodels.TokensExhausted(a.orgID) {
+			stopped = fmt.Sprintf("the wallet ran out at step %d", step)
+			break
+		}
+
+		resp, err := a.step(ctx, msgs)
+		if err != nil {
+			if draft != nil {
+				// A film in hand beats a sentence. The call that failed was a
+				// repair or a question, not the draft.
+				log.Printf("design %s/%s: step %d failed with a draft already written (%v); keeping it",
+					a.brandID, a.designID, step, err)
+				return draft.indexHTML, nil
+			}
+			reason := "The model did not answer."
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = "Writing this design took too long. Try again, or shorten the brief."
+			}
+			return "", trendlymodels.MarkDesignAuthorFailed(ctx, a.brandID, a.designID, reason)
+		}
+
+		text := firstContent(resp)
+		calls := toolCallsOf(resp)
+
+		// ── The model answered with the document itself ──────────────────
+		// Tolerated, not an error. A tool call's arguments are a JSON string,
+		// and a project is 9 KB of HTML, CSS and JavaScript that has to be
+		// escaped into one — which is exactly the failure that got the JSON
+		// wrapper removed from this job in the first place. A model that
+		// cannot escape it, or that was never going to call the tool, still
+		// delivers a film this way.
+		//
+		// ⚠️ At ANY step, not only the first. A repair answered as a bare
+		// document after a draft already existed used to be DROPPED — read as
+		// "I am done", verdicted against the draft it was replacing, and
+		// refused with the findings it had just fixed until the repairs ran
+		// out. The film the model wrote never left the window.
+		if len(calls) == 0 {
+			// ⚠️ The model's own turn goes into the history FIRST, before
+			// anything is decided about it. Without this a repair arrived as
+			// system + brief + findings, with the document the findings are
+			// about missing — so the model could not see what it had written
+			// and rewrote the film from the brief instead of fixing it, which
+			// is the dice roll this whole phase replaces.
+			if strings.TrimSpace(text) != "" {
+				msgs = append(msgs, openrouter.Message{Role: "assistant", Content: text})
+			}
+			html, perr := parseAuthoredIndex(text)
+			switch {
+			case perr == nil:
+				d, why, stop, markErr := a.persist(ctx, []hfproject.File{{Path: "index.html", Content: html}}, html)
+				if stop {
+					return "", markErr
+				}
+				if why != "" {
+					// There is no tool result to hand the validator's message
+					// back on, so this one goes in as a turn of its own.
+					if draft != nil {
+						log.Printf("design %s/%s: a plain-document answer did not validate (%s); keeping the previous draft",
+							a.brandID, a.designID, why)
+					} else {
+						return "", trendlymodels.MarkDesignAuthorFailed(ctx, a.brandID, a.designID, why)
+					}
+				} else {
+					draft = d
+				}
+			case draft == nil && finishReason(resp) == "length":
+				log.Printf("design author truncated for %s/%s on attempt %d step %d: %d completion tokens",
+					a.brandID, a.designID, a.attempt, step, completionTokens(resp))
+				return "", trendlymodels.MarkDesignAuthorFailed(ctx, a.brandID, a.designID,
+					"This design was too long to write in one go. Try a shorter film, or fewer scenes.")
+			case draft == nil:
+				log.Printf("design author: attempt %d step %d produced neither a tool call nor a document for %s/%s (%d chars, finish=%q): head=%q",
+					a.attempt, step, a.brandID, a.designID, len(text), finishReason(resp), snippet(text, 240))
+				return "", trendlymodels.MarkDesignAuthorFailed(ctx, a.brandID, a.designID, perr.Error())
+			}
+		}
+
+		// ── The model used its tools ─────────────────────────────────────
+		if len(calls) > 0 {
+			msgs = append(msgs, openrouter.Message{Role: "assistant", Content: text, ToolCalls: calls})
+			for _, call := range calls {
+				result, d := a.answer(ctx, call, draft)
+				if d != nil {
+					draft = d
+				}
+				msgs = append(msgs, openrouter.Message{
+					Role:       "tool",
+					ToolCallID: call.ID,
+					Name:       call.Function.Name,
+					Content:    result,
+				})
+			}
+			// ⚠️ S3 or Firestore refused the project. The design already
+			// carries the sentence the user reads, and another lap would
+			// spend a frontier-model call on a film that cannot be stored.
+			if a.storeFailed {
+				log.Printf("design %s/%s: the draft could not be stored; ending the conversation",
+					a.brandID, a.designID)
+				return "", nil
+			}
+			continue
+		}
+
+		// ── The model says it is done ────────────────────────────────────
+		// Checked rather than believed. The verdict is free and takes ten
+		// seconds; a film handed over unchecked costs the media, the render
+		// and the user's trust.
+		if draft == nil {
+			// Unreachable through the branches above, which either store a
+			// draft or return. Kept because the alternative — verdicting nil
+			// — pushes a repair turn listing no findings at all, and a model
+			// asked to fix nothing writes a different film.
+			return "", trendlymodels.MarkDesignAuthorFailed(ctx, a.brandID, a.designID,
+				"We could not write this design. Please try again, or shorten the brief.")
+		}
+		v := a.verdict(ctx, draft)
+		if v.ok {
+			if v.ran {
+				log.Printf("design %s/%s: the gate passed the draft at step %d (%d declaration(s) still to fetch)",
+					a.brandID, a.designID, step, v.unresolved)
+			}
+			return draft.indexHTML, nil
+		}
+		if repairs >= maxAuthorRepairs {
+			log.Printf("design %s/%s: the gate still refuses the draft after %d repair(s); handing it on with %d finding(s)",
+				a.brandID, a.designID, repairs, len(v.problems))
+			return draft.indexHTML, nil
+		}
+		repairs++
+		log.Printf("design %s/%s: the gate refused the draft inside the job (%d finding(s)); repair %d",
+			a.brandID, a.designID, len(v.problems), repairs)
+		// The assistant turn is already in the history (above); only the
+		// findings are new.
+		msgs = append(msgs, openrouter.Message{Role: "user", Content: v.message()})
+	}
+
+	if draft != nil {
+		if stopped != "" {
+			log.Printf("design %s/%s: stopped the conversation (%s) with a draft written; keeping it",
+				a.brandID, a.designID, stopped)
+		}
+		return draft.indexHTML, nil
+	}
+	if stopped == "" {
+		stopped = fmt.Sprintf("the model used all %d steps without writing a project", maxAuthorSteps)
+	}
+	log.Printf("design %s/%s: attempt %d wrote nothing — %s", a.brandID, a.designID, a.attempt, stopped)
+	return "", trendlymodels.MarkDesignAuthorFailed(ctx, a.brandID, a.designID,
+		"We could not write this design. Please try again, or shorten the brief.")
+}
+
+// step is one model call, clamped to what is left of the run.
+func (a *authorRun) step(ctx context.Context, msgs []openrouter.Message) (*openrouter.ChatResponse, error) {
+	stepCtx, cancel := context.WithTimeout(ctx, a.generationTimeout())
+	defer cancel()
+
+	resp, err := openrouter.ChatCompletion(stepCtx, openrouter.ChatRequest{
+		Model:    a.model,
+		Messages: msgs,
+		Tools:    authorTools(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	// ⚠️ Metered per STEP, not once per run. The wallet prices a call, and
+	// this loop makes up to eight of them carrying a whole film in context —
+	// billing only the last would make the expensive ones free.
+	ai.MeterBrandUsage(a.brandID, resp.Usage)
+	a.spent++
+	if resp.Usage != nil {
+		a.cost += resp.Usage.Cost
+		a.tokens += resp.Usage.TotalTokens
+	}
+	return resp, nil
+}
+
+// answer runs one tool call. It returns the content for the tool message and,
+// for a write, the draft it stored.
+func (a *authorRun) answer(ctx context.Context, call openrouter.ToolCall, draft *authorDraft) (string, *authorDraft) {
+	name := call.Function.Name
+	if name == toolWriteProject {
+		return a.answerWrite(ctx, call.Function.Arguments)
+	}
+	// hf_help, hf_docs, hf_run — pinned to this film and to the draft the
+	// model has actually written, so `check` reads the bytes it just sent us
+	// rather than whatever the document happens to point at.
+	prefix := ""
+	if draft != nil {
+		prefix = draft.prefix
+	}
+	// Bounded, because hfverbs reads the deadline off the context to tell the
+	// service how long it may take — and this job's context is the Lambda's,
+	// which is fifteen minutes. One question about a film is not allowed to
+	// eat the budget the film itself needs.
+	verbCtx, cancel := context.WithTimeout(ctx, gateWait)
+	defer cancel()
+	if out, handled := ai.RunVerbToolForFilm(verbCtx, name, call.Function.Arguments,
+		ai.FilmRef{DesignID: a.designID, ProjectPrefix: prefix}); handled {
+		return out, nil
+	}
+	log.Printf("design author: attempt %d called an unknown tool %q for %s/%s", a.attempt, name, a.brandID, a.designID)
+	return `{"ok":false,"error":"there is no such tool here"}`, nil
+}
+
+// answerWrite stores a project the model sent through the tool.
+func (a *authorRun) answerWrite(ctx context.Context, arguments string) (string, *authorDraft) {
+	var args struct {
+		Files []struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+		// ⚠️ Nearly always the escaping, not the model's intent: a project is
+		// 9 KB of HTML with quotes, backslashes and newlines in it, and the
+		// tool-call arguments are a JSON string. Said plainly, with the way
+		// out, because the plain-document path above still works.
+		log.Printf("design author: attempt %d sent arguments that are not JSON for %s/%s (%d chars)",
+			a.attempt, a.brandID, a.designID, len(arguments))
+		return `{"ok":false,"error":"Your arguments could not be read as JSON — most likely the HTML's quotes or backslashes. Answer with the complete index.html as plain text instead: no tool call, no code fence."}`, nil
+	}
+	if len(args.Files) == 0 {
+		return `{"ok":false,"error":"no files — the project needs at least index.html"}`, nil
+	}
+
+	files := make([]hfproject.File, 0, len(args.Files))
+	index := ""
+	for _, f := range args.Files {
+		files = append(files, hfproject.File{Path: f.Path, Content: f.Content})
+		if f.Path == "index.html" {
+			index = f.Content
+		}
+	}
+	if strings.TrimSpace(index) == "" {
+		return `{"ok":false,"error":"the project has no index.html"}`, nil
+	}
+
+	d, why, stop, _ := a.persist(ctx, files, index)
+	if stop {
+		// Storage, not the film. Neither the loop nor the model can recover
+		// from it; the design already carries the sentence, and the run ends
+		// when the conversation next looks at its budget.
+		a.storeFailed = true
+		return `{"ok":false,"error":"the project could not be stored"}`, nil
+	}
+	if why != "" {
+		// A validator message, written to be read by a model. Handed back
+		// whole so the next turn is a correction rather than a guess.
+		return jsonTool(map[string]any{"ok": false, "error": why}), nil
+	}
+	return jsonTool(map[string]any{
+		"ok":         true,
+		"files":      d.files,
+		"durationMs": d.durationMs,
+		"revision":   d.rev,
+		"note": "Stored. Run `check` on it now — that is the gate this film has to pass. " +
+			"Media you declared has no file yet, so media_missing_src findings are expected and not yours to fix.",
+	}), nil
+}
+
+// verdict runs the gate on a draft and reads what it says.
+//
+// ⚠️ `ok` here is NOT the report's own `ok`. The report says false for a film
+// whose media has not been fetched, which is EVERY draft this loop looks at —
+// resolution happens after authoring. Reading it directly would refuse every
+// draft for ever. See digestCheck.
+func (a *authorRun) verdict(ctx context.Context, d *authorDraft) gateVerdict {
+	if d == nil {
+		return gateVerdict{}
+	}
+	// The pictures the user attached are checked here too, where a miss costs
+	// one completion. The outer loop still has its own check as the belt, but
+	// by then a fix costs a whole second attempt.
+	var ours []string
+	if miss := unusedUploads(d.indexHTML, a.uploads); miss != "" {
+		ours = append(ours, miss)
+	}
+
+	v, err := a.check(ctx, d)
+	// ── Once more, because the first call of the day is the cold one ─────
+	// Measured on the deployed service: a check on a draft with nothing
+	// fetched yet takes 7.1s warm, while a cold container spends most of a
+	// minute on Chromium's first launch, the font scan and the SDK's first S3
+	// round trip — long enough that the CLI's own --budget expires and the
+	// answer is `check_budget_reached` with no findings in it. Authoring runs
+	// minutes apart, so cold is the NORMAL case here, and the first attempt
+	// is also what warms the container. A second call then costs seven
+	// seconds and is the one that actually examines the film.
+	if err != nil || (v.ran && len(v.problems) == 0 && len(v.incomplete) > 0) {
+		log.Printf("design %s/%s: the gate did not examine the draft (%v / %s); asking once more",
+			a.brandID, a.designID, err, strings.Join(v.incomplete, "; "))
+		if again, aerr := a.check(ctx, d); aerr == nil {
+			v, err = again, nil
+		}
+	}
+	if err != nil {
+		// The gate could not be reached. Nothing learned, so nothing is
+		// claimed: the draft goes on to the preparation, which runs the same
+		// gate again where a failure is reported to the user.
+		log.Printf("design %s/%s: could not check the draft inside the job: %v", a.brandID, a.designID, err)
+		return gateVerdict{ok: len(ours) == 0, problems: ours}
+	}
+	if len(v.incomplete) > 0 {
+		log.Printf("design %s/%s: the gate did not finish (%s); %d finding(s) of the film's own to go on",
+			a.brandID, a.designID, strings.Join(v.incomplete, "; "), len(v.problems))
+	}
+	if !v.ran {
+		// The service answered and the report still could not be read. Worth
+		// a line of its own: it is indistinguishable from a clean film in
+		// everything except this log, and it is what a silently skipped gate
+		// looks like.
+		log.Printf("design %s/%s: the gate answered with no readable report; the draft was not examined here",
+			a.brandID, a.designID)
+	}
+	v.problems = append(ours, v.problems...)
+	v.ok = len(v.problems) == 0
+	return v
+}
+
+// check runs the gate once and reads the report.
+//
+// ⚠️ --max-issues, and not for the model's sake. The verb service clips
+// anything over 32 KB of output and then sends NO parsed JSON at all — so the
+// worse the film, the likelier its report is dropped and the draft waved
+// through unexamined. The CLI's own default is 80 findings; twenty is more
+// than any repair can use and keeps a bad film's report inside the cap.
+func (a *authorRun) check(ctx context.Context, d *authorDraft) (gateVerdict, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, gateWait)
+	defer cancel()
+	res, err := hfverbsRun(checkCtx, a.designID, d.prefix, "check", []string{"--json", "--max-issues", "20"})
+	if err != nil {
+		return gateVerdict{}, err
+	}
+	return digestCheck(res), nil
+}
+
+// gateVerdict is what `check` said about a draft whose media is not fetched
+// yet.
+type gateVerdict struct {
+	// ran is false when the gate could not be read at all, which is different
+	// from a clean film: a run that never checked must not log that it passed.
+	ran bool
+	ok  bool
+	// problems are the findings the model has to fix, each already carrying
+	// the file the gate named.
+	problems []string
+	// unresolved counts the media declarations with no file yet — reported to
+	// the model as a number so it knows they were seen and skipped, rather
+	// than silently dropped.
+	unresolved int
+	// incomplete holds the errors that are about the check rather than the
+	// film. They never reach the model; they are logged, because a gate that
+	// did not finish looks exactly like a clean film from everywhere else.
+	incomplete []string
+}
+
+// message is the turn that goes back to the model.
+//
+// Worded like the rewrite prompt the outer loop uses, for the same reason: a
+// measurement is not an opinion, and a repair that re-rolls the film instead
+// of fixing it spends a call and loses the parts that were right.
+func (v gateVerdict) message() string {
+	var b strings.Builder
+	b.WriteString("THE CHECK REFUSED THIS DRAFT.\n\n")
+	b.WriteString("Hyperframes' own gate ran on the project you just stored — the same gate\n")
+	b.WriteString("this film has to pass to render — and reported:\n\n")
+	for i, p := range v.problems {
+		fmt.Fprintf(&b, "  %d. %s\n", i+1, p)
+	}
+	b.WriteString("\nEvery line above is a measurement, not an opinion.\n")
+	if v.unresolved > 0 {
+		fmt.Fprintf(&b, "\n%d media declaration(s) have no file yet. Those findings are NOT listed\n"+
+			"above and are not yours to fix — the files are fetched after you finish.\n", v.unresolved)
+	}
+	b.WriteString("\nKeep the film it already is: the same scenes, the same ids, the same\n")
+	b.WriteString("timings, the same words, the same media declarations. Change only what\n")
+	b.WriteString("these findings require, store it with write_hyperframes_project, and run\n")
+	b.WriteString("`check` on the result before you answer.\n")
+	return b.String()
+}
+
+// Codes the gate reports on every draft this loop sees, because authoring
+// declares its media and the files are fetched afterwards.
+//
+// ⚠️ Suppressed rather than explained. A model handed eight errors and told to
+// ignore them does one of two things to make them go away: invents a src, or
+// deletes the declaration — and deleting it removes the photograph the brief
+// asked for, which is a worse film that passes.
+func expectedBeforeResolution(code string) bool {
+	return code == "media_missing_src"
+}
+
+// gateDidNotFinish names the errors that are about the CHECK rather than the
+// film: it ran out of its own budget, a pass threw, it could not tidy up, or
+// the browser-playable copies were still being made.
+//
+// ⚠️ Measured, not guessed. A `check` through the verb service on a
+// media-heavy revision came back exit 1 with exactly two errors —
+// `check_budget_reached` and `check_cleanup_failure` — and nothing wrong with
+// the film at all. Read as findings, those would have sent a frontier model
+// to repair a timeout: it would change something, the next check would report
+// the timeout again, and two repairs later the film would be worse and still
+// "refused". The CLI groups three of them in its own STOP_CODES for the same
+// reason.
+//
+// They are not a pass either. A draft whose gate did not finish goes on to the
+// preparation, which runs the same check with five minutes and no budget flag,
+// and THAT verdict is the one the user is shown.
+func gateDidNotFinish(code string) bool {
+	switch code {
+	case "check_budget_reached",
+		"check_runtime_failure",
+		"check_lint_failure",
+		"check_cleanup_failure",
+		"media_copies_unfinished":
+		return true
+	}
+	return false
+}
+
+// digestCheck reads a `check --json` report the way the render worker's gate
+// reads it: anything carrying a severity and a message, at any depth, because
+// findings are nested differently under lint / runtime / layout / contrast /
+// craft / audio and have moved between releases.
+func digestCheck(report json.RawMessage) gateVerdict {
+	var tree map[string]any
+	// ⚠️ Unmarshalled into a map, not into `any`. A bare `null` decodes into
+	// `any` without error, and a verdict that says the gate ran when it read
+	// nothing is the one failure shape this whole loop exists to avoid: a
+	// film reported as checked and clean that nobody looked at.
+	if len(report) == 0 || json.Unmarshal(report, &tree) != nil || tree == nil {
+		return gateVerdict{}
+	}
+	v := gateVerdict{ran: true}
+	var walk func(node any)
+	walk = func(node any) {
+		switch n := node.(type) {
+		case []any:
+			for _, item := range n {
+				walk(item)
+			}
+		case map[string]any:
+			severity, _ := n["severity"].(string)
+			message, _ := n["message"].(string)
+			if severity == "error" && strings.TrimSpace(message) != "" {
+				code, _ := n["code"].(string)
+				switch {
+				case expectedBeforeResolution(code):
+					v.unresolved++
+				case gateDidNotFinish(code):
+					v.incomplete = append(v.incomplete, describeFinding(code, message))
+				default:
+					file, _ := n["sourceFile"].(string)
+					v.problems = append(v.problems, describeFinding(file, message))
+				}
+			}
+			for _, value := range n {
+				walk(value)
+			}
+		}
+	}
+	walk(map[string]any(tree))
+	v.ok = len(v.problems) == 0
+	return v
+}
+
+// describeFinding keeps the file when the gate names one: a project is several
+// documents, and a repair told "contrast is 2.83:1" without being told where
+// has to guess which scene.
+func describeFinding(file, message string) string {
+	file = strings.TrimSpace(file)
+	message = strings.TrimSpace(message)
+	if file == "" {
+		return message
+	}
+	return file + ": " + message
+}
+
+func toolCallsOf(resp *openrouter.ChatResponse) []openrouter.ToolCall {
+	if resp == nil || len(resp.Choices) == 0 {
+		return nil
+	}
+	calls := resp.Choices[0].Message.ToolCalls
+	out := make([]openrouter.ToolCall, 0, len(calls))
+	for _, c := range calls {
+		if strings.TrimSpace(c.Function.Name) == "" {
+			continue
+		}
+		// The streaming-only index has no place in a message echoed back.
+		out = append(out, openrouter.ToolCall{ID: c.ID, Type: c.Type, Function: c.Function})
+	}
+	return out
+}
+
+func jsonTool(v map[string]any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		mysentry.Capture(err, map[string]string{"op": "design.author.toolResult"})
+		return `{"ok":false,"error":"could not encode the answer"}`
+	}
+	return string(b)
+}

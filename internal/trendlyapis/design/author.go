@@ -25,6 +25,7 @@ package design
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -38,6 +39,7 @@ import (
 	"github.com/idivarts/backend-sls/internal/trendlyapis/ai"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/rendering"
 	"github.com/idivarts/backend-sls/pkg/hfproject"
+	"github.com/idivarts/backend-sls/pkg/hfverbs"
 	"github.com/idivarts/backend-sls/pkg/mediastore"
 	"github.com/idivarts/backend-sls/pkg/mysentry"
 	"github.com/idivarts/backend-sls/pkg/openrouter"
@@ -290,18 +292,33 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 	run := &authorRun{
 		brandID:  brandID,
 		designID: designID,
+		orgID:    orgID,
 		design:   d,
 		model:    model,
 		kit:      kit,
 		uploads:  uploads,
 		brief:    msg.Brief,
+		started:  started,
 	}
+
+	// ── What the loop cost ──────────────────────────────────────────────
+	// One line per run, because the price of giving the author a loop is the
+	// one thing about it that cannot be read off the code: a draft, a check
+	// and two repairs is four completions carrying a whole film in context,
+	// where this job used to make one. Deferred so it is printed on every
+	// exit — including the ones that give up early, which are the runs whose
+	// cost is most surprising.
+	defer func() {
+		log.Printf("design %s/%s: authoring ran %s — %d model call(s), %d draft(s), %d token(s), $%.4f",
+			brandID, designID, time.Since(started).Round(time.Second),
+			run.spent, run.drafts, run.tokens, run.cost)
+	}()
 
 	for attempt := 1; ; attempt++ {
 		run.attempt = attempt
-		run.remaining = authorLoopBudget - time.Since(started)
+		run.remaining = run.left()
 
-		written, werr := run.write(ctx)
+		written, werr := run.converse(ctx)
 		if werr != nil || written == "" {
 			// Either an error the queue should retry, or an attempt that
 			// failed for a reason now written on the design. Neither leaves
@@ -405,9 +422,13 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 // accepts them in the wrong order.
 type authorRun struct {
 	brandID, designID string
-	design            *trendlymodels.Design
-	model             string
-	kit               *brandKit
+	// orgID owns the wallet every step of the conversation is priced
+	// against. Empty for a brand with no org yet, which fails OPEN — the
+	// same rule the rest of the metering follows.
+	orgID  string
+	design *trendlymodels.Design
+	model  string
+	kit    *brandKit
 	// uploads are the pictures the user attached, already fetched into
 	// project files. See uploads.go for why a description is not enough.
 	uploads *uploadSet
@@ -424,80 +445,60 @@ type authorRun struct {
 	// simply ignored what the user attached.
 	fixFromGate bool
 
-	// remaining is what is left of authorLoopBudget as this attempt starts.
+	// remaining is what is left of authorLoopBudget as this STEP starts; see
+	// left(). generationTimeout reads it.
 	remaining time.Duration
+	// started is when the whole run began, which is what remaining is
+	// computed from.
+	started time.Time
+
+	// storeFailed is set when a write could not be stored. The design
+	// already carries the sentence; the conversation stops rather than
+	// spending another call on a film that cannot be saved.
+	storeFailed bool
+
+	// drafts counts the projects stored across the whole run, and spent,
+	// cost and tokens are what the conversation has used. All four exist to
+	// be logged: the loop's price is the one thing about this change that
+	// cannot be read off the code.
+	drafts int
+	spent  int
+	cost   float64
+	tokens int
 }
 
-// write runs ONE attempt: the model call, the validation, the upload and the
-// revision. It returns the document the model produced.
+// persist validates a project the model wrote, stores it, and points the
+// design at it.
 //
-// ⚠️ An empty document with a nil error means the attempt failed AND the
-// design already carries the sentence saying why. The caller stops; it does
-// not retry, and the job is over. A non-nil error is for the QUEUE — something
-// went wrong that a redelivery could fix.
+// index is the model's own index.html, BEFORE the brand kit's CSS is injected
+// into it. That is what travels back into the conversation and into the next
+// attempt, so feeding it back cannot inject the same token block twice.
 //
-// The document returned is the model's own output, before the brand kit's CSS
-// is injected into it. That is deliberate: it is exactly what the model sees
-// on a rewrite, so feeding it back cannot inject the same token block twice.
-func (a *authorRun) write(ctx context.Context) (string, error) {
+// Three outcomes, because they go to three different places:
+//   - stop: storage failed. The design already carries the sentence and the
+//     run is over; markErr is for the queue.
+//   - modelMsg: the validator refused the project. Written to be read by a
+//     model, so the next turn is a correction rather than a guess.
+//   - draft: stored, and checkable at draft.prefix.
+func (a *authorRun) persist(ctx context.Context, files []hfproject.File, index string) (
+	draft *authorDraft, modelMsg string, stop bool, markErr error) {
 	brandID, designID := a.brandID, a.designID
-
-	genCtx, cancel := context.WithTimeout(ctx, a.generationTimeout())
-	defer cancel()
-
-	resp, err := openrouter.ChatCompletion(genCtx, openrouter.ChatRequest{
-		Model: a.model,
-		Messages: []openrouter.Message{
-			{Role: "system", Content: hyperframesAuthoringSystemPrompt(a.design, a.kit, a.uploads)},
-			{Role: "user", Content: a.userMessage()},
-		},
-	})
-	if err != nil {
-		reason := "The model did not answer."
-		if errors.Is(err, context.DeadlineExceeded) {
-			reason = "Writing this design took too long. Try again, or shorten the brief."
-		}
-		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID, reason)
-	}
-	ai.MeterBrandUsage(brandID, resp.Usage)
-
-	raw := firstContent(resp)
-
-	// A truncated answer is NOT a bad answer, and must not be reported as
-	// one. The model ran out of room mid-JSON, so the project is unparseable
-	// for a reason the user can act on — a shorter film — rather than
-	// anything wrong with what they asked for. Without this it surfaced as
-	// "The model's answer could not be read as a project", which sends them
-	// to rewrite a brief that was never the problem.
-	if finishReason(resp) == "length" {
-		log.Printf("design author truncated for %s/%s on attempt %d: %d completion tokens, %d chars",
-			brandID, designID, a.attempt, completionTokens(resp), len(raw))
-		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
-			"This design was too long to write in one go. Try a shorter film, or fewer scenes.")
-	}
-
-	indexHTML, perr := parseAuthoredIndex(raw)
-	if perr != nil {
-		// The raw answer is the ONLY evidence of why this failed, and it is
-		// gone the moment this returns. A head and a tail rather than the
-		// whole thing: the tail is where a truncation shows, the head is
-		// where a refusal or a stray preamble does, and the middle is HTML
-		// nobody needs in a log line.
-		log.Printf("design author parse failed for %s/%s (%d chars, finish=%q): head=%q tail=%q",
-			brandID, designID, len(raw), finishReason(resp), snippet(raw, 240), tailSnippet(raw, 240))
-		mysentry.Capture(perr, map[string]string{
-			"op": "design.author.parse", "brandId": brandID, "designId": designID,
-			"finishReason": finishReason(resp), "chars": fmt.Sprint(len(raw)),
-		})
-		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID, perr.Error())
-	}
 
 	// The brand's tokens go in whatever the model did, and its assets travel
 	// with the project so a render needs no network. Both are no-ops for a
 	// brand with no design system.
-	files := []hfproject.File{{Path: "index.html", Content: indexHTML}}
+	//
+	// ⚠️ Injected into the file NAMED index.html, not into files[0]. A project
+	// written through the tool can list its compositions first, and injecting
+	// a :root block into compositions/hook.html would leave the film with no
+	// brand tokens and the wrong document carrying them.
 	if a.kit != nil {
-		files[0].Content = hfproject.InjectIntoHead(indexHTML, a.kit.CSS)
+		for i := range files {
+			if files[i].Path == "index.html" {
+				files[i].Content = hfproject.InjectIntoHead(files[i].Content, a.kit.CSS)
+				break
+			}
+		}
 		files = append(files, a.kit.Files...)
 	}
 	// The user's own pictures travel the same way, and must be in the
@@ -512,7 +513,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 		// The validator's messages are already written to be read by a
 		// person as well as a model, so they are surfaced rather than
 		// replaced with something vaguer.
-		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID, berr.Error())
+		return nil, berr.Error(), false, nil
 	}
 
 	// ── Every write is a revision ────────────────────────────────────────
@@ -522,14 +523,14 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	rev, rerr := trendlymodels.AllocateDesignRevision(ctx, brandID, designID)
 	if rerr != nil {
 		mysentry.Capture(rerr, map[string]string{"op": "design.author.revision", "brandId": brandID, "designId": designID})
-		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
+		return nil, "", true, trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"We wrote the design but could not save it. Please try again.")
 	}
 
 	prefix, uerr := hfproject.Upload(ctx, brandID, designID, rev, project)
 	if uerr != nil {
 		mysentry.Capture(uerr, map[string]string{"op": "design.author.upload", "brandId": brandID, "designId": designID})
-		return "", trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
+		return nil, "", true, trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"We wrote the design but could not save it. Please try again.")
 	}
 
@@ -547,7 +548,9 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	}
 
 	if err := trendlymodels.SetDesignProject(ctx, brandID, designID, prefix, project.DurationMs, scenes, clips, previewURL); err != nil {
-		return "", err
+		mysentry.Capture(err, map[string]string{"op": "design.author.setProject", "brandId": brandID, "designId": designID})
+		return nil, "", true, trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
+			"We wrote the design but could not save it. Please try again.")
 	}
 
 	// The pointer and the list, after the files are up. Best-effort in the
@@ -555,6 +558,7 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	// recorded still plays and still renders — it has simply lost its way
 	// back, which is worth a line in Sentry and not worth failing a run the
 	// user has already paid for.
+	a.drafts++
 	pruned, cerr := trendlymodels.CommitDesignRevision(ctx, brandID, designID, trendlymodels.DesignRevision{
 		N:          rev,
 		Prefix:     prefix,
@@ -571,7 +575,58 @@ func (a *authorRun) write(ctx context.Context) (string, error) {
 	}
 	dropRevisionFiles(ctx, pruned)
 
-	return indexHTML, nil
+	log.Printf("design %s/%s: attempt %d stored draft %d as revision %d (%d file(s), %dms)",
+		brandID, designID, a.attempt, a.drafts, rev, len(project.Files), project.DurationMs)
+
+	return &authorDraft{
+		indexHTML:  index,
+		prefix:     prefix,
+		rev:        rev,
+		files:      len(project.Files),
+		durationMs: project.DurationMs,
+	}, "", false, nil
+}
+
+// left is what remains of the run's whole budget.
+//
+// ⚠️ Live, not a snapshot. The conversation makes several model calls inside
+// one attempt, so a remaining time computed once when the attempt started
+// would hand the eighth step the first step's allowance — and a call that
+// overshoots the Lambda's 900s is killed mid-write, leaving the design at
+// "writing" with nobody working on it.
+func (a *authorRun) left() time.Duration {
+	return authorLoopBudget - time.Since(a.started)
+}
+
+// hfverbsRun asks the verb service for one read-only command's JSON.
+//
+// ⚠️ The service is reached by name from the environment, and
+// serverless.trendly.yml's variables are PER FUNCTION. studio_sqs did not
+// carry DESIGN_VERBS_FUNCTION until this phase, which would have made every
+// check inside the job silently answer "not configured" — a loop that repairs
+// nothing while reporting that it checked.
+func hfverbsRun(ctx context.Context, designID, prefix, verb string, args []string) (json.RawMessage, error) {
+	res, err := hfverbs.Invoke(ctx, hfverbs.Request{
+		Mode:          hfverbs.ModeRun,
+		Verb:          verb,
+		Args:          args,
+		ProjectPrefix: prefix,
+		DesignID:      designID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.Refused != "" {
+		return nil, fmt.Errorf("the verb service refused %q: %s", verb, res.Refused)
+	}
+	if !res.Ok {
+		reason := res.Error
+		if reason == "" {
+			reason = "the command could not be run"
+		}
+		return nil, errors.New(reason)
+	}
+	return res.JSON, nil
 }
 
 // generationTimeout caps one model call at ten minutes, or at whatever is left
@@ -602,8 +657,12 @@ func (a *authorRun) generationTimeout() time.Duration {
 // user nothing about why there are three.
 func (a *authorRun) revisionNote() string {
 	note := revisionNote(a.brief)
-	if a.attempt > 1 {
-		return fmt.Sprintf("Fix %d · %s", a.attempt-1, note)
+	// drafts counts every project stored by this run, across attempts — which
+	// is what the list needs. The conversation can store three before the
+	// film is clean, and three entries all labelled with the same brief tell
+	// the user nothing about why there are three.
+	if a.drafts > 1 {
+		return fmt.Sprintf("Draft %d · %s", a.drafts, note)
 	}
 	return note
 }
@@ -651,7 +710,8 @@ func (a *authorRun) userMessage() string {
 		b.WriteString("their timings. Keep the brief's intent; do not keep a layout that got\n")
 		b.WriteString("here by leaving the attachment out.\n\n")
 	}
-	b.WriteString("Answer with the complete corrected index.html and nothing else.\n\n")
+	b.WriteString("Store the corrected project with write_hyperframes_project, run `check`\n")
+	b.WriteString("on it, and then answer with one sentence.\n\n")
 	b.WriteString("── THE DOCUMENT THAT FAILED ──\n")
 	b.WriteString(a.previous)
 	return b.String()
@@ -871,7 +931,33 @@ func hyperframesAuthoringSystemPrompt(d *trendlymodels.Design, kit *brandKit, up
 THIS FILM'S CANVAS: %dx%d at %d fps. Use exactly these numbers for data-width
 and data-height on the root and on every scene.%s
 
-ANSWER WITH THE COMPLETE index.html AND NOTHING ELSE — no JSON, no code
-fence, no explanation. Start at <html and end at </html>.`,
-		hfproject.AuthoringContract, d.Format.Width, d.Format.Height, d.Format.FPS, brand)
+HOW THIS RUN WORKS
+
+You have tools, and nobody is watching this conversation — it is a job, and
+what you leave behind is the film. Work in this order:
+
+  1. write_hyperframes_project — the film itself, every file.
+  2. hf_run with "check" — Hyperframes' own gate, the same one this film has
+     to pass to render. It reports hidden text, unreadable contrast, dead
+     stretches and silent audio. It is free and takes seconds.
+  3. Fix what it reported, store the project again, and check again.
+  4. Answer with ONE short sentence saying what you made. That ends the run.
+
+hf_run also has "timeline", which prints the clips as they will really play.
+Run it before you believe a caption track or a voiceover landed — a container
+nothing will ever fill looks exactly like one that works, in the document.
+hf_help and hf_docs describe the renderer's real arguments and attributes;
+they are more complete than these instructions and cannot be out of date.
+
+MEDIA IS NOT FETCHED YET. The files behind the media you declare are fetched
+AFTER you finish, so check reports %s for each declaration. Those
+findings are expected and are not yours: do not add a src, do not delete the
+declaration, and do not count them when you judge the film. Every other
+finding is yours.
+
+If a tool call comes back saying your arguments could not be read, answer with
+the complete index.html as plain text instead — no tool call, no code fence,
+starting at <html and ending at </html>.`,
+		hfproject.AuthoringContract, d.Format.Width, d.Format.Height, d.Format.FPS, brand,
+		"`media_missing_src`")
 }

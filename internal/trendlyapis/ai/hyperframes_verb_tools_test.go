@@ -110,3 +110,82 @@ func TestVerbToolsAreRouted(t *testing.T) {
 		}
 	}
 }
+
+// The film-scoped variant is the authoring job's: same three tools, same
+// descriptions, but hf_run no longer asks which film.
+//
+// ⚠️ A designId in the authoring job is a scoping hole, not a spare argument:
+// the job IS one film's worth of work, and a model that names another design
+// of the same brand would check THAT film and repair this one against what it
+// found there.
+func TestTheFilmScopedVerbToolsCannotNameAnotherFilm(t *testing.T) {
+	var scoped, chat map[string]any
+	for _, tool := range VerbToolsForFilm() {
+		if tool.Function.Name == toolHFRun {
+			scoped = tool.Function.Parameters
+		}
+	}
+	for _, tool := range hyperframesVerbTools() {
+		if tool.Function.Name == toolHFRun {
+			chat = tool.Function.Parameters
+		}
+	}
+	if scoped == nil || chat == nil {
+		t.Fatal("hf_run is missing from one of the two variants")
+	}
+
+	scopedProps, _ := scoped["properties"].(map[string]any)
+	if _, ok := scopedProps["designId"]; ok {
+		t.Fatal("the film-scoped hf_run still asks which film")
+	}
+	chatProps, _ := chat["properties"].(map[string]any)
+	if _, ok := chatProps["designId"]; !ok {
+		t.Fatal("the chat's hf_run stopped asking which film, and the chat can change the subject")
+	}
+
+	// The open `args` array is the point of the whole phase: a new Hyperframes
+	// capability costs one line in the worker's allowlist, not a new argument
+	// schema here. Both variants keep it.
+	for name, props := range map[string]map[string]any{"scoped": scopedProps, "chat": chatProps} {
+		if _, ok := props["args"]; !ok {
+			t.Fatalf("the %s hf_run lost its open args array", name)
+		}
+	}
+
+	// And the three tools are all there.
+	names := map[string]bool{}
+	for _, tool := range VerbToolsForFilm() {
+		names[tool.Function.Name] = true
+	}
+	for _, want := range []string{toolHFHelp, toolHFDocs, toolHFRun} {
+		if !names[want] {
+			t.Fatalf("the film-scoped toolset is missing %s", want)
+		}
+	}
+}
+
+// One description, two callers. The descriptions are what the model actually
+// reads, and a hf_run that tells the chat about `timeline` and does not tell
+// the authoring job is a loop that never looks at its own timeline.
+func TestBothVariantsShareTheSameDescription(t *testing.T) {
+	var scoped, chat string
+	for _, tool := range VerbToolsForFilm() {
+		if tool.Function.Name == toolHFRun {
+			scoped = tool.Function.Description
+		}
+	}
+	for _, tool := range hyperframesVerbTools() {
+		if tool.Function.Name == toolHFRun {
+			chat = tool.Function.Description
+		}
+	}
+	if !strings.HasPrefix(scoped, chat) {
+		t.Fatal("the two hf_run descriptions have drifted apart")
+	}
+	if scoped == chat {
+		t.Fatal("the scoped variant does not say that the film is already chosen")
+	}
+	if !strings.Contains(scoped, "cannot reach another one") {
+		t.Fatalf("the scoped variant does not say the film is fixed:\n%s", scoped[len(chat):])
+	}
+}
