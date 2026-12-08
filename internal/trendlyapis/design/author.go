@@ -533,6 +533,9 @@ func (a *authorRun) persist(ctx context.Context, files []hfproject.File, index s
 		return nil, "", true, trendlymodels.MarkDesignAuthorFailed(ctx, brandID, designID,
 			"We wrote the design but could not save it. Please try again.")
 	}
+	// Counted the moment the bytes exist, because both the revision's label
+	// and the "still writing" write below are about THIS draft.
+	a.drafts++
 
 	// The scenes travel with the project so the app can draw a timeline of
 	// the film it just wrote, rather than only a status line about it.
@@ -553,12 +556,26 @@ func (a *authorRun) persist(ctx context.Context, files []hfproject.File, index s
 			"We wrote the design but could not save it. Please try again.")
 	}
 
+	// ── The film is on screen; the job is not over ───────────────────────
+	// ⚠️ SetDesignProject marks the design authored-DONE, which was right
+	// when a run stored exactly one project. The conversation stores a draft
+	// and may then repair it, so leaving the status there told the app the
+	// film was finished while the model was still fixing it — "Writing…"
+	// disappeared, Render became pressable, and the revision the user was
+	// looking at was replaced under them a minute later.
+	//
+	// So the status goes back to writing, carrying the draft number, which is
+	// what the app already renders as the attempt. converse marks the run
+	// done when it is actually done.
+	if merr := trendlymodels.MarkDesignRewriting(ctx, brandID, designID, a.drafts); merr != nil {
+		log.Printf("design %s/%s: could not keep the design marked as writing: %v", brandID, designID, merr)
+	}
+
 	// The pointer and the list, after the files are up. Best-effort in the
 	// same sense the player is: a design whose revision could not be
 	// recorded still plays and still renders — it has simply lost its way
 	// back, which is worth a line in Sentry and not worth failing a run the
 	// user has already paid for.
-	a.drafts++
 	pruned, cerr := trendlymodels.CommitDesignRevision(ctx, brandID, designID, trendlymodels.DesignRevision{
 		N:          rev,
 		Prefix:     prefix,
@@ -955,9 +972,15 @@ findings are expected and are not yours: do not add a src, do not delete the
 declaration, and do not count them when you judge the film. Every other
 finding is yours.
 
+Two more findings are not the film's: %s and
+%s. They mean the check itself ran out of time or
+could not tidy up — which happens on its first run of the day. Do not change
+the film for them; run check again, and the second run is the one that sees
+your film.
+
 If a tool call comes back saying your arguments could not be read, answer with
 the complete index.html as plain text instead — no tool call, no code fence,
 starting at <html and ending at </html>.`,
 		hfproject.AuthoringContract, d.Format.Width, d.Format.Height, d.Format.FPS, brand,
-		"`media_missing_src`")
+		"`media_missing_src`", "`check_budget_reached`", "`check_cleanup_failure`")
 }

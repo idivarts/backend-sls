@@ -144,6 +144,25 @@ type authorDraft struct {
 // into it — the same contract the single completion had, because that is what
 // a rewrite is fed on the next attempt.
 func (a *authorRun) converse(ctx context.Context) (string, error) {
+	html, err := a.conversation(ctx)
+	if err != nil || html == "" {
+		return html, err
+	}
+	// ── The run is over, so the design is authored ───────────────────────
+	// persist puts the status back to "writing" after every draft (see the
+	// note there), which means SOMETHING has to say when the writing stopped.
+	// Without this the app would show "Writing…" over a finished film for
+	// ever, since nothing else clears it.
+	if merr := trendlymodels.MarkDesignAuthoring(ctx, a.brandID, a.designID, trendlymodels.DesignAuthorDone); merr != nil {
+		log.Printf("design %s/%s: could not mark the authoring done: %v", a.brandID, a.designID, merr)
+		mysentry.Capture(merr, map[string]string{"op": "design.author.done", "brandId": a.brandID, "designId": a.designID})
+	}
+	return html, nil
+}
+
+// conversation is the loop itself. converse wraps it with the one write that
+// says the writing has stopped.
+func (a *authorRun) conversation(ctx context.Context) (string, error) {
 	msgs := []openrouter.Message{
 		{Role: "system", Content: hyperframesAuthoringSystemPrompt(a.design, a.kit, a.uploads)},
 		{Role: "user", Content: a.userMessage()},
@@ -217,6 +236,14 @@ func (a *authorRun) converse(ctx context.Context) (string, error) {
 			case perr == nil:
 				d, why, stop, markErr := a.persist(ctx, []hfproject.File{{Path: "index.html", Content: html}}, html)
 				if stop {
+					if draft != nil {
+						// Same as the tool path: an earlier draft is stored
+						// and pointed at, and finishing with it clears the
+						// failure persist just wrote.
+						log.Printf("design %s/%s: a later document could not be stored; keeping draft %d",
+							a.brandID, a.designID, a.drafts)
+						return draft.indexHTML, nil
+					}
 					return "", markErr
 				}
 				if why != "" {
@@ -258,10 +285,18 @@ func (a *authorRun) converse(ctx context.Context) (string, error) {
 					Content:    result,
 				})
 			}
-			// ⚠️ S3 or Firestore refused the project. The design already
-			// carries the sentence the user reads, and another lap would
+			// ⚠️ S3 or Firestore refused the project. Another lap would
 			// spend a frontier-model call on a film that cannot be stored.
 			if a.storeFailed {
+				if draft != nil {
+					// An earlier draft IS stored and is what the design
+					// points at. Handing it on is both better than nothing
+					// and what clears the failure persist just wrote: the
+					// run finishes, and converse marks it done.
+					log.Printf("design %s/%s: a later draft could not be stored; keeping draft %d",
+						a.brandID, a.designID, a.drafts)
+					return draft.indexHTML, nil
+				}
 				log.Printf("design %s/%s: the draft could not be stored; ending the conversation",
 					a.brandID, a.designID)
 				return "", nil

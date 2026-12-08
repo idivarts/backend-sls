@@ -168,15 +168,28 @@ type FilmRef struct {
 func RunVerbToolForFilm(ctx context.Context, name, arguments string, film FilmRef) (string, bool) {
 	switch name {
 	case toolHFHelp:
-		r, _ := runHFSelfDescribe(ctx, hfverbs.ModeHelp, arguments)
-		return r, true
+		return describeOrSay(ctx, hfverbs.ModeHelp, arguments), true
 	case toolHFDocs:
-		r, _ := runHFSelfDescribe(ctx, hfverbs.ModeDocs, arguments)
-		return r, true
+		return describeOrSay(ctx, hfverbs.ModeDocs, arguments), true
 	case toolHFRun:
 		return runHFRunOn(ctx, film, arguments), true
 	}
 	return "", false
+}
+
+// describeOrSay is runHFSelfDescribe with its error turned into something the
+// model can read.
+//
+// ⚠️ The error is always nil today — both calls answer a failure as content,
+// on purpose — but dropping it would mean a future non-nil error reaching the
+// model as an EMPTY tool result, which reads as "the command printed nothing"
+// rather than as a failure.
+func describeOrSay(ctx context.Context, mode hfverbs.Mode, arguments string) string {
+	out, err := runHFSelfDescribe(ctx, mode, arguments)
+	if err != nil {
+		return hfErrorResult(err)
+	}
+	return out
 }
 
 // runHFRunOn is hf_run against a prefix the caller already holds. The model's
