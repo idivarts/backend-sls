@@ -33,6 +33,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -512,6 +514,11 @@ func (a *authorRun) verdict(ctx context.Context, d *authorDraft) gateVerdict {
 	if miss := unreachableAssets(d, a.kit, a.uploads); miss != "" {
 		ours = append(ours, miss)
 	}
+	// Same again: the producer compares the tag to the file it just made, and
+	// by then the media is paid for — see mismatchedMediaKind.
+	if miss := mismatchedMediaKind(d.indexHTML); miss != "" {
+		ours = append(ours, miss)
+	}
 	if len(ours) > 0 {
 		// Named, because "the gate refused the draft" reads identically
 		// whether Hyperframes measured something or we did, and the two are
@@ -698,8 +705,18 @@ func digestCheck(report json.RawMessage) gateVerdict {
 					v.problems = append(v.problems, describeFinding(file, message))
 				}
 			}
-			for _, value := range n {
-				walk(value)
+			// ⚠️ Keys in sorted order, not map order. Go randomises map
+			// iteration, so the findings came out in a different order on
+			// every run of the same report — which made the repair turn
+			// non-reproducible, the log impossible to compare between runs,
+			// and a test that pinned the first finding pass or fail by luck.
+			keys := make([]string, 0, len(n))
+			for key := range n {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				walk(n[key])
 			}
 		}
 	}
@@ -822,4 +839,86 @@ func unreachableAssets(d *authorDraft, kit *brandKit, up *uploadSet) string {
 			"footage or type. Fix the reference and keep everything else about the "+
 			"film as it is.",
 		strings.Join(missing, ", "), had)
+}
+
+// mediaKindOfType maps a media --type onto the HTML element that can hold what
+// it produces. Taken from the contract's own two lists:
+//
+//	resolve  --type: image, icon, logo, bgm, sfx, voice
+//	generate --type: image, video, lipsync, avatar, cutout, voice, music
+var mediaKindOfType = map[string]string{
+	"image":   "img",
+	"icon":    "img",
+	"logo":    "img",
+	"cutout":  "img",
+	"video":   "video",
+	"lipsync": "video",
+	"avatar":  "video",
+	"bgm":     "audio",
+	"sfx":     "audio",
+	"voice":   "audio",
+	"music":   "audio",
+}
+
+var mediaElement = regexp.MustCompile(`(?is)<(img|video|audio)\b[^>]*>`)
+var mediaTypeArg = regexp.MustCompile(`(?i)"--type"\s*,\s*"([a-z]+)"`)
+
+// mismatchedMediaKind names declarations whose element cannot hold what their
+// --type produces.
+//
+// ⚠️ Another one the gate cannot see, for the same reason as unreachableAssets:
+// at authoring time the file does not exist, so nothing can compare the tag
+// against it. The producer compares them the moment the file lands, minutes
+// later, and fail-closes the whole film:
+//
+//	<video id="bg-footage"> src is an image, not a video.
+//	The producer fail-closes when the tag and file kind disagree.
+//
+// Measured on dev: a run wrote one draft, the in-job gate PASSED it, prepare
+// found every asset present — and the film still died, because the model had
+// asked for `--type image` on a <video>. It had a reason: the contract says a
+// timed <video> goes under the root while an <img> may be nested, so a model
+// placing a full-bleed background on the timeline reaches for <video> and then
+// fills it with the content it actually wanted. The element and the type are
+// two different decisions in the document and only one of them is checked.
+//
+// Comparing them here costs nothing and is exact: the type is written in the
+// element's own attributes.
+func mismatchedMediaKind(document string) string {
+	var wrong []string
+	seen := map[string]bool{}
+	for _, tag := range mediaElement.FindAllString(document, -1) {
+		el := strings.ToLower(mediaElement.FindStringSubmatch(tag)[1])
+		m := mediaTypeArg.FindStringSubmatch(tag)
+		if m == nil {
+			continue
+		}
+		mediaType := strings.ToLower(m[1])
+		want, known := mediaKindOfType[mediaType]
+		if !known || want == el {
+			continue
+		}
+		line := fmt.Sprintf("<%s> asking for --type %s (that makes a file only <%s> can hold)",
+			el, mediaType, want)
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		wrong = append(wrong, line)
+	}
+	if len(wrong) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"The element and the --type disagree on %s. The file is made first and "+
+			"the tag is checked against it afterwards, so this does not fail now — "+
+			"it fails after the media is paid for, and it takes the whole film with "+
+			"it. Change the element to match what you asked for, not the type to "+
+			"match the element: --type image, icon, logo and cutout make a still "+
+			"and belong on an <img>; video, lipsync and avatar make moving footage "+
+			"and belong on a <video>; bgm, sfx, voice and music make sound and "+
+			"belong on an <audio>. An <img> can be timed exactly like a <video> — "+
+			"class=\"clip\" with data-start and data-duration — so needing it on "+
+			"the timeline is not a reason to make it a <video>.",
+		strings.Join(wrong, ", "))
 }

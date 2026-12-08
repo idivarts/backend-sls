@@ -105,10 +105,16 @@ func TestTheVerdictFindsErrorsAtAnyDepth(t *testing.T) {
 	}
 	// The file the gate named survives: a project is several documents, and a
 	// repair told "text is hidden" without being told where has to guess.
-	if v.problems[0] != "index.html: Text is hidden beneath an opaque element." {
-		t.Fatalf("the finding lost the file the gate named: %q", v.problems[0])
+	//
+	// Asserted on the set rather than on problems[0]: the walk visits the
+	// report's sections in sorted key order, so "craft" comes before "lint"
+	// and the order is stable but arbitrary. It used to be Go's random map
+	// order, and this assertion passed or failed by luck.
+	all := strings.Join(v.problems, "\n")
+	if !strings.Contains(all, "index.html: Text is hidden beneath an opaque element.") {
+		t.Fatalf("the finding lost the file the gate named: %v", v.problems)
 	}
-	if !strings.Contains(v.problems[1], "2.4s of nothing") {
+	if !strings.Contains(all, "2.4s of nothing") {
 		t.Fatalf("a nested finding was missed: %v", v.problems)
 	}
 	// Warnings do not refuse a film. The gate the render has to pass fails on
@@ -419,5 +425,72 @@ func TestTheContractSaysWhatToDoWithNoPhotograph(t *testing.T) {
 				"model with no photograph of its own copies the example and the film\n"+
 				"is refused after it is written", want)
 		}
+	}
+}
+
+// The producer makes the file, then compares the tag to it, then fail-closes
+// the film — after the media is paid for. Measured on dev: a draft the in-job
+// gate PASSED and prepare found complete still died on `--type image` written
+// on a <video>.
+func TestAnElementThatCannotHoldItsMediaIsAFindingOfOurs(t *testing.T) {
+	// The dev failure, verbatim in shape.
+	got := mismatchedMediaKind(`<video data-media-args='["resolve","--type","image","--intent","cold brew over ice"]' ` +
+		`id="bg-footage" class="clip" muted data-start="0" data-duration="17"></video>`)
+	if !strings.Contains(got, "--type image") || !strings.Contains(got, "<img>") {
+		t.Fatalf("the mismatch was not named with the element that can hold it: %q", got)
+	}
+	// It must say which way to fix it, or the model swaps the type and loses
+	// the photograph the brief asked for.
+	if !strings.Contains(got, "Change the element to match") {
+		t.Fatalf("the finding does not say which side to change: %q", got)
+	}
+
+	// Every pairing the contract allows is silence.
+	for _, ok := range []string{
+		`<img data-media-args='["resolve","--type","image"]'/>`,
+		`<img data-media-args='["resolve","--type","logo","--entity","Trendly"]'/>`,
+		`<img data-media-args='["generate","--type","cutout"]'/>`,
+		`<video data-media-args='["generate","--type","video"]'></video>`,
+		`<video data-media-args='["generate","--type","avatar","--photo","assets/a.jpg"]'></video>`,
+		`<video data-media-args='["generate","--type","lipsync"]'></video>`,
+		`<audio data-media-args='["resolve","--type","sfx"]'></audio>`,
+		`<audio data-media-args='["generate","--type","music"]'></audio>`,
+		`<audio data-media-args='["resolve","--type","voice"]'></audio>`,
+		// No declaration at all, and an element with a plain src, are not ours.
+		`<img src="assets/logo.svg"/><video src=".media/x.mp4"></video>`,
+		// An unknown type is the CLI's to refuse, not ours to guess at.
+		`<video data-media-args='["generate","--type","hologram"]'></video>`,
+	} {
+		if got := mismatchedMediaKind(ok); got != "" {
+			t.Fatalf("a valid declaration was refused: %s\n%s", ok, got)
+		}
+	}
+
+	// Two different mismatches are both named, and a repeated one is named once.
+	both := mismatchedMediaKind(
+		`<video data-media-args='["resolve","--type","image"]'></video>` +
+			`<video data-media-args='["resolve","--type","image"]'></video>` +
+			`<img data-media-args='["generate","--type","avatar"]'/>`)
+	// Counted in the clause that lists the mismatches — the explanation after
+	// it names every type by design.
+	listed, _, _ := strings.Cut(both, ". The file is made first")
+	if strings.Count(listed, "--type image") != 1 {
+		t.Fatalf("the same mismatch was reported twice: %q", listed)
+	}
+	if !strings.Contains(listed, "--type avatar") {
+		t.Fatalf("the second mismatch was not reported: %q", listed)
+	}
+}
+
+// And the contract states the rule, since the finding only catches a model
+// that already got it wrong once.
+func TestTheContractSaysTheElementMustMatchTheType(t *testing.T) {
+	c := hfproject.AuthoringContract
+	if !strings.Contains(c, "THE ELEMENT MUST MATCH THE --type") {
+		t.Fatal("the contract lists the media types but never says which element holds which")
+	}
+	if !strings.Contains(c, `<img class="clip">`) {
+		t.Fatal("the contract does not say a still can be timed, which is the reason\n" +
+			"a model reaches for <video> and then fills it with an image")
 	}
 }
