@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { ALLOWED_MEDIA_USE, ALLOWED_VERBS, deScratch, helpArgs, screenArg, screenVerb, sweepStrays, verbTimeoutMs, withBudget } from "./verbs";
+import { ALLOWED_MEDIA_USE, ALLOWED_SKILLS, ALLOWED_VERBS, deScratch, helpArgs, readSkill, runVerbs, screenArg, screenVerb, sweepStrays, verbTimeoutMs, withBudget } from "./verbs";
 
 test("the read-only verbs pass", () => {
     for (const verb of ALLOWED_VERBS) {
@@ -386,4 +386,49 @@ test("every word of a help topic is screened, not just the first", () => {
         // model told its whole string was wrong retries the whole string.
         assert.ok(!got.refused.startsWith(`"${topic}"`), `the refusal should name the bad word, got: ${got.refused}`);
     }
+});
+
+// ── The skill mode ───────────────────────────────────────────────────────
+// These files are what the authoring prompt quotes in place of a paraphrase
+// of the renderer's contract, so a version bump that moves them has to fail
+// loudly here rather than quietly produce a prompt with no contract in it.
+
+test("the hyperframes skill is readable from the installed package", async () => {
+    const res = await readSkill("hyperframes");
+    assert.equal(res.ok, true, res.refused ?? res.error);
+    // The ## Contract section is the part the prompt slices out. If this
+    // heading ever changes, the slice in Go returns nothing and the model is
+    // authoring with no contract at all — which is why it is asserted here,
+    // against the real installed file, and not in a fixture.
+    assert.match(res.stdout ?? "", /^## Contract$/m);
+    assert.match(res.stdout ?? "", /data-duration/);
+});
+
+test("every allowlisted skill is actually installed", async () => {
+    for (const name of ALLOWED_SKILLS) {
+        const res = await readSkill(name);
+        assert.equal(res.ok, true, `${name}: ${res.refused ?? res.error}`);
+        assert.ok((res.stdout ?? "").length > 500, `${name} is suspiciously short`);
+    }
+});
+
+test("a skill name outside the allowlist is refused, traversal included", async () => {
+    for (const name of ["../../../etc/passwd", "hyperframes/../..", "", "nope"]) {
+        const res = await readSkill(name);
+        assert.equal(res.ok, false, `${name} should not be readable`);
+        // Refused by the allowlist, NOT by a failed file read: the difference
+        // matters because the caller falls back on `error` and gives up on
+        // `refused`.
+        assert.ok(res.refused, `${name} was answered with an error, not a refusal`);
+    }
+});
+
+test("a mode this build does not know is refused by name, not run as a verb", async () => {
+    // The real skew: a backend deployed ahead of this image asks for a mode
+    // that did not exist when the image was built. Before this guard it fell
+    // into the run branch and came back talking about the verb allowlist.
+    const res = await runVerbs({ kind: "verbs", mode: "telepathy" as never, verb: "check" });
+    assert.equal(res.ok, false);
+    assert.match(res.refused ?? "", /does not know the "telepathy" mode/);
+    assert.match(res.refused ?? "", /older than its caller/);
 });

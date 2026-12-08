@@ -117,8 +117,23 @@ export interface HyperframesEnvOptions {
  */
 function hyperframesEntry(): string {
     if (process.env.TRENDLY_HYPERFRAMES_ENTRY) return process.env.TRENDLY_HYPERFRAMES_ENTRY;
-    const pkgJson = require.resolve("hyperframes/package.json");
-    return join(dirname(pkgJson), "bin", "hyperframes.mjs");
+    return join(hyperframesRoot(), "bin", "hyperframes.mjs");
+}
+
+/**
+ * The installed package's own directory.
+ *
+ * Resolved the same way as the CLI entry, and for the same reason: cwd is a
+ * materialised project with no module chain of its own.
+ *
+ * Exported because the package ships more than an executable. `dist/skills/`
+ * holds the SKILL.md files that are the renderer's OWN statement of its
+ * contract, at exactly the version pinned in package.json — which is what
+ * lets the authoring prompt quote them instead of paraphrasing them. See
+ * readSkill in verbs.ts.
+ */
+export function hyperframesRoot(): string {
+    return dirname(require.resolve("hyperframes/package.json"));
 }
 
 /**

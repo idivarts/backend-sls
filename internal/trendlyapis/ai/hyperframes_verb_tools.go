@@ -80,7 +80,14 @@ const hfDocsDescription = "Read a Hyperframes documentation topic, from the exac
 	"and it is more complete than the instructions you were given. " +
 	"Read it before writing a project if you are unsure what an " +
 	"attribute does.\n\n" +
-	"Pass no topic to list the topics."
+	"Pass no topic to list the topics.\n\n" +
+	"Three topics are not doc pages but the renderer's own SKILL files, at " +
+	"the same pinned version: \"hyperframes\" is its twelve-rule render " +
+	"contract, \"hyperframes-cli\" its commands, \"media-use\" what media " +
+	"costs and what is free. They are written for someone driving the CLI by " +
+	"hand, so they name commands you have no tool for and a desktop app that " +
+	"is not this one — read them for the RULES, and where they disagree with " +
+	"your instructions about this deployment, your instructions win."
 
 const hfRunDescription = "Run one read-only Hyperframes command against a film and read what " +
 	"it says.\n\n" +
@@ -121,7 +128,9 @@ func hfDocsTool() openrouter.Tool {
 		hfDocsDescription,
 		openrouter.ObjectSchema(map[string]any{
 			"topic": openrouter.StringProp(
-				"The topic, one word, e.g. \"data-attributes\". Omit to list them."),
+				"The topic, one word, e.g. \"data-attributes\" — or a skill name: " +
+					"\"hyperframes\", \"hyperframes-cli\", \"media-use\". " +
+					"Omit to list the doc topics."),
 		}, nil),
 	)
 }
@@ -271,11 +280,33 @@ func runHFSelfDescribe(ctx context.Context, mode hfverbs.Mode, arguments string)
 		subject = strings.TrimSpace(a.Verb)
 	}
 
+	// ── A skill name reaches the skill, not a doc page ───────────────────
+	// Folded into hf_docs rather than given a fourth tool. The model is
+	// asking the same question either way — "what does this version say?" —
+	// and a tool per answer shape is how a tool list stops being read. The
+	// worker refuses an unknown name in either mode with a sentence, so a
+	// guess costs one turn and teaches the model the real list.
+	if mode == hfverbs.ModeDocs && hyperframesSkills[subject] {
+		mode = hfverbs.ModeSkill
+	}
+
 	res, err := hfverbs.Invoke(ctx, hfverbs.Request{Mode: mode, Verb: subject})
 	if err != nil {
 		return hfErrorResult(err), nil
 	}
 	return hfResult(res), nil
+}
+
+// hyperframesSkills are the SKILL.md files the installed package ships.
+//
+// Kept in step with ALLOWED_SKILLS in services/render-worker/src/verbs.ts. A
+// name missing here is not a security hole — the worker's own allowlist is the
+// boundary — only a name that would be looked up as a doc topic and answered
+// "no such topic".
+var hyperframesSkills = map[string]bool{
+	"hyperframes":     true,
+	"hyperframes-cli": true,
+	"media-use":       true,
 }
 
 // runHFRun answers hf_run.

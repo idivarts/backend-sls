@@ -35,15 +35,25 @@ import (
 
 // Mode says which of the three things the service does is wanted.
 //
-// help and docs need no project and no S3 read — they ask the installed CLI to
-// describe itself, which is the cheapest and most useful call here: it is what
-// replaces the hand-written contract that has already shipped wrong twice.
+// help, docs and skill need no project and no S3 read — they ask the installed
+// package to describe itself, which is the cheapest and most useful call here:
+// it is what replaces the hand-written contract that had already shipped wrong
+// twice.
 type Mode string
 
 const (
 	ModeRun  Mode = "run"
 	ModeHelp Mode = "help"
 	ModeDocs Mode = "docs"
+	// ModeSkill reads one of the SKILL.md files the npm package ships, by
+	// name (hyperframes, hyperframes-cli, media-use). Not a CLI call at all —
+	// a file read out of the installed package, so it answers in milliseconds
+	// and works on a container whose temp volume is full.
+	//
+	// It exists so the authoring prompt can QUOTE the renderer's own contract
+	// at the pinned version instead of paraphrasing it in Go. See
+	// internal/trendlyapis/design/contract_runtime.go.
+	ModeSkill Mode = "skill"
 )
 
 // Request is the worker's VerbRequest. Keep in sync with verbs.ts.
