@@ -23,6 +23,7 @@ import (
 
 	"log"
 
+	"github.com/idivarts/backend-sls/internal/models/hfdoc"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 	"github.com/idivarts/backend-sls/internal/studiojobs"
 	"github.com/idivarts/backend-sls/pkg/hfproject"
@@ -161,28 +162,16 @@ func runWriteHyperframesProject(ctx context.Context, brandID, arguments string) 
 	// pointer back and leaves the timeline describing a different film —
 	// three clips drawn over a two-scene project, and a scene panel listing
 	// something that is not there.
-	scenes := make([]trendlymodels.DesignScene, 0, len(project.Scenes))
-	for _, sc := range project.Scenes {
-		scenes = append(scenes, trendlymodels.DesignScene{
-			ID:         sc.ID,
-			Src:        sc.Src,
-			StartMs:    sc.StartMs,
-			DurationMs: sc.DurationMs,
-			TrackIndex: sc.TrackIndex,
-			TrackKind:  sc.TrackKind,
-		})
-	}
+	// ⚠️ hfdoc.Scenes / hfdoc.Clips, not a loop written here. This path had
+	// its own copy of both loops, and 21e's mixing fields went into the
+	// parser and into the stored struct while this copy kept writing the
+	// nine fields it was born with — so an AI edit saved a revision whose
+	// timeline had lost every fade and volume lane.
+	scenes := hfdoc.Scenes(project)
 	// And the timeline, for the same reason: a restore that put the scenes
 	// back and left the clips describing the previous film would draw rows
 	// for media that is no longer in it.
-	clips := make([]trendlymodels.DesignClip, 0, len(project.Clips))
-	for _, c := range project.Clips {
-		clips = append(clips, trendlymodels.DesignClip{
-			ElementID: c.ElementID, Kind: c.Kind, TrackIndex: c.TrackIndex,
-			Authored: c.Authored, StartMs: c.StartMs, DurationMs: c.DurationMs,
-			Label: c.Label, Src: c.Src, Pending: c.Pending,
-		})
-	}
+	clips := hfdoc.Clips(project)
 
 	pruned, err := trendlymodels.CommitDesignRevision(ctx, brandID, a.DesignID, trendlymodels.DesignRevision{
 		N:          rev,

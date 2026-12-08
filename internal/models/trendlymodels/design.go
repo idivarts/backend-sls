@@ -149,6 +149,36 @@ type DesignClip struct {
 	// for and not fetched, or a caption track with no words. Mirrors
 	// hfproject.Clip.Pending, which is where the rule is decided.
 	Pending bool `json:"pending,omitempty" firestore:"pending,omitempty"`
+
+	// ── The rest of the composition contract ────────────────────────────
+	// Every field below mirrors hfproject.Clip, which is where each one is
+	// explained. Do not add one here without adding it to hfdoc.Clips:
+	// this struct is copied from that one FIELD BY FIELD, and a field added
+	// to the parser and not to the copy is parsed, tested and then dropped
+	// on the floor on its way to the document — which is exactly what
+	// happened to all six of these the first time round.
+
+	// MediaStartMs is the trim point INTO the file, not a position on the
+	// timeline.
+	MediaStartMs int `json:"mediaStartMs,omitempty" firestore:"mediaStartMs,omitempty"`
+	// Volume is the gain; nil means the film did not say, which reads as 1,
+	// while a present 0 is a deliberate silence.
+	Volume *float64 `json:"volume,omitempty" firestore:"volume,omitempty"`
+	// FadeInMs and FadeOutMs are anchored to this clip's own ends.
+	FadeInMs  int `json:"fadeInMs,omitempty" firestore:"fadeInMs,omitempty"`
+	FadeOutMs int `json:"fadeOutMs,omitempty" firestore:"fadeOutMs,omitempty"`
+	// VolumeLane is the automation envelope that ducks a bed under a
+	// voiceover. Capped by the parser; a summary, not the authority.
+	VolumeLane []DesignVolumePoint `json:"volumeLane,omitempty" firestore:"volumeLane,omitempty"`
+	// CompositionSrc is the nested composition a "composition" clip plays.
+	CompositionSrc string `json:"compositionSrc,omitempty" firestore:"compositionSrc,omitempty"`
+}
+
+// DesignVolumePoint is one point on a clip's volume envelope. Ms is from the
+// start of the CLIP, not of the film.
+type DesignVolumePoint struct {
+	Ms    int     `json:"ms" firestore:"ms"`
+	Value float64 `json:"v" firestore:"v"`
 }
 
 // PreviewFrame is one still from the film, with where in it the frame is.
