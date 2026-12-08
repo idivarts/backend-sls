@@ -1,6 +1,6 @@
 package hfproject
 
-// The authoring contract, in one place.
+// OUR half of the authoring contract.
 //
 // Two things write Hyperframes projects: the interactive chat tool
 // (write_hyperframes_project) and the async authoring job. They must be held
@@ -8,8 +8,30 @@ package hfproject
 // written the other way does not — and nobody would know which path produced
 // the broken one.
 //
-// Every rule below was either taken from the `hyperframes` skill shipped in
-// the npm package, or learned by rendering a real reel and reading what
+// ⚠️ This file is no longer the whole contract, and what left it is the point.
+// Until 21d it also paraphrased the renderer's own rules, which is a second
+// copy of a pinned dependency's behaviour with nothing keeping it true — and
+// it had shipped wrong twice. Those rules now come from the installed package
+// at runtime (contract_runtime.go: `docs data-attributes` plus the twelve-rule
+// Contract section of its own SKILL.md), so a version bump updates the prompt
+// with no edit here.
+//
+// What is left below is what no upstream document will ever tell us. It is
+// most of the text, which was the surprise of that phase:
+//
+//   - OVERRIDES. Their shape mounts one sub-composition per scene, and their
+//     attribute reference documents data-composition-src. That path does not
+//     render here (see the measurement below), so the override has to name the
+//     attribute and refuse it, in the same prompt that just documented it.
+//   - OUR MACHINERY. data-media-args is ours; it appears in no upstream doc,
+//     because in their world a person runs media-use at a keyboard and here we
+//     run it for the model between the write and the check. So are the refused
+//     flags, the studio's track rows and the brand kit's variables.
+//   - MEASURED HERE. The fonts this container actually resolves, the
+//     two-words-per-second voiceover budget, the avatar casting rule, and the
+//     contrast failures `check` refuses films for.
+//
+// Every rule below was learned by rendering a real reel and reading what
 // `check --json` complained about. The ones that cost a cycle to find are
 // marked in the prose, because a rule with a reason survives an edit and a
 // bare rule does not.
@@ -54,10 +76,25 @@ package hfproject
 // AuthoringContract is the shape and the rules of a Hyperframes project.
 const AuthoringContract = `A Hyperframes project is rendered to MP4 by seeking a paused GSAP timeline frame by frame.
 
+WHERE THIS DEPLOYMENT DIFFERS FROM THE CONTRACT ABOVE. Everything above is the
+renderer's own, read from the version installed here, and it holds except where
+this section says otherwise. These are not preferences; each one is a measured
+failure of this deployment's render path.
+
 WRITE ONE FILE: index.html. Everything — styles, scenes, the timeline — lives in it.
-Do NOT create files under compositions/ and do NOT use data-composition-src: a
-mounted sub-composition does not render in this environment, and the film comes
-out as unstyled text.
+Do NOT create files under compositions/ and do NOT use data-composition-src,
+even though the attribute reference above documents it: a mounted
+sub-composition does not render in this environment, and the film comes out as
+unstyled default-serif text in the corner of every frame. One document means one
+<head>, one script tag and one timeline, registered as window.__timelines["main"]
+on a root carrying data-composition-id="main".
+
+THE FILM'S SIZE IS GIVEN TO YOU below, per design, and is usually portrait.
+Ignore any default resolution named above.
+
+YOU CANNOT RUN THE CLI. No init, capture, snapshot, preview, render or
+catch-up — the only tools you have are the ones you were given, and media is
+declared in the film rather than fetched by you (see below).
 
 index.html:
 <html data-composition-variables='[{"id":"headline","type":"string","label":"Headline","default":"…"}]'>
@@ -89,23 +126,19 @@ index.html:
   </body>
 </html>
 
-RULES — each is enforced, and breaking one fails the render:
-1. ONE timeline, registered LAST, after every tween: window.__timelines["main"] = tl. The id on the root must be data-composition-id="main".
-2. Every timed element INSIDE a scene carries class="clip", data-start and data-duration in SECONDS, and shows over [start, start+duration). A clip with data-start="0.15" leaves frame 0 empty — and frame 0 is the thumbnail social players use, so the first scene's main element starts at 0.
-3. The film's length is the ROOT's data-duration. Overrun is cut; an early end holds the last frame.
-4. Each scene is a <section> directly under the root carrying data-scene="<id>", data-start and data-duration — and NOT class="clip", because a clip that contains other elements is flagged by check. The runtime still hides a section outside its time range. These ids and times are what the app draws its timeline from, so every scene needs them, and scenes must not overlap in time.
-5. Use fromTo, never from. The renderer re-seeks, and "from" records its start state once, so it drifts on seek-back.
-6. Nothing may depend on real time: no Date.now(), no unseeded Math.random(), no fetch, no timers, no repeat:-1. Everything visible is a function of timeline time.
-7. Never tween display, visibility or autoAlpha on a .clip — animate a child. Never put a CSS transform on an element GSAP transforms.
-8. Size the root and every scene with inset: 0, never hard-coded pixels.
-9. Ids must be unique across the document — prefix them with the scene (#hook-title, not #title).
-10. Never add a <script src> for GSAP. The worker vendors GSAP and injects it into <head>; a tag you write is one we would immediately rewrite.
-11. Fonts: only 'Noto Sans', 'Liberation Sans', 'DejaVu Sans' and the generic families resolve. Anything else needs an @font-face to a file in assets/.
-12. Something must keep moving: a stretch over 3s with nothing changing fails the check. Mark a deliberate pause data-hold.
-13. Keep content inside the middle 90% of the canvas and text inside the middle 80%. Phones crop the edges.
-14. Scenes that are not on screen must not be visible: give every scene opacity:0 in CSS and let the timeline bring it in and take it out. Two scenes drawn at once is the most common way a film comes out unreadable.
-15. Do not tween a property the browser snaps to whole pixels during layout — letterSpacing, width, height, margin, padding. check rejects them. Animate transform, opacity, scale, x and y instead.
-16. Every word must clear WCAG AA against what is ACTUALLY behind it: 3:1 for display type, 4.5:1 for body copy. check measures the real pairing and refuses the film below it — this is the most common reason a finished-looking film will not render. A gradient or a tint over a photograph is not a contrast guarantee: put the words on a solid panel, or on a scrim dark enough to win on the brightest part of the image, and keep a low-contrast colour for an accent that carries no meaning on its own. White on a mid-tone is usually the failure; near-black on near-white, or white on a deep, saturated ground, usually passes.
+ALSO ENFORCED HERE — learned by rendering real films and reading what check
+refused. Breaking one fails the render even though nothing above forbids it:
+1. Each scene is a <section> directly under the root carrying data-scene="<id>", data-start and data-duration — and NOT class="clip", because a clip that contains other elements is flagged by check. The runtime still hides a section outside its time range. These ids and times are what the app draws its timeline from, so every scene needs them, and scenes must not overlap in time.
+2. Scenes that are not on screen must not be visible: give every scene opacity:0 in CSS and let the timeline bring it in and take it out. Two scenes drawn at once is the most common way a film comes out unreadable.
+3. Use fromTo, never from. The renderer re-seeks, and "from" records its start state once, so it drifts on seek-back.
+4. The first scene's main element starts at data-start="0". A clip starting at 0.15 leaves frame 0 empty, and frame 0 is the thumbnail social players use.
+5. Size the root and every scene with inset: 0, never hard-coded pixels.
+6. Ids must be unique across the document — prefix them with the scene (#hook-title, not #title).
+7. Never add a <script src> for GSAP. The worker vendors GSAP and injects it into <head>; a tag you write is one we would immediately rewrite.
+8. Fonts: of the families that resolve by name, this container has only 'Noto Sans', 'Liberation Sans', 'DejaVu Sans' and the generic families. Anything else needs an @font-face to a file in assets/ — including a family named in the brand kit, which is supplied to you as a file for exactly this reason.
+9. Something must keep moving: a stretch over 3s with nothing changing fails the check. Mark a deliberate pause data-hold.
+10. Do not tween a property the browser snaps to whole pixels during layout — letterSpacing, width, height, margin, padding. check rejects them. Animate transform, opacity, scale, x and y instead.
+11. Every word must clear WCAG AA against what is ACTUALLY behind it: 3:1 for display type, 4.5:1 for body copy. check measures the real pairing and refuses the film below it — this is the most common reason a finished-looking film will not render. A gradient or a tint over a photograph is not a contrast guarantee: put the words on a solid panel, or on a scrim dark enough to win on the brightest part of the image, and keep a low-contrast colour for an accent that carries no meaning on its own. White on a mid-tone is usually the failure; near-black on near-white, or white on a deep, saturated ground, usually passes.
 MEDIA — WRITE THE COMMAND, DO NOT DRAW IT AND DO NOT LINK IT.
 You cannot fetch anything, and a remote URL breaks a render that must work
 with no network. So when a scene wants a photograph, a video, music or a
@@ -244,8 +277,10 @@ Give the caption container the SAME window as the audio it follows — the
 same data-start and at least the same data-duration. The container is itself
 a timed element, so words timed past its window are never drawn.
 
-TRACKS. Every timed element also says which ROW of the timeline it sits
-on, with data-track-index:
+TRACKS. data-track-index is A STUDIO DISPLAY CONVENTION and nothing else —
+the render never reads it, it does not set paint order (that is z-index) and it
+does not stop two things overlapping. It is how OUR editor draws the film as
+rows, so the rows below are the ones this app expects:
 
   0  the scenes
   1  pictures and video
@@ -261,25 +296,39 @@ on, with data-track-index:
 It costs one attribute and it is what lets a person see the film as rows
 and move one thing without moving the rest. Text inside a scene does not
 need it — the scene it sits in carries the row.
+Put each thing on the row its kind belongs to. A score on the picture row is
+not a render failure; it is a timeline the person cannot read.
 
 EVERY media element needs its own id. The renderer discovers media by id and
 refuses a film without one: "<audio> has data-start but no id attribute ...
 this audio will be SILENT in renders".
 
-resolve --type is one of: image, icon, logo, bgm, sfx, voice. generate
+resolve --type is one of: image, icon, bgm, sfx, voice. generate
 --type is one of: image, video, lipsync, avatar, cutout, voice, music.
+
+DO NOT DECLARE A LOGO. resolve --type logo searches public logo sources by
+name and answers with whatever it finds there — a stranger's mark, or nothing
+at all. THIS brand's logo is already in the project as a file, and the brand
+kit gives you both ways to use it:
+
+  <img id="brand-mark" class="clip" data-start="0" data-duration="3" src="assets/brand-logo.svg" />
+  <div id="mark" style="background-image:var(--brand-logo)"></div>
+
+The exact filename is in the list of files this project holds (the extension
+follows the original — .svg, .png). If that list has no brand-logo file, this
+brand has no logo on record: set the name in type, and do not go looking for a
+mark elsewhere.
 
 THE ELEMENT MUST MATCH THE --type, and this is checked only after the file has
 been made and paid for — then the whole film is refused with "<video id=...>
-src is an image, not a video". image, icon, logo and cutout make a still and
+src is an image, not a video". image, icon and cutout make a still and
 belong on an <img>. video, lipsync and avatar make moving footage and belong
 on a <video>. bgm, sfx, voice and music make sound and belong on an <audio>.
 An <img class="clip"> is timed exactly like a <video>, with data-start and
 data-duration, so needing a still ON THE TIMELINE is not a reason to make it a
 <video> — that is the mistake this paragraph exists to stop.
 --intent (resolve) and --prompt or --script (generate) are what it should be,
-in plain words — the more specific, the better the result. For a logo, add
---entity "<the brand>". A sound effect is resolve --type sfx, it answers
+in plain words — the more specific, the better the result. A sound effect is resolve --type sfx, it answers
 from a free library, and a film is far better with one than without.
 Leave src off entirely; it is written for you.
 

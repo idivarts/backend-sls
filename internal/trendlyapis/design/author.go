@@ -945,7 +945,20 @@ func parseAuthoredIndex(raw string) (string, error) {
 //
 // The contract itself lives in pkg/hfproject so the chat tool and this job
 // cannot drift apart. The only thing added here is what differs per design.
-func hyperframesAuthoringSystemPrompt(d *trendlymodels.Design, kit *brandKit, up *uploadSet) string {
+func hyperframesAuthoringSystemPrompt(ctx context.Context, d *trendlymodels.Design, kit *brandKit, up *uploadSet) string {
+	// ── Their contract first, then ours ──────────────────────────────────
+	// The order is load-bearing, not cosmetic. Our half opens with "WHERE
+	// THIS DEPLOYMENT DIFFERS FROM THE CONTRACT ABOVE" and then overrides
+	// data-composition-src by name — which only reads as an override if the
+	// thing it overrides came first. Reversed, the model reads a rule, then a
+	// document that contradicts it with no indication which wins.
+	//
+	// Empty when the verb service could not be reached; see
+	// hfproject.RenderContract for why that degrades rather than fails.
+	contract := hfproject.AuthoringContract
+	if theirs := hfproject.RenderContract(ctx); theirs != "" {
+		contract = theirs + "\n\n" + contract
+	}
 	brand := ""
 	if kit != nil {
 		brand = kit.Prompt
@@ -1000,6 +1013,6 @@ your film.
 If a tool call comes back saying your arguments could not be read, answer with
 the complete index.html as plain text instead — no tool call, no code fence,
 starting at <html and ending at </html>.`,
-		hfproject.AuthoringContract, d.Format.Width, d.Format.Height, d.Format.FPS, brand,
+		contract, d.Format.Width, d.Format.Height, d.Format.FPS, brand,
 		"`media_missing_src`", "`check_budget_reached`", "`check_cleanup_failure`")
 }

@@ -29,12 +29,23 @@ func TestTheContractNamesTheContrastBarEveryDesignIsHeldTo(t *testing.T) {
 
 // Every rule in the list is enforced by check, so the list has to stay a list:
 // a rule appended without a number reads as prose and gets skimmed.
+// ⚠️ 11, not 16. Phase 21d deleted five of them — the ones that were a
+// paraphrase of the renderer's own rules (real time, tweening
+// display/visibility, the film's length, the safe-area box, and the generic
+// half of the font rule). Those now reach the model from the installed
+// package itself. The count is asserted rather than the list because a GAP is
+// the failure that matters: a rule deleted from the middle leaves the prompt
+// telling the model to obey a rule 7 that is not there.
 func TestTheContractRulesAreNumberedWithoutAGap(t *testing.T) {
-	for n := 1; n <= 16; n++ {
+	const rules = 11
+	for n := 1; n <= rules; n++ {
 		marker := "\n" + itoa(n) + ". "
 		if !strings.Contains(AuthoringContract, marker) {
 			t.Fatalf("rule %d is missing from the contract", n)
 		}
+	}
+	if strings.Contains(AuthoringContract, "\n"+itoa(rules+1)+". ") {
+		t.Fatalf("there is a rule %d; update this test's count with it", rules+1)
 	}
 }
 

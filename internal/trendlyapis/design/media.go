@@ -50,6 +50,15 @@ import (
 // "music" or "a photograph" from a panel — and a request validator for a
 // fixed set of buttons is a different thing from a gate on what a film may
 // ask for. It needs to cover what the panel offers and nothing more.
+// ⚠️ "logo" is here and is deliberately NOT in what a model may declare (see
+// hfproject.AuthoringContract, which now tells the model to use the brand's
+// own file instead). resolve --type logo searches public logo sources by name
+// — theSVG, a GitHub organisation, a site's favicon — so for a small Indian
+// D2C brand it answers with a stranger's mark or nothing, after charging for
+// the attempt. A person who picks it from a panel has chosen that lookup on
+// purpose and can see what came back; a model told to declare one spends the
+// run's budget on a mark that is not this brand's and has no way to tell.
+// Same word, two different acts, which is why only one of them kept it.
 var mediaTypes = map[string]bool{
 	"image": true, "icon": true, "logo": true, "bgm": true, "sfx": true, "voice": true,
 	// Made rather than found: a person in a photograph, speaking. Needs a

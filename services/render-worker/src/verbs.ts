@@ -48,12 +48,12 @@
  * below are the only things standing between the model and the CLI's full
  * surface. They are tested, not trusted.
  */
-import { mkdtemp, readdir, rm, statfs } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
 import { BANNED_FLAGS, screenArg } from "./cli-args";
-import { hyperframesEnv, runHyperframes, type CliResult } from "./hyperframes";
+import { hyperframesEnv, hyperframesRoot, runHyperframes, type CliResult } from "./hyperframes";
 import { downloadPrefix } from "./s3";
 
 /**
@@ -340,13 +340,16 @@ interface SweepResult {
 /** How much CLI output travels back. `check --json` is ~16 KB; `inspect` can be far more. */
 const MAX_OUTPUT = 32_768;
 
-export type VerbMode = "run" | "help" | "docs";
+export type VerbMode = "run" | "help" | "docs" | "skill";
 
 export interface VerbRequest {
     kind: "verbs";
-    /** "run" needs a project; "help" and "docs" deliberately do not. */
+    /** "run" needs a project; "help", "docs" and "skill" deliberately do not. */
     mode: VerbMode;
-    /** The verb. For "help", any verb name — help is how the model discovers them. */
+    /**
+     * The verb. For "help", any verb name — help is how the model discovers
+     * them. For "skill", one of ALLOWED_SKILLS.
+     */
     verb?: string;
     args?: string[];
     /** Only for "run": `design-projects/{brand}/{design}/revisions/{n}`. */
@@ -692,6 +695,62 @@ export function helpArgs(
     return { args: words.length > 0 ? ["docs", words[0]] : ["docs"] };
 }
 
+/**
+ * The skills the package ships, by name.
+ *
+ * An allowlist rather than a sanitiser: `verb` is chosen by a caller and
+ * joined onto a path, so the set of legal values is written out here and
+ * anything else is refused. `..` never has to be thought about.
+ */
+export const ALLOWED_SKILLS: ReadonlySet<string> = new Set(["hyperframes", "hyperframes-cli", "media-use"]);
+
+/**
+ * Read one of the installed package's SKILL.md files.
+ *
+ * ── Why this is a mode of this service and not a file in our repo ─────────
+ * The authoring prompt used to carry a HAND-WRITTEN paraphrase of the
+ * renderer's contract. A paraphrase of a pinned dependency is a second copy
+ * of its rules with no mechanism that makes it true, and it had already
+ * shipped wrong twice. These files ARE the contract, written by the people
+ * who wrote the renderer, at exactly the version in our package.json — so
+ * the prompt quotes them instead.
+ *
+ * No CLI, no browser, no temp directory: unlike every other mode here this
+ * one is a file read, which is why it sits ahead of the sweep and costs
+ * nothing. `hyperframes skills update` is deliberately NOT how we get these.
+ * That command installs skills into an AI coding tool's own config
+ * directories (~/.claude/skills and friends) for a person at a keyboard; in
+ * this image it would write to a $HOME nothing reads. The files below ship
+ * inside the npm package already.
+ */
+export async function readSkill(name: string): Promise<VerbResponse> {
+    const skill = (name ?? "").trim();
+    if (!ALLOWED_SKILLS.has(skill)) {
+        return {
+            ok: false,
+            refused:
+                `"${skill}" is not a skill this service reads. ` +
+                `Ask for one of: ${[...ALLOWED_SKILLS].join(", ")}.`,
+        };
+    }
+    const path = join(hyperframesRoot(), "dist", "skills", skill, "SKILL.md");
+    try {
+        const text = await readFile(path, "utf8");
+        const { text: out, truncated } = clip(text);
+        return { ok: true, exitCode: 0, stdout: out, truncated };
+    } catch (err) {
+        // The installed layout changed under us — a version bump moved or
+        // dropped dist/skills. Said plainly, because the caller's fallback
+        // depends on telling this apart from "the service is unreachable".
+        return {
+            ok: false,
+            error:
+                `the installed hyperframes package has no ${skill} skill at dist/skills/${skill}/SKILL.md ` +
+                `(${err instanceof Error ? err.message : String(err)})`,
+        };
+    }
+}
+
 export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     const startedAt = Date.now();
     // One line per invocation, naming the film. Without it a verb that starts
@@ -701,6 +760,17 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
     const label = `${event.mode ?? "run"} ${event.verb ?? ""} ${(event.args ?? []).join(" ")}`.trim();
     const say = (outcome: string) =>
         console.log(`[verbs] ${label} design=${event.designId || "-"} ${outcome} ${Date.now() - startedAt}ms`);
+
+    // ── skill: a file read, so it runs ahead of even the sweep ────────────
+    // Deliberately before sweepStrays: this mode writes nothing to the temp
+    // volume, so a container poisoned by a full disk can still answer it, and
+    // the authoring prompt is exactly the thing that must not fail on a
+    // disk-space problem somewhere else in the service.
+    if (event.mode === "skill") {
+        const res = await readSkill(event.verb ?? "");
+        say(res.ok ? `skill=${event.verb} chars=${res.stdout?.length ?? 0}` : `skill=${event.verb} ${res.refused ?? res.error}`);
+        return { ...res, durationMs: Date.now() - startedAt };
+    }
 
     // ── Clear the temp root BEFORE anything tries to write to it ──────────
     // Deliberately the first thing, ahead of every `mkdtemp` below.
@@ -761,6 +831,26 @@ export async function runVerbs(event: VerbRequest): Promise<VerbResponse> {
                 rm(scratchDir, { recursive: true, force: true }),
             ]);
         }
+    }
+
+    // ── An unknown mode is refused, not run ──────────────────────────────
+    // ⚠️ Found by deploying the backend before this image. A backend that
+    // knows a mode this build does not used to fall through to the `run`
+    // branch, where the mode's NAME was screened as a verb name — so asking
+    // for the "skill" mode on an old worker came back as "hyperframes is not
+    // available from here", a sentence about the allowlist that says nothing
+    // about the real problem. Named explicitly, the skew is readable in
+    // CloudWatch the first time it happens, and a mode added later cannot be
+    // mistaken for a verb.
+    if (event.mode !== undefined && event.mode !== "run") {
+        say(`unknown-mode:${event.mode}`);
+        return {
+            ok: false,
+            refused:
+                `this service does not know the "${event.mode}" mode. ` +
+                `It serves: run, help, docs, skill. ` +
+                `A mode missing here means this image is older than its caller.`,
+        };
     }
 
     const verb = (event.verb ?? "").trim();

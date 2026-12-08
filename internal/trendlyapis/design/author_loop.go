@@ -169,7 +169,7 @@ func (a *authorRun) converse(ctx context.Context) (string, error) {
 // says the writing has stopped.
 func (a *authorRun) conversation(ctx context.Context) (string, error) {
 	msgs := []openrouter.Message{
-		{Role: "system", Content: hyperframesAuthoringSystemPrompt(a.design, a.kit, a.uploads)},
+		{Role: "system", Content: hyperframesAuthoringSystemPrompt(ctx, a.design, a.kit, a.uploads)},
 		{Role: "user", Content: a.userMessage()},
 	}
 
