@@ -313,18 +313,12 @@ func ChatCompletion(ctx context.Context, req ChatRequest) (*ChatResponse, error)
 	// What this call cost, before any caller sees it. OpenRouter reports no
 	// cost at all for a model served through our own provider key, and every
 	// meter in the codebase reads this one field — see pricing.go.
-	priceUsage(modelOf(&resp, req), resp.Usage)
+	// Both ids: the one the response names first, since OpenRouter resolves
+	// aliases and may route a request to a different variant than it was asked
+	// for — then the one we asked for, because a resolved name that is not
+	// itself listed in /models must not cost us the charge.
+	priceUsage(resp.Usage, resp.Model, req.Model)
 	return &resp, nil
-}
-
-// modelOf is the id the completion actually ran on: the one the response names
-// where there is one, since OpenRouter resolves aliases and may route a request
-// to a different variant than it was asked for.
-func modelOf(resp *ChatResponse, req ChatRequest) string {
-	if resp != nil && resp.Model != "" {
-		return resp.Model
-	}
-	return req.Model
 }
 
 func ChatCompletionStream(ctx context.Context, req ChatRequest, cb StreamCallbacks) error {
@@ -411,11 +405,11 @@ func ChatCompletionStream(ctx context.Context, req ChatRequest, cb StreamCallbac
 	}
 	if cb.OnDone != nil {
 		// Same as the non-streamed path: the charge is filled in before the
-		// caller meters it. See pricing.go. The requested id, not a resolved
-		// one — the stream's chunks are not parsed for a model field, and an
-		// alias that priced nothing simply falls back to no charge, which is
-		// what happened before this existed.
-		priceUsage(req.Model, usage)
+		// caller meters it. See pricing.go. Only the requested id here — the
+		// stream's chunks are not parsed for a model field — so an alias that
+		// is not itself listed in /models falls back to no charge, which is
+		// what happened everywhere before this existed.
+		priceUsage(usage, req.Model)
 		cb.OnDone(usage)
 	}
 	return nil

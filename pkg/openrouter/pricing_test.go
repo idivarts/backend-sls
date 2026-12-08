@@ -2,6 +2,7 @@ package openrouter
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -36,9 +37,9 @@ func list() *priceList {
 func TestAModelThatReportsNoCostIsStillCharged(t *testing.T) {
 	withPrices(t, list())
 	u := &Usage{PromptTokens: 200000, CompletionTokens: 20000, TotalTokens: 220000}
-	priceUsage("anthropic/claude-opus-4.8", u)
+	priceUsage(u, "anthropic/claude-opus-4.8")
 	want := 200000*0.000005 + 20000*0.000025 // $1.50
-	if u.Cost != want {
+	if math.Abs(u.Cost-want) > 1e-9 {
 		t.Fatalf("cost = %v, want %v", u.Cost, want)
 	}
 	if u.Cost <= 0 {
@@ -51,7 +52,7 @@ func TestAModelThatReportsNoCostIsStillCharged(t *testing.T) {
 func TestAReportedCostIsNeverOverwritten(t *testing.T) {
 	withPrices(t, list())
 	u := &Usage{PromptTokens: 200000, CompletionTokens: 20000, Cost: 0.00019}
-	priceUsage("anthropic/claude-opus-4.8", u)
+	priceUsage(u, "anthropic/claude-opus-4.8")
 	if u.Cost != 0.00019 {
 		t.Fatalf("a reported cost was overwritten: %v", u.Cost)
 	}
@@ -68,14 +69,14 @@ func TestNoPriceMeansNoCharge(t *testing.T) {
 	fetchPrices = func() (*priceList, error) { return nil, errFetchFailed }
 	t.Cleanup(func() { fetchPrices = real })
 	u := &Usage{PromptTokens: 1000, CompletionTokens: 100}
-	priceUsage("anthropic/claude-opus-4.8", u)
+	priceUsage(u, "anthropic/claude-opus-4.8")
 	if u.Cost != 0 {
 		t.Fatalf("a cost was invented with no price list: %v", u.Cost)
 	}
 
 	withPrices(t, list())
 	v := &Usage{PromptTokens: 1000, CompletionTokens: 100}
-	priceUsage("some/model-we-have-never-seen", v)
+	priceUsage(v, "some/model-we-have-never-seen")
 	if v.Cost != 0 {
 		t.Fatalf("a cost was invented for an unknown model: %v", v.Cost)
 	}
@@ -83,15 +84,15 @@ func TestNoPriceMeansNoCharge(t *testing.T) {
 	// A genuinely free model prices at zero and must stay free rather than
 	// falling through to some default.
 	w := &Usage{PromptTokens: 1000, CompletionTokens: 100}
-	priceUsage("x/free", w)
+	priceUsage(w, "x/free")
 	if w.Cost != 0 {
 		t.Fatalf("a free model was charged: %v", w.Cost)
 	}
 
 	// No usage at all, and usage with no tokens, are both silent.
-	priceUsage("anthropic/claude-opus-4.8", nil)
+	priceUsage(nil, "anthropic/claude-opus-4.8")
 	z := &Usage{}
-	priceUsage("anthropic/claude-opus-4.8", z)
+	priceUsage(z, "anthropic/claude-opus-4.8")
 	if z.Cost != 0 {
 		t.Fatalf("a call with no tokens was charged: %v", z.Cost)
 	}
@@ -115,5 +116,47 @@ func TestAStaleListIsBetterThanNothing(t *testing.T) {
 	}
 	if got.prompt["anthropic/claude-opus-4.8"] != 0.000005 {
 		t.Fatalf("the cached price was lost: %#v", got.prompt)
+	}
+}
+
+// A failing /models must cost ONE fetch per cooldown window, not one per
+// completion. loadPrices holds pricesMu across the fetch, so without the
+// cooldown every call during an outage pays the 3s timeout, serialized behind
+// every other call — twenty chat completions would add a minute between them
+// to learn the same thing twenty times.
+func TestAFailingPriceListIsNotRefetchedPerCall(t *testing.T) {
+	withPrices(t, nil)
+	pricesMu.Lock()
+	oldNext := nextFetch
+	nextFetch = time.Time{}
+	pricesMu.Unlock()
+	t.Cleanup(func() {
+		pricesMu.Lock()
+		nextFetch = oldNext
+		pricesMu.Unlock()
+	})
+
+	calls := 0
+	real := fetchPrices
+	fetchPrices = func() (*priceList, error) { calls++; return nil, errFetchFailed }
+	t.Cleanup(func() { fetchPrices = real })
+
+	for i := 0; i < 5; i++ {
+		loadPrices()
+	}
+	if calls != 1 {
+		t.Fatalf("a failing fetch was retried %d times for 5 calls; the cooldown is not holding", calls)
+	}
+}
+
+// The request's own id is used when the resolved one is not priced, so an
+// alias OpenRouter resolves to an unlisted variant still charges.
+func TestTheRequestedModelIsATheFallback(t *testing.T) {
+	withPrices(t, list())
+	u := &Usage{PromptTokens: 1000, CompletionTokens: 100}
+	priceUsage(u, "anthropic/claude-opus-4.8:some-unlisted-variant", "anthropic/claude-opus-4.8")
+	want := 1000*0.000005 + 100*0.000025
+	if math.Abs(u.Cost-want) > 1e-12 {
+		t.Fatalf("cost = %v, want %v — the requested id did not price the call", u.Cost, want)
 	}
 }

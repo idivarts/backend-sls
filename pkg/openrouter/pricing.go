@@ -47,6 +47,15 @@ type priceList struct {
 var (
 	pricesMu sync.Mutex
 	prices   *priceList
+	// nextFetch is when a failed fetch may be retried. Without it a /models
+	// outage makes EVERY completion pay the fetch timeout, serialized behind
+	// pricesMu — twenty chat completions during an outage would add a minute
+	// of latency between them, to learn the same thing twenty times.
+	nextFetch time.Time
+	// failCooldown is how long a failure is believed. Short enough that a
+	// blip costs one window of charges, long enough that an outage costs one
+	// fetch per window rather than one per call.
+	failCooldown = 2 * time.Minute
 	// Long enough that a warm container asks once a shift, short enough that a
 	// price change reaches us the same day. Nothing depends on it being fresh:
 	// a stale price is a slightly wrong charge, a missing one is no charge.
@@ -61,26 +70,36 @@ var (
 //
 // It prefers what OpenRouter charged us. It falls back to the model's published
 // price only when OpenRouter reported nothing — never to override a real figure.
-func costOf(model string, u *Usage) float64 {
+func costOf(u *Usage, models ...string) float64 {
 	if u == nil {
 		return 0
 	}
 	if u.Cost > 0 {
 		return u.Cost
 	}
-	if model == "" || (u.PromptTokens == 0 && u.CompletionTokens == 0) {
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
 		return 0
 	}
 	p := loadPrices()
 	if p == nil {
 		return 0
 	}
-	pp, okP := p.prompt[model]
-	cp, okC := p.completion[model]
-	if !okP && !okC {
-		return 0
+	// ⚠️ Every id the call could be known by, in order of confidence.
+	// OpenRouter resolves aliases, so the response may name a variant that is
+	// not itself listed in /models — and a priced request id is a better
+	// answer than no charge at all.
+	for _, model := range models {
+		if model == "" {
+			continue
+		}
+		pp, okP := p.prompt[model]
+		cp, okC := p.completion[model]
+		if !okP && !okC {
+			continue
+		}
+		return float64(u.PromptTokens)*pp + float64(u.CompletionTokens)*cp
 	}
-	return float64(u.PromptTokens)*pp + float64(u.CompletionTokens)*cp
+	return 0
 }
 
 // loadPrices returns the cached price list, fetching it if it is missing or
@@ -91,21 +110,24 @@ func loadPrices() *priceList {
 	if prices != nil && time.Since(prices.fetchedAt) < priceTTL {
 		return prices
 	}
+	// A recent failure is believed rather than re-tested. Stale prices beat
+	// nothing: a six-hour-old price is right to the cent far more often than
+	// zero is, and the alternative is paying the timeout on every call.
+	if time.Now().Before(nextFetch) {
+		return prices
+	}
 	fresh, err := fetchPrices()
 	if err != nil {
-		// Logged once per TTL at worst, and worth a line: it means AI calls on
-		// BYOK models are going unbilled until it recovers.
+		nextFetch = time.Now().Add(failCooldown)
+		// Worth a line: it means AI calls whose cost the API does not report
+		// go unbilled until it recovers.
 		log.Printf("openrouter pricing: could not fetch the model price list (%v); "+
-			"calls whose cost the API does not report will not be charged", err)
-		if prices != nil {
-			// Stale beats nothing: a six-hour-old price is right to the cent
-			// far more often than zero is.
-			prices.fetchedAt = time.Now()
-			return prices
-		}
-		return nil
+			"retrying in %s, and until then calls whose cost the API does not "+
+			"report will not be charged", err, failCooldown)
+		return prices
 	}
 	prices = fresh
+	nextFetch = time.Time{}
 	return prices
 }
 
@@ -169,11 +191,11 @@ func fetchPricesFromAPI() (*priceList, error) {
 
 // priceUsage fills a response's cost in place, so that every one of the twenty
 // call sites that reads usage.Cost sees a charge without knowing any of this.
-func priceUsage(model string, u *Usage) {
+func priceUsage(u *Usage, models ...string) {
 	if u == nil || u.Cost > 0 {
 		return
 	}
-	if c := costOf(model, u); c > 0 {
+	if c := costOf(u, models...); c > 0 {
 		u.Cost = c
 	}
 }
