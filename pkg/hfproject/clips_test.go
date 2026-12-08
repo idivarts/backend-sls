@@ -1,6 +1,10 @@
 package hfproject
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
 
 // A reel exactly like the ones dev is making: two scenes, a photograph,
 // music, two voiceovers and two caption tracks. Before this, its timeline
@@ -323,5 +327,218 @@ func TestPendingCoversAnEmptyCaptionTrack(t *testing.T) {
 	}
 	if byID["vo-1"].Pending {
 		t.Fatal("a voiceover with a file is not pending")
+	}
+}
+
+// ── Phase 21e: the attributes the timeline never read ───────────────────
+
+// A film using the half of the composition contract we had been ignoring:
+// a trimmed music bed that ducks under a voiceover, a nested composition
+// played as one clip, and — the defect this phase was handed — icons
+// inside a scene that state no timing at all.
+const mixed = `<!doctype html>
+<html><body>
+  <div id="root" data-composition-id="main" data-duration="12">
+    <audio id="bed" data-media="bgm" src=".media/audio/bgm/b.wav"
+           data-start="0" data-duration="12" data-media-start="2.5"
+           data-volume="0.8" data-fade-in="0.5" data-fade-out="1"
+           data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1}]},{"target":"volume","points":[{"t":0,"v":1},{"t":2.5,"v":0.35},{"t":6,"v":1}]}]}'></audio>
+    <div id="intro-comp" data-composition-src="./intro.html" data-start="0" data-duration="3"></div>
+    <section id="scene-a" data-scene="a" data-start="3" data-duration="6">
+      <img id="icon-1" src=".media/images/i1.svg" />
+      <img id="icon-2" src=".media/images/i2.svg" data-start="4" />
+      <img id="icon-3" src=".media/images/i3.svg" data-start="5" data-duration="1" />
+    </section>
+    <img id="loose" src=".media/images/l.jpg" />
+  </div>
+</body></html>`
+
+func TestATrimmedDuckingBedReportsItsMixing(t *testing.T) {
+	c, ok := byID(Clips(mixed), "bed")
+	if !ok {
+		t.Fatal("the music bed is not on the timeline")
+	}
+	if c.MediaStartMs != 2500 {
+		t.Errorf("trim point: want 2500ms, got %d", c.MediaStartMs)
+	}
+	if c.Volume == nil || *c.Volume != 0.8 {
+		t.Errorf("gain: want 0.8, got %v", c.Volume)
+	}
+	if c.FadeInMs != 500 || c.FadeOutMs != 1000 {
+		t.Errorf("fades: want 500/1000, got %d/%d", c.FadeInMs, c.FadeOutMs)
+	}
+	// The rate lane is real and is deliberately not reported: nothing draws
+	// a speed ramp on a timeline row, and every point costs eleven copies.
+	want := []VolumePoint{{Ms: 0, Value: 1}, {Ms: 2500, Value: 0.35}, {Ms: 6000, Value: 1}}
+	if len(c.VolumeLane) != len(want) {
+		t.Fatalf("volume lane: want %d points, got %#v", len(want), c.VolumeLane)
+	}
+	for i, p := range want {
+		if c.VolumeLane[i] != p {
+			t.Errorf("volume point %d: want %+v, got %+v", i, p, c.VolumeLane[i])
+		}
+	}
+}
+
+func TestANestedCompositionIsOneClipOnThePictureRow(t *testing.T) {
+	c, ok := byID(Clips(mixed), "intro-comp")
+	if !ok {
+		t.Fatal("a nested composition is not on the timeline at all")
+	}
+	if c.Kind != ClipComposition {
+		t.Errorf("kind: want %q, got %q", ClipComposition, c.Kind)
+	}
+	if c.CompositionSrc != "./intro.html" {
+		t.Errorf("src: want ./intro.html, got %q", c.CompositionSrc)
+	}
+	if c.TrackIndex != defaultTrack[ClipImage] {
+		t.Errorf("row: want the picture row %d, got %d", defaultTrack[ClipImage], c.TrackIndex)
+	}
+	if c.DurationMs != 3000 {
+		t.Errorf("width: want 3000ms, got %d", c.DurationMs)
+	}
+	// Named after the film it plays, not after its element id: its path is
+	// in data-composition-src rather than src, so the ordinary file label
+	// does not see it.
+	if c.Label != "intro.html" {
+		t.Errorf("label: want intro.html, got %q", c.Label)
+	}
+}
+
+// ⚠️ The regression this phase was handed. Three icons inside a scene came
+// back `@0+0` and drew as bars with no width — in the data, ungrabbable on
+// the screen.
+func TestMediaInsideASceneInheritsTheSceneWindow(t *testing.T) {
+	cs := Clips(mixed)
+
+	// States nothing: the scene's whole window.
+	if c, _ := byID(cs, "icon-1"); c.StartMs != 3000 || c.DurationMs != 6000 {
+		t.Errorf("icon-1: want 3000+6000 from its scene, got %d+%d", c.StartMs, c.DurationMs)
+	}
+	// States when it starts: runs out with the scene rather than for the
+	// scene's full length from a later beginning.
+	if c, _ := byID(cs, "icon-2"); c.StartMs != 4000 || c.DurationMs != 5000 {
+		t.Errorf("icon-2: want 4000+5000, got %d+%d", c.StartMs, c.DurationMs)
+	}
+	// States both: untouched.
+	if c, _ := byID(cs, "icon-3"); c.StartMs != 5000 || c.DurationMs != 1000 {
+		t.Errorf("icon-3: want its own 5000+1000, got %d+%d", c.StartMs, c.DurationMs)
+	}
+	// Outside every scene: there is nothing to inherit, and inventing a
+	// window would be worse than a zero the app can recognise.
+	if c, _ := byID(cs, "loose"); c.StartMs != 0 || c.DurationMs != 0 {
+		t.Errorf("loose image: want 0+0, got %d+%d", c.StartMs, c.DurationMs)
+	}
+}
+
+// A zero the film MEANT must survive. data-start="0" is an answer, and the
+// fallback reads attributes rather than parsed values for exactly this.
+func TestAnExplicitZeroStartIsNotTreatedAsUnset(t *testing.T) {
+	const doc = `<div id="root" data-composition-id="m" data-duration="9">
+	  <section id="s" data-scene="s" data-start="4" data-duration="5">
+	    <img id="pic" src="a.jpg" data-start="0" data-duration="2" />
+	  </section>
+	</div>`
+	c, _ := byID(Clips(doc), "pic")
+	if c.StartMs != 0 {
+		t.Errorf("an explicit data-start=0 was overwritten by the scene: got %d", c.StartMs)
+	}
+}
+
+func TestTheVolumeLaneCannotSpendTheWholeDocument(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<div id="root" data-composition-id="m" data-duration="9">`)
+	for i := 0; i < 8; i++ {
+		b.WriteString(`<audio id="a`)
+		b.WriteString(strconv.Itoa(i))
+		b.WriteString(`" src="x.wav" data-start="0" data-duration="9" data-automation='{"lanes":[{"target":"volume","points":[`)
+		for pt := 0; pt < 40; pt++ {
+			if pt > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString(`{"t":`)
+			b.WriteString(strconv.Itoa(pt))
+			b.WriteString(`,"v":0.5}`)
+		}
+		b.WriteString(`]}]}'></audio>`)
+	}
+	b.WriteString(`</div>`)
+
+	total := 0
+	for _, c := range Clips(b.String()) {
+		if len(c.VolumeLane) > maxLanePointsPerClip {
+			t.Errorf("%s kept %d points, over the per-clip cap", c.ElementID, len(c.VolumeLane))
+		}
+		total += len(c.VolumeLane)
+	}
+	if total > maxLanePointsPerFilm {
+		t.Errorf("the film kept %d points, over the %d budget", total, maxLanePointsPerFilm)
+	}
+	if total == 0 {
+		t.Fatal("the budget swallowed every lane, so nothing is drawn at all")
+	}
+}
+
+func TestMalformedAutomationLeavesTheClipOnTheTimeline(t *testing.T) {
+	const doc = `<div id="root" data-composition-id="m" data-duration="9">
+	  <audio id="bad" src="x.wav" data-start="0" data-duration="9" data-automation='{not json'></audio>
+	</div>`
+	c, ok := byID(Clips(doc), "bad")
+	if !ok {
+		t.Fatal("a clip disappeared because its automation would not parse")
+	}
+	if c.VolumeLane != nil {
+		t.Errorf("want no lane, got %#v", c.VolumeLane)
+	}
+}
+
+// The root wrapper is the film, not a clip in it — even though a nested
+// composition is a clip and the two can look alike.
+func TestTheRootCompositionIsStillNotAClip(t *testing.T) {
+	for _, c := range Clips(mixed) {
+		if c.ElementID == "root" {
+			t.Fatal("the composition wrapper was drawn as a clip")
+		}
+	}
+}
+
+// ⚠️ data-end is absolute, so inheriting a START without re-measuring the
+// length runs the clip past the end the film states. Caught in review of
+// this phase: the bar drew 3s→8s for a clip the film ends at 5s.
+func TestAnEndWithoutAStartKeepsTheEndTheFilmStates(t *testing.T) {
+	const doc = `<div id="root" data-composition-id="m" data-duration="12">
+	  <section id="s" data-scene="s" data-start="3" data-duration="6">
+	    <img id="pic" src="a.jpg" data-end="5" />
+	    <img id="daft" src="b.jpg" data-end="1" />
+	  </section>
+	</div>`
+	cs := Clips(doc)
+	if c, _ := byID(cs, "pic"); c.StartMs != 3000 || c.DurationMs != 2000 {
+		t.Errorf("pic: want 3000+2000 (ending at the stated 5s), got %d+%d (ends %d)",
+			c.StartMs, c.DurationMs, c.StartMs+c.DurationMs)
+	}
+	// Ends before the scene holding it begins. The film contradicts itself
+	// and that is not ours to resolve, so it is left exactly as written.
+	if c, _ := byID(cs, "daft"); c.StartMs != 0 || c.DurationMs != 1000 {
+		t.Errorf("daft: want it left as written at 0+1000, got %d+%d", c.StartMs, c.DurationMs)
+	}
+}
+
+// ⚠️ 0 is silence, not "unsaid". A float64 stored both as the same zero,
+// omitempty dropped both, and the app read a deliberate mute as full gain.
+func TestAnExplicitSilenceIsNotTheSameAsNoGainAtAll(t *testing.T) {
+	const doc = `<div id="root" data-composition-id="m" data-duration="9">
+	  <audio id="muted" src="a.wav" data-start="0" data-duration="9" data-volume="0"></audio>
+	  <audio id="unsaid" src="b.wav" data-start="0" data-duration="9"></audio>
+	</div>`
+	cs := Clips(doc)
+	muted, _ := byID(cs, "muted")
+	if muted.Volume == nil {
+		t.Error("an explicit data-volume=0 was reported as if the film said nothing")
+	} else if *muted.Volume != 0 {
+		t.Errorf("muted: want 0, got %v", *muted.Volume)
+	}
+	if unsaid, _ := byID(cs, "unsaid"); unsaid.Volume != nil {
+		t.Errorf("a clip with no data-volume should report nil, got %v", *unsaid.Volume)
 	}
 }

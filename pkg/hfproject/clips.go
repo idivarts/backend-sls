@@ -32,6 +32,7 @@ package hfproject
 // over HTML works for a month and then quietly corrupts someone's design.
 
 import (
+	"encoding/json"
 	"path"
 	"sort"
 	"strconv"
@@ -69,6 +70,44 @@ type Clip struct {
 	// Src is the file behind it, where it has one.
 	Src string `json:"src,omitempty" firestore:"src,omitempty"`
 
+	// MediaStartMs is how far INTO the source file this clip begins — the
+	// trim point, `data-media-start`. Not a position on the timeline: a
+	// clip at StartMs 4000 with MediaStartMs 2000 appears four seconds in
+	// and plays the file from its second second.
+	MediaStartMs int `json:"mediaStartMs,omitempty" firestore:"mediaStartMs,omitempty"`
+
+	// Volume is `data-volume`: the clip's gain, where 1 is 0 dB, 0 is
+	// silence and the renderer boosts to 3.98 (+12 dB).
+	//
+	// ⚠️ A POINTER because 0 is a real answer. The contract says plainly
+	// that `data-volume="0"` is silence, so a plain float64 would store an
+	// explicitly muted bed and a bed that never set a gain as the same
+	// zero — and `omitempty` would then drop both, leaving the app to read
+	// the deliberate mute as "unsaid" and draw it at full level. nil means
+	// the film did not say, which readers take as 1.
+	Volume *float64 `json:"volume,omitempty" firestore:"volume,omitempty"`
+
+	// FadeInMs and FadeOutMs are the clip-edge fades, `data-fade-in` and
+	// `data-fade-out`. Linear ramps anchored to this clip's own ends, which
+	// is why they are durations and not positions.
+	FadeInMs  int `json:"fadeInMs,omitempty" firestore:"fadeInMs,omitempty"`
+	FadeOutMs int `json:"fadeOutMs,omitempty" firestore:"fadeOutMs,omitempty"`
+
+	// VolumeLane is the `data-automation` volume envelope, in the order it
+	// plays — what makes a music bed duck under a voiceover. Empty when the
+	// film has no lane on this clip.
+	//
+	// ⚠️ A SUMMARY, not the authority. The renderer allows 512 points a
+	// lane; this keeps at most maxLanePointsPerClip of them, and
+	// maxLanePointsPerFilm across the film (see why at each), so a
+	// hand-drawn envelope is drawn approximately. Anything that needs the
+	// true shape reads the document.
+	VolumeLane []VolumePoint `json:"volumeLane,omitempty" firestore:"volumeLane,omitempty"`
+
+	// CompositionSrc is the nested composition this clip plays, for a clip
+	// whose kind is ClipComposition.
+	CompositionSrc string `json:"compositionSrc,omitempty" firestore:"compositionSrc,omitempty"`
+
 	// Pending is true when this clip is on the timeline and the film cannot
 	// play it yet: media that was asked for and not fetched, or a caption
 	// track declared with no words in it.
@@ -83,6 +122,16 @@ type Clip struct {
 	Pending bool `json:"pending,omitempty" firestore:"pending,omitempty"`
 }
 
+// VolumePoint is one point on a clip's volume envelope.
+//
+// `t` in the renderer's JSON is seconds from the start of the CLIP, not of
+// the composition, and is kept that way here: an envelope that moved when
+// the clip moved would have to be rewritten on every drag.
+type VolumePoint struct {
+	Ms    int     `json:"ms" firestore:"ms"`
+	Value float64 `json:"v" firestore:"v"`
+}
+
 // Track kinds, in the order they are drawn. The order is the point: the
 // spine on top, then what you see, then what you hear, then the words over
 // the top.
@@ -94,6 +143,11 @@ const (
 	ClipMusic    = "music"
 	ClipSound    = "sound"
 	ClipCaptions = "captions"
+
+	// ClipComposition is another composition played as one clip — the
+	// "a design is one clip" primitive, `data-composition-src`. It draws on
+	// the picture row because that is what it is: a rectangle of film.
+	ClipComposition = "composition"
 )
 
 // defaultTrack is the row a clip sits on when the film does not say.
@@ -104,13 +158,14 @@ const (
 // would be the same useless timeline with extra steps. So a kind implies a
 // row, and an authored value overrides it.
 var defaultTrack = map[string]int{
-	ClipScene:    0,
-	ClipVideo:    1,
-	ClipImage:    1,
-	ClipVoice:    2,
-	ClipMusic:    3,
-	ClipSound:    3,
-	ClipCaptions: 4,
+	ClipScene:       0,
+	ClipVideo:       1,
+	ClipImage:       1,
+	ClipComposition: 1,
+	ClipVoice:       2,
+	ClipMusic:       3,
+	ClipSound:       3,
+	ClipCaptions:    4,
 }
 
 // DefaultTrackFor is the row a kind of media belongs on.
@@ -164,12 +219,23 @@ const maxLabel = 48
 // person drags around — the scenes, the media and the captions.
 func Clips(index string) []Clip {
 	out := make([]Clip, 0, 8)
+	scenes := sceneWindows(index)
+	laneBudget := maxLanePointsPerFilm
 
 	for _, el := range hfedit.FindAll(index, func(e hfedit.Element) bool {
 		if e.Attrs["id"] == "" {
 			return false
 		}
 		if _, isScene := e.Attrs["data-scene"]; isScene {
+			return true
+		}
+		// ⚠️ Before the wrapper skip, not after. The ROOT carries
+		// data-composition-id and is the film itself rather than a clip in
+		// it; a NESTED composition carries data-composition-src and is a
+		// clip. An element can hold both — a nested composition with its own
+		// id — and testing the wrapper first would drop exactly the clip
+		// this phase exists to draw.
+		if strings.TrimSpace(e.Attrs["data-composition-src"]) != "" {
 			return true
 		}
 		if _, isRoot := e.Attrs["data-composition-id"]; isRoot {
@@ -183,15 +249,22 @@ func Clips(index string) []Clip {
 		}
 		track, authored := trackFor(el, kind)
 		c := Clip{
-			ElementID:  el.Attrs["id"],
-			Kind:       kind,
-			TrackIndex: track,
-			Authored:   authored,
-			StartMs:    msOf(el.Attrs["data-start"]),
-			DurationMs: durationOf(el),
-			Src:        strings.TrimSpace(el.Attrs["src"]),
-			Pending:    pendingClip(index, el, kind),
+			ElementID:      el.Attrs["id"],
+			Kind:           kind,
+			TrackIndex:     track,
+			Authored:       authored,
+			StartMs:        msOf(el.Attrs["data-start"]),
+			DurationMs:     durationOf(el),
+			Src:            strings.TrimSpace(el.Attrs["src"]),
+			MediaStartMs:   msOf(el.Attrs["data-media-start"]),
+			Volume:         gainOf(el.Attrs["data-volume"]),
+			FadeInMs:       msOf(el.Attrs["data-fade-in"]),
+			FadeOutMs:      msOf(el.Attrs["data-fade-out"]),
+			VolumeLane:     volumeLane(el.Attrs["data-automation"], &laneBudget),
+			CompositionSrc: strings.TrimSpace(el.Attrs["data-composition-src"]),
+			Pending:        pendingClip(index, el, kind),
 		}
+		inherit(&c, el, scenes)
 		c.Label = labelFor(index, el, kind, c.Src)
 		out = append(out, c)
 		if len(out) >= maxClips {
@@ -222,6 +295,10 @@ func clipKind(el hfedit.Element) string {
 	}
 	if _, isCaptions := el.Attrs["data-captions"]; isCaptions {
 		return ClipCaptions
+	}
+
+	if strings.TrimSpace(el.Attrs["data-composition-src"]) != "" {
+		return ClipComposition
 	}
 
 	// A media element says what it is twice: by tag, and — while it is
@@ -294,6 +371,15 @@ func labelFor(index string, el hfedit.Element, kind, src string) string {
 			return shorten(n)
 		}
 		return shorten(el.Attrs["id"])
+	}
+	// A nested composition is known by the file it plays. Its path is in
+	// data-composition-src, not src, so without this it fell through to
+	// the element id — and "intro-comp" on a row says less than
+	// "intro.html", which is a thing the user can go and open.
+	if kind == ClipComposition {
+		if nested := strings.TrimSpace(el.Attrs["data-composition-src"]); nested != "" {
+			return shorten(path.Base(nested))
+		}
 	}
 	// A voiceover is known by what it says, which is the one label a
 	// person can tell two of them apart by.
@@ -467,4 +553,189 @@ func msOf(raw string) int {
 		return 0
 	}
 	return int(f*1000 + 0.5)
+}
+
+// ── Timing a nested element does not state ──────────────────────────────
+//
+// ⚠️ This is the fix for a real defect, not a nicety. A film whose scene
+// holds an <img> with no timing of its own reported that image as
+// `@0+0` — zero start, zero duration — and the timeline drew it as a bar
+// with no width: present in the data, impossible to grab, select or
+// retime. Found on a dev film with three icon clips, every one of them
+// invisible on the row it was supposed to be on.
+//
+// The renderer's own rule is that an element inside a timed scene is
+// visible for that scene unless it says otherwise, so the timeline must
+// say the same thing. The scene's window is a FALLBACK: anything the
+// element states for itself wins, and an element outside every scene is
+// left exactly as it was.
+
+// maxLanePointsPerClip is the shape kept for one clip's volume envelope.
+//
+// The renderer allows 512 points a lane. Keeping them would be the whole
+// document: this list is stored on the design AND on each of the ten kept
+// revisions (see maxClips), so a point costs eleven copies of itself. A
+// dozen points draw a duck, a ramp and a hold, which is every envelope a
+// person makes by asking for one.
+const maxLanePointsPerClip = 12
+
+// maxLanePointsPerFilm bounds the whole film, because the per-clip cap
+// alone still allows eighty capped lanes.
+const maxLanePointsPerFilm = 64
+
+// sceneWindow is where a scene sits in the document and in time.
+type sceneWindow struct {
+	start, end int // byte offsets of the element
+	startMs    int
+	durationMs int
+}
+
+// sceneWindows is every scene in the film, for the fallback above.
+func sceneWindows(index string) []sceneWindow {
+	var out []sceneWindow
+	for _, el := range hfedit.FindAll(index, func(e hfedit.Element) bool {
+		_, isScene := e.Attrs["data-scene"]
+		return isScene
+	}) {
+		out = append(out, sceneWindow{
+			start:      el.Start,
+			end:        el.End,
+			startMs:    msOf(el.Attrs["data-start"]),
+			durationMs: durationOf(el),
+		})
+	}
+	return out
+}
+
+// enclosing is the INNERMOST scene containing the element, or nil.
+//
+// Innermost rather than first, because scenes can nest and the nearest one
+// is the one whose window actually governs what is drawn.
+func enclosing(scenes []sceneWindow, el hfedit.Element) *sceneWindow {
+	var best *sceneWindow
+	for i := range scenes {
+		s := &scenes[i]
+		if el.Start <= s.start || el.Start >= s.end {
+			continue
+		}
+		if best == nil || s.start > best.start {
+			best = s
+		}
+	}
+	return best
+}
+
+// inherit fills in timing the element did not state from its scene.
+func inherit(c *Clip, el hfedit.Element, scenes []sceneWindow) {
+	if c.Kind == ClipScene {
+		return
+	}
+	// Stated for itself: nothing to inherit. Checked on the ATTRIBUTES and
+	// not on the parsed values, because `data-start="0"` is a real answer
+	// and a zero that means "the film said zero" must not be overwritten.
+	saysStart := strings.TrimSpace(el.Attrs["data-start"]) != ""
+	saysDuration := strings.TrimSpace(el.Attrs["data-duration"]) != ""
+	saysEnd := strings.TrimSpace(el.Attrs["data-end"]) != ""
+	if saysStart && (saysDuration || saysEnd) {
+		return
+	}
+	scene := enclosing(scenes, el)
+	if scene == nil || scene.durationMs <= 0 {
+		return
+	}
+
+	// ⚠️ data-end is ABSOLUTE, so a clip that states its end and not its
+	// start has already had its length measured from zero by durationOf.
+	// Moving the start without re-measuring runs the bar past the end the
+	// film states — a scene at 3s holding `data-end="5"` drew 3s→8s.
+	if !saysStart && saysEnd && !saysDuration {
+		end := msOf(el.Attrs["data-end"])
+		if end <= scene.startMs {
+			// The film ends this clip before the scene holding it begins.
+			// Contradictory, and not ours to resolve: leave it as written
+			// rather than invent a window for it.
+			return
+		}
+		c.StartMs = scene.startMs
+		c.DurationMs = end - scene.startMs
+		return
+	}
+
+	if !saysStart {
+		c.StartMs = scene.startMs
+	}
+	if !saysDuration && !saysEnd {
+		// To the end of the scene, so a clip that states only its start
+		// still runs out with the scene rather than for the scene's whole
+		// length from a later beginning.
+		if d := scene.startMs + scene.durationMs - c.StartMs; d > 0 {
+			c.DurationMs = d
+		}
+	}
+}
+
+// gainOf reads data-volume, or nil where the film does not say.
+//
+// nil rather than 0 because 0 is silence and the two must stay apart — see
+// Clip.Volume. A negative value is nonsense and reads as unsaid; the
+// renderer's ceiling is 3.98, and a number above it is kept as written
+// rather than clamped here, because this reports what the film says and
+// the renderer is what decides what to do with it.
+func gainOf(raw string) *float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || f < 0 {
+		return nil
+	}
+	return &f
+}
+
+// automation is the shape of data-automation, as the renderer documents it.
+type automation struct {
+	Lanes []struct {
+		Target string `json:"target"`
+		Points []struct {
+			T float64 `json:"t"`
+			V float64 `json:"v"`
+		} `json:"points"`
+	} `json:"lanes"`
+}
+
+// volumeLane is the clip's volume envelope, capped, or nil.
+//
+// Only the `volume` target: `rate` and `fx.*` lanes are real and are not
+// drawn on a timeline, so reporting them would cost document bytes for
+// something nothing reads. budget is decremented in place so one film
+// cannot spend the document on envelopes.
+func volumeLane(raw string, budget *int) []VolumePoint {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || *budget <= 0 {
+		return nil
+	}
+	var a automation
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		// Malformed automation is the renderer's problem to report, not a
+		// reason to drop the clip off the timeline.
+		return nil
+	}
+	var out []VolumePoint
+	for _, lane := range a.Lanes {
+		if !strings.EqualFold(strings.TrimSpace(lane.Target), "volume") {
+			continue
+		}
+		for _, pt := range lane.Points {
+			if len(out) >= maxLanePointsPerClip || *budget <= 0 {
+				break
+			}
+			out = append(out, VolumePoint{Ms: int(pt.T*1000 + 0.5), Value: pt.V})
+			*budget--
+		}
+		// One volume lane is what the contract describes; a second would be
+		// two envelopes on one parameter, which the renderer does not mix.
+		break
+	}
+	return out
 }

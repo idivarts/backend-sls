@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/idivarts/backend-sls/pkg/hfverbs"
 )
 
 // The three verb tools reach the studio chat, and reach the SAME dispatch that
@@ -187,5 +189,36 @@ func TestBothVariantsShareTheSameDescription(t *testing.T) {
 	}
 	if !strings.Contains(scoped, "cannot reach another one") {
 		t.Fatalf("the scoped variant does not say the film is fixed:\n%s", scoped[len(chat):])
+	}
+}
+
+// ── Phase 21e: reaching a skill's reference files ───────────────────────
+func TestDocsTargetRoutesTopicsSkillsAndReferenceFiles(t *testing.T) {
+	for _, tc := range []struct {
+		subject string
+		mode    hfverbs.Mode
+		verb    string
+		doc     string
+	}{
+		// An ordinary doc topic is still a doc topic.
+		{"data-attributes", hfverbs.ModeDocs, "data-attributes", ""},
+		// A skill name is that skill's SKILL.md.
+		{"media-use", hfverbs.ModeSkill, "media-use", ""},
+		{"hyperframes", hfverbs.ModeSkill, "hyperframes", ""},
+		// A skill and one of its documents — the case this phase needed,
+		// because the automation-lane spec is in no other file.
+		{"media-use/references/mixing.md", hfverbs.ModeSkill, "media-use", "references/mixing.md"},
+		{"hyperframes-cli/references/a.md", hfverbs.ModeSkill, "hyperframes-cli", "references/a.md"},
+		// ⚠️ An unknown prefix is NOT rewritten into a skill read. It goes
+		// through as a topic, and the worker answers with the real list —
+		// a guess here would turn a typo into a confusing empty answer.
+		{"nope/references/x.md", hfverbs.ModeDocs, "nope/references/x.md", ""},
+		{"", hfverbs.ModeDocs, "", ""},
+	} {
+		mode, verb, doc := docsTarget(tc.subject)
+		if mode != tc.mode || verb != tc.verb || doc != tc.doc {
+			t.Errorf("%q: want (%s, %q, %q), got (%s, %q, %q)",
+				tc.subject, tc.mode, tc.verb, tc.doc, mode, verb, doc)
+		}
 	}
 }
