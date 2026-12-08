@@ -7,33 +7,22 @@ package design
 // alternative was the same loop copied five times, and the copy that
 // drifted would be the one that left the timeline describing a film that
 // is no longer there.
+//
+// ⚠️ The loop itself now lives in internal/models/hfdoc, because "one
+// converter" was only true inside this package: internal/trendlyapis/ai kept
+// a second copy for the revision-restore path, and when Phase 21e added the
+// mixing fields to the parser, both copies went on writing the old nine and
+// dropped them. These two are thin aliases so every caller in this package
+// keeps its name and there is one loop left in the codebase.
 
 import (
+	"github.com/idivarts/backend-sls/internal/models/hfdoc"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 	"github.com/idivarts/backend-sls/pkg/hfproject"
 )
 
 // scenesOf is the film's spine, for the layer tree and the scene panel.
-func scenesOf(p *hfproject.Project) []trendlymodels.DesignScene {
-	out := make([]trendlymodels.DesignScene, 0, len(p.Scenes))
-	for _, s := range p.Scenes {
-		out = append(out, trendlymodels.DesignScene{
-			ID: s.ID, Src: s.Src, StartMs: s.StartMs,
-			DurationMs: s.DurationMs, TrackIndex: s.TrackIndex, TrackKind: s.TrackKind,
-		})
-	}
-	return out
-}
+func scenesOf(p *hfproject.Project) []trendlymodels.DesignScene { return hfdoc.Scenes(p) }
 
 // clipsOf is everything on the timeline, on its row.
-func clipsOf(p *hfproject.Project) []trendlymodels.DesignClip {
-	out := make([]trendlymodels.DesignClip, 0, len(p.Clips))
-	for _, c := range p.Clips {
-		out = append(out, trendlymodels.DesignClip{
-			ElementID: c.ElementID, Kind: c.Kind, TrackIndex: c.TrackIndex,
-			Authored: c.Authored, StartMs: c.StartMs, DurationMs: c.DurationMs,
-			Label: c.Label, Src: c.Src, Pending: c.Pending,
-		})
-	}
-	return out
-}
+func clipsOf(p *hfproject.Project) []trendlymodels.DesignClip { return hfdoc.Clips(p) }
