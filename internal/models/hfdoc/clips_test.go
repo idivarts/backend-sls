@@ -82,28 +82,92 @@ func TestTheDocumentDoesNotShareTheParsersLane(t *testing.T) {
 	}
 }
 
-// ⚠️ The guard that would have caught 21e. The two structs are separate
-// types and the copy is field by field, so a field added to the parser and
-// not to this converter is parsed, tested and then dropped. Names are
-// compared rather than values because that is the thing that silently
-// drifts: nothing else in the build fails when one side grows a field.
-func TestTheParserAndTheDocumentDescribeTheSameClip(t *testing.T) {
-	names := func(v any) map[string]bool {
-		t.Helper()
-		out := map[string]bool{}
-		rt := reflect.TypeOf(v)
-		for i := 0; i < rt.NumField(); i++ {
-			out[rt.Field(i).Name] = true
+// ⚠️ The guard that would have caught 21e, and the one that catches the
+// version of it this package does not otherwise protect against.
+//
+// Comparing field NAMES on the two structs was the first attempt. It catches
+// only half the drift: the half where the document struct is missing a field.
+// A field added to hfproject.Clip AND to DesignClip and then forgotten in the
+// loop below passes a name check, compiles, and is dropped on every film.
+//
+// So this fills EVERY field of the parser's clip with a non-zero value and
+// asserts the same-named field on the document is non-zero afterwards. A
+// field missing from the document fails by name; a field the loop forgot
+// fails because it arrived as its zero value. Nothing else in the build
+// fails in either case.
+func TestEveryParsedFieldIsActuallyCarriedOver(t *testing.T) {
+	var clip hfproject.Clip
+	fillEveryField(t, reflect.ValueOf(&clip).Elem())
+
+	got := Clips(&hfproject.Project{Clips: []hfproject.Clip{clip}})
+	assertNothingWasDropped(t, reflect.ValueOf(clip), reflect.ValueOf(got[0]), "hfproject.Clip", "trendlymodels.DesignClip")
+}
+
+// The scenes are the same copy across the same boundary, and had the same two
+// duplicated loops. They agree today; this is what keeps them agreeing.
+func TestEveryParsedSceneFieldIsActuallyCarriedOver(t *testing.T) {
+	var scene hfproject.Scene
+	fillEveryField(t, reflect.ValueOf(&scene).Elem())
+
+	got := Scenes(&hfproject.Project{Scenes: []hfproject.Scene{scene}})
+	assertNothingWasDropped(t, reflect.ValueOf(scene), reflect.ValueOf(got[0]), "hfproject.Scene", "trendlymodels.DesignScene")
+}
+
+// fillEveryField puts a non-zero value in every exported field, recursively.
+//
+// It fails rather than skipping a kind it does not know: a field whose type
+// cannot be filled is a field this guard would silently stop covering, which
+// is the whole failure it exists to prevent. Extend the switch instead.
+func fillEveryField(t *testing.T, v reflect.Value) {
+	t.Helper()
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString("set")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(7)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(0.5)
+	case reflect.Ptr:
+		v.Set(reflect.New(v.Type().Elem()))
+		fillEveryField(t, v.Elem())
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fillEveryField(t, v.Index(0))
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Field(i).CanSet() {
+				fillEveryField(t, v.Field(i))
+			}
 		}
-		return out
+	default:
+		t.Fatalf("fillEveryField does not know how to fill a %s — extend the switch, "+
+			"or this guard stops covering that field", v.Kind())
 	}
-	parsed := names(hfproject.Clip{})
-	stored := names(trendlymodels.DesignClip{})
-	for f := range parsed {
-		if !stored[f] {
-			t.Errorf("hfproject.Clip.%s has no counterpart on trendlymodels.DesignClip — "+
-				"add the field there AND to Clips() in this package, or the parser reads it "+
-				"and the document never sees it", f)
+}
+
+// assertNothingWasDropped checks that each field of the filled source has a
+// same-named, non-zero field on the result.
+func assertNothingWasDropped(t *testing.T, src, dst reflect.Value, srcName, dstName string) {
+	t.Helper()
+	st := src.Type()
+	for i := 0; i < st.NumField(); i++ {
+		name := st.Field(i).Name
+		if st.Field(i).PkgPath != "" {
+			continue // unexported: not part of the contract
+		}
+		out := dst.FieldByName(name)
+		if !out.IsValid() {
+			t.Errorf("%s.%s has no counterpart on %s — add the field there AND to the "+
+				"loop in this package, or the parser reads it and the document never sees it",
+				srcName, name, dstName)
+			continue
+		}
+		if out.IsZero() {
+			t.Errorf("%s.%s exists on %s but arrived as its zero value — the loop in this "+
+				"package does not copy it, so every film loses it on the way to Firestore",
+				srcName, name, dstName)
 		}
 	}
 }
