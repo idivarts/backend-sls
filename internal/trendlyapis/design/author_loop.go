@@ -176,7 +176,17 @@ func (a *authorRun) conversation(ctx context.Context) (string, error) {
 	// Set once per attempt, for the message that ends the run empty-handed.
 	stopped := ""
 
-	for step := 1; step <= maxAuthorSteps; step++ {
+	// ⚠️ Each repair buys back the step that answers it, which is why this is
+	// not a plain `step <= maxAuthorSteps`.
+	//
+	// Measured on dev: a run spent its ten steps writing three drafts of its
+	// own accord, the gate then refused the third, the repair turn went into
+	// the history — and the loop had no step left to answer it. The film that
+	// shipped was the one the gate had just refused, after a run that did
+	// everything this phase added and threw the result away at the last line.
+	// The free steps are the model's to spend however it likes; a repair is
+	// the loop's own turn, and the whole point of the phase is that it lands.
+	for step := 1; step <= maxAuthorSteps+repairs; step++ {
 		a.remaining = a.left()
 		if a.remaining < minGenerationTime {
 			stopped = fmt.Sprintf("%s left of the budget at step %d, not enough for another call",
@@ -502,6 +512,13 @@ func (a *authorRun) verdict(ctx context.Context, d *authorDraft) gateVerdict {
 	if miss := unreachableAssets(d, a.kit, a.uploads); miss != "" {
 		ours = append(ours, miss)
 	}
+	if len(ours) > 0 {
+		// Named, because "the gate refused the draft" reads identically
+		// whether Hyperframes measured something or we did, and the two are
+		// fixed in completely different places.
+		log.Printf("design %s/%s: %d finding(s) of our own on draft %d, before the gate ran",
+			a.brandID, a.designID, len(ours), a.drafts)
+	}
 
 	v, err := a.check(ctx, d)
 	// ── Once more, because the first call of the day is the cold one ─────
@@ -792,13 +809,17 @@ func unreachableAssets(d *authorDraft, kit *brandKit, up *uploadSet) string {
 	return fmt.Sprintf(
 		"This film references %s, and no such file exists or ever will — %s. "+
 			"A reference to a file that is not there is refused before the film "+
-			"renders, so this is not cosmetic. There is no way to add a picture by "+
-			"naming one: either use a file listed above, or declare the thing you "+
-			"wanted as media and let it be generated — a person who speaks is a "+
-			"<video data-media=\"avatar\" data-media-intent=\"their line\">, a "+
-			"photograph is an <img data-media=\"image\" data-media-intent=\"what it "+
-			"shows\">, and footage is a <video data-media=\"video\" "+
-			"data-media-intent=\"what happens\">. Fix the reference and keep "+
-			"everything else about the film as it is.",
+			"renders, so this is not cosmetic, and naming a file is not how one "+
+			"comes to exist. Use a path from the list above, or — for something "+
+			"that has to be made rather than found — declare it as media and let "+
+			"it be generated: a photograph is an <img data-media=\"image\" "+
+			"data-media-intent=\"what it shows\">, footage is a <video "+
+			"data-media=\"video\" data-media-intent=\"what happens\">. "+
+			"⚠️ An avatar is the one thing you CANNOT generate your way out of: "+
+			"its --photo must name a photograph the project already holds, and if "+
+			"none of the files above is one, there is no avatar to make. Then make "+
+			"the film without it — the line you wanted spoken as a voiceover over "+
+			"footage or type. Fix the reference and keep everything else about the "+
+			"film as it is.",
 		strings.Join(missing, ", "), had)
 }

@@ -373,3 +373,51 @@ func TestTheStatusWriteCarriesTheAttemptNotTheDraftCount(t *testing.T) {
 		t.Fatal("the mid-run status write no longer carries the attempt number")
 	}
 }
+
+// A repair has to be answerable, or the phase buys nothing.
+//
+// Measured on dev: a run spent all ten of its steps writing three drafts of
+// its own accord, the gate refused the third, the repair turn went into the
+// history — and the loop had no step left to answer it. The film handed on was
+// the one the gate had just refused. Each repair now buys back the step that
+// answers it.
+func TestARepairBuysBackTheStepThatAnswersIt(t *testing.T) {
+	src := readSource(t, "author_loop.go")
+	if strings.Contains(src, "for step := 1; step <= maxAuthorSteps; step++ {") {
+		t.Fatal("the step cap does not account for repairs: a run that spends every\n" +
+			"free step on its own drafts cannot answer the gate's findings, and the\n" +
+			"film it hands on is the one the gate refused")
+	}
+	if !strings.Contains(src, "for step := 1; step <= maxAuthorSteps+repairs; step++ {") {
+		t.Fatal("the loop's step cap is no longer maxAuthorSteps plus the repairs taken")
+	}
+	// The allowance is still bounded — maxAuthorRepairs caps how many extra
+	// steps can ever be bought, so this cannot run away.
+	if maxAuthorRepairs > 3 {
+		t.Fatalf("maxAuthorRepairs = %d buys that many extra frontier-model calls "+
+			"on top of maxAuthorSteps; the run's price was measured at roughly "+
+			"$0.14 a call", maxAuthorRepairs)
+	}
+}
+
+// The contract's avatar example carries a filename, and a model with no
+// photograph of its own copied it verbatim — the film was then refused after
+// it was written, for a file nobody could supply. The contract has to say
+// both that the example's name is not theirs and what to do with no photo.
+func TestTheContractSaysWhatToDoWithNoPhotograph(t *testing.T) {
+	c := hfproject.AuthoringContract
+	if !strings.Contains(c, "assets/upload-1.jpg") {
+		t.Skip("the avatar example no longer carries a filename")
+	}
+	for _, want := range []string{
+		"THE EXAMPLE'S filename",
+		"NO PHOTOGRAPH OF A PERSON",
+		"Do not invent a filename",
+	} {
+		if !strings.Contains(c, want) {
+			t.Fatalf("the contract shows a --photo filename but never says %q, so a\n"+
+				"model with no photograph of its own copies the example and the film\n"+
+				"is refused after it is written", want)
+		}
+	}
+}

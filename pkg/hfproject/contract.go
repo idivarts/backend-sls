@@ -157,9 +157,20 @@ assets/), and --script is the LINE THEY SAY, word for word:
   <video id="founder" class="clip" data-start="0" data-duration="6" data-has-audio="true"
          data-media-args='["generate","--type","avatar","--photo","assets/upload-1.jpg","--script","Hey, I am Rahul. Founder and CEO of Trendly","--voice","male"]'></video>
 
-Use this whenever someone asks to make a person talk, rather than placing the
-photograph as a still with a separate voiceover over it: a still with a
-voiceover is a slideshow, and what they asked for was the person speaking.
+assets/upload-1.jpg above is THE EXAMPLE'S filename, not yours. Use a path
+from the list of files this project actually holds, which you have been given.
+WITH NO PHOTOGRAPH OF A PERSON IN THAT LIST THERE IS NO AVATAR TO MAKE: a
+--photo naming a file the project does not hold is refused after the film is
+written and costs the whole run, and nothing you can write will conjure the
+file. So when the brief asks for a presenter and no photograph of one exists,
+make the film without one — the words they wanted spoken as a voiceover over
+footage or type, which is a film you can actually deliver.
+Do not invent a filename, and do not leave the example's in place.
+
+Use an avatar whenever someone asks to make a person talk AND the project
+holds their photograph, rather than placing the photograph as a still with a
+separate voiceover over it: a still with a voiceover is a slideshow, and what
+they asked for was the person speaking.
 --photo is REQUIRED and must name a real file in the project — an avatar with
 no photograph is ignored, because the whole point is that person.
 --voice SAYS WHO THEY SOUND LIKE, and it is the one flag whose default is
