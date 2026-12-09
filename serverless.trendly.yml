@@ -667,6 +667,20 @@ functions:
       # invoking it is already on the shared role (see the iamRoleStatements
       # note above), so this variable is the whole wiring.
       DESIGN_VERBS_FUNCTION: ${self:service}-${sls:stage}-design_verbs
+      # ⚠️ This function PUTS BACK on the queue it drains. The preparation
+      # rewrites a film's index.html minutes after the clips were derived
+      # from it, so finishing a film queues a delayed job (design_clips)
+      # that re-reads the project and reconciles the timeline — and the
+      # preparation itself runs HERE, so the producer and the consumer are
+      # the same function.
+      #
+      # Env vars here are PER FUNCTION. Without this name the enqueue would
+      # not fail the deploy and would not fail the preparation: every film
+      # prepared by the queue would simply keep a timeline saying its music
+      # never arrived, which is precisely the bug the job exists to fix.
+      # The same trap as SOCIAL_SYNC_QUEUE_URL, twice now.
+      STUDIO_JOB_QUEUE_URL:
+        Ref: StudioJobQueue
     package:
       include:
         - 'service-account.json'

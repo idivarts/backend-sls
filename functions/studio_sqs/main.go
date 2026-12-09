@@ -15,7 +15,8 @@ import (
 // handler is the worker for Design Studio work that cannot fit in an HTTP
 // request.
 //
-// Two jobs: writing a design's whole project, and preparing it. API Gateway's
+// Three jobs: writing a design's whole project, preparing it, and reading the
+// prepared project back to reconcile the timeline. API Gateway's
 // integration timeout is 29 seconds and is not configurable, while authoring
 // is a frontier model emitting several HTML documents — the first attempt at
 // doing it inline returned 504 with nothing stored.
@@ -66,6 +67,17 @@ func handler(ctx context.Context, sqsEvent events.SQSEvent) error {
 				mysentry.Capture(err, map[string]string{
 					"lambda":   "studio_sqs",
 					"op":       "design_prepare",
+					"brandId":  msg.BrandID,
+					"designId": msg.DesignID,
+				})
+			}
+		case studiojobs.JobDesignClips:
+			if err := design.ExecuteDesignClipsJob(ctx, msg); err != nil {
+				log.Printf("studio_sqs: design clips failed for %s/%s: %v",
+					msg.BrandID, msg.DesignID, err)
+				mysentry.Capture(err, map[string]string{
+					"lambda":   "studio_sqs",
+					"op":       "design_clips",
 					"brandId":  msg.BrandID,
 					"designId": msg.DesignID,
 				})
