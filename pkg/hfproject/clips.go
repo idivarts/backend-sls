@@ -386,6 +386,21 @@ func labelFor(index string, el hfedit.Element, kind, src string) string {
 	if words := strings.TrimSpace(el.Attrs["data-media-intent"]); words != "" {
 		return shorten(words)
 	}
+	// ⚠️ And by what it says AFTER the resolver has been through it. The
+	// resolver does not leave the declaration in place: it replaces
+	// data-media/data-media-intent with what it ran (data-media-args) and
+	// what it got (src, data-media-resolved). So a resolved element has no
+	// data-media-intent at all, and the intent has to be read back out of
+	// the command.
+	//
+	// Without this, re-deriving a timeline after resolution labelled a
+	// voiceover by its hash filename: the row that had said "Slow-steeped,
+	// smooth, and never bitter" came back as 7d21fe46983b8e61.wav. That is
+	// a worse label than the one above it on every count, and it is the
+	// label the user sees on a finished film rather than a half-made one.
+	if words := intentFromArgs(el.Attrs["data-media-args-used"], el.Attrs["data-media-args"]); words != "" {
+		return shorten(words)
+	}
 	// Then the file, which is at least real.
 	if src != "" {
 		return shorten(path.Base(src))
@@ -397,6 +412,51 @@ func labelFor(index string, el hfedit.Element, kind, src string) string {
 		}
 	}
 	return shorten(el.Attrs["id"])
+}
+
+// intentFromArgs reads --intent out of a media command the film carries, in
+// the order given, and answers with the first one that has it.
+//
+// The attributes hold the command as a JSON array of arguments —
+// ["resolve","--type","voice","--intent","…"] — which is the form
+// mediaArgsAttr writes precisely because an intent almost always contains a
+// comma or a space and the array is the only form where neither is lost.
+//
+// data-media-args-used comes first because it is what the resolver ACTUALLY
+// ran; data-media-args is what the film asked for, which is the same intent
+// in every ordinary case and the right fallback for a film the resolver has
+// not touched yet.
+//
+// Anything unparseable is skipped rather than reported. This feeds a label on
+// a timeline row: a film whose command attribute is malformed should get a
+// less useful name, not fail to parse.
+func intentFromArgs(raws ...string) string {
+	for _, raw := range raws {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		var args []string
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			continue
+		}
+		for i, a := range args {
+			// Both spellings the CLI accepts. --intent=… is not what
+			// mediaArgsAttr writes, but it is what a hand-written film or a
+			// model following the contract loosely may carry, and reading
+			// only one of the two would silently ignore the other.
+			if a == "--intent" && i+1 < len(args) {
+				if v := strings.TrimSpace(args[i+1]); v != "" {
+					return v
+				}
+			}
+			if v, ok := strings.CutPrefix(a, "--intent="); ok {
+				if v = strings.TrimSpace(v); v != "" {
+					return v
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // pendingClip is whether the film is still waiting for this clip's content.
