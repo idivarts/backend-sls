@@ -308,6 +308,30 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 	// where this job used to make one. Deferred so it is printed on every
 	// exit — including the ones that give up early, which are the runs whose
 	// cost is most surprising.
+	// ── Listen to whichever draft turns out to be the last ──────────────
+	// A deferred call rather than a line at the end of the loop, because the
+	// loop has several exits — the gate refused it and the budget is gone,
+	// the wallet emptied, the last attempt was dispatched and nothing is
+	// left to add — and the one thing every one of them has in common is
+	// that a preparation is in flight. A line per exit would be a line
+	// somebody forgets to add to the next one.
+	//
+	// Guarded on a preparation having actually been started: a run that
+	// failed before markAndPrepare has no film to listen to, and waiting
+	// eight minutes to discover that would hold the job open for nothing.
+	//
+	// ⚠️ Registered BEFORE the cost log below, so it runs AFTER it. Defers
+	// are LIFO, and this one waits minutes for the worker — printed first,
+	// the cost line's duration would include that wait and report authoring
+	// as having taken five times what it took.
+	prepared := false
+	defer func() {
+		if !prepared {
+			return
+		}
+		gateAudioAfterPreparation(ctx, brandID, designID)
+	}()
+
 	defer func() {
 		log.Printf("design %s/%s: authoring ran %s — %d model call(s), %d draft(s), %d model token(s), $%.4f = %d wallet token(s)",
 			brandID, designID, time.Since(started).Round(time.Second),
@@ -369,6 +393,9 @@ func ExecuteDesignAuthorJob(ctx context.Context, msg studiojobs.Message) error {
 			}
 			return nil
 		}
+		// The audio gate runs on whichever preparation turns out to be the
+		// last. See the deferred call above.
+		prepared = true
 
 		// ── Is another pass possible at all? ─────────────────────────────
 		// Asked BEFORE waiting on the preparation, because the wait is only
@@ -857,6 +884,19 @@ func markAndPrepare(ctx context.Context, brandID, designID string, creditCeiling
 	}
 	if err := trendlymodels.MarkDesignPreviewQueued(ctx, brandID, designID); err != nil {
 		return err
+	}
+	// ── Last run's sound warnings come off here ─────────────────────────
+	// Alongside the queue mark rather than when the new ones are written,
+	// because the gap between the two is minutes long. A user who turned the
+	// voiceover down and re-prepared would spend those minutes reading the
+	// warning about how loud it used to be — which is worse than no warning,
+	// since it says the fix did not work.
+	//
+	// Best effort: a film that keeps a stale warning is a worse film than one
+	// that does not, but it is still a film, and failing the preparation over
+	// a cleared field would cost the user the whole preview.
+	if cerr := trendlymodels.ClearDesignAudioFindings(ctx, brandID, designID); cerr != nil {
+		log.Printf("design %s/%s: could not clear the last audio findings: %v", brandID, designID, cerr)
 	}
 	// The ceiling is passed IN rather than read here, because what one
 	// preparation may spend depends on how many the caller is going to make.

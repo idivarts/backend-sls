@@ -181,6 +181,53 @@ type DesignVolumePoint struct {
 	Value float64 `json:"v" firestore:"v"`
 }
 
+// DesignAudioFinding is one thing wrong with a film's sound, as the
+// Hyperframes `audio` verb measured it.
+//
+// ── Why the numbers are on the struct and not only in the sentence ──────
+// A finding the app can only print is one it cannot sort, group, or re-judge
+// against a different threshold later. The ticket this came from asks for
+// WHICH track, HOW MANY clips and the LUFS of each track to be stored, so the
+// measurement is carried alongside the message rather than rendered into it
+// and thrown away.
+//
+// It mirrors hfaudio.Finding field for field. This package does not import
+// that one — trendlymodels is imported by nearly everything and must not pull
+// a Hyperframes client in behind it — so the two are copied, which is the
+// same arrangement Score uses for the AI package's rubric. A field added to
+// hfaudio.Finding and not to this one is parsed, tested and then dropped on
+// its way to the document.
+type DesignAudioFinding struct {
+	// Code is "clipping" or "mix_inverted". Read by the app, so it is part of
+	// the contract with trendly-brands/components/designs/design-audio.ts.
+	Code string `json:"code" firestore:"code"`
+	// ElementID is the film's own id for the track — the `#id` the verb
+	// prints, which is also the elementId on this design's clips.
+	ElementID string `json:"elementId" firestore:"elementId"`
+	// Kind is that track's kind as the clips record it: voice, music, sound.
+	Kind string `json:"kind,omitempty" firestore:"kind,omitempty"`
+	// File is the asset path that was measured.
+	File string `json:"file,omitempty" firestore:"file,omitempty"`
+	// Message is one sentence, in the user's terms.
+	Message string `json:"message" firestore:"message"`
+	// AtS is where in the FILM to listen, in seconds.
+	AtS float64 `json:"atS,omitempty" firestore:"atS,omitempty"`
+
+	// Clips is how many samples clipped; TruePeakDBTP the measured peak.
+	//
+	// Pointers because "not reported" and "0" are different answers: a true
+	// peak of exactly 0 dBTP IS the finding, and a nil must not read as a
+	// track sitting at the ceiling.
+	Clips        int      `json:"clips,omitempty" firestore:"clips,omitempty"`
+	TruePeakDBTP *float64 `json:"truePeakDbtp,omitempty" firestore:"truePeakDbtp,omitempty"`
+
+	// LUFS is this track's integrated loudness. AgainstElementID and
+	// AgainstLUFS name the track it was compared with, for an inverted mix.
+	LUFS             *float64 `json:"lufs,omitempty" firestore:"lufs,omitempty"`
+	AgainstElementID string   `json:"againstElementId,omitempty" firestore:"againstElementId,omitempty"`
+	AgainstLUFS      *float64 `json:"againstLufs,omitempty" firestore:"againstLufs,omitempty"`
+}
+
 // PreviewFrame is one still from the film, with where in it the frame is.
 //
 // TimeMs and not seconds: every other time on this document is milliseconds,
@@ -324,6 +371,31 @@ type Design struct {
 	PreviewFindings []string       `json:"previewFindings,omitempty" firestore:"previewFindings,omitempty"`
 	PreviewFrames   []PreviewFrame `json:"previewFrames,omitempty" firestore:"previewFrames,omitempty"`
 	PreviewedAt     int64          `json:"previewedAt,omitempty" firestore:"previewedAt,omitempty"`
+
+	// AudioFindings is what the Hyperframes `audio` verb measured wrong with
+	// this film's sound, and AudioCheckedAt when it last looked.
+	//
+	// ── Why these are NOT PreviewFindings ───────────────────────────────
+	// PreviewFindings belongs to a FAILURE: it is only ever written beside
+	// previewStatus "failed", MarkDesignPreviewQueued clears it at the start
+	// of every run, and the authoring job treats a non-empty list as "the
+	// gate refused this film, write it again". Putting an audio warning
+	// there would make a clipping voiceover cost a frontier-model rewrite —
+	// and would mark a film the preparation finished as failed, hiding the
+	// filmstrip the user was waiting for.
+	//
+	// These are warnings. The film is finished, it renders, and something
+	// about it will sound wrong; the user decides. So they live beside the
+	// preview state rather than inside it, and nothing clears them except
+	// the next audio check and the queue mark that invalidates them.
+	//
+	// ⚠️ AudioCheckedAt is written even when there are no findings, and the
+	// app needs it: "no warnings" and "never measured" are different
+	// answers, and a film that silently never reached the verb must not read
+	// as a clean one. Mirrored in
+	// trendly-brands/components/designs/design-audio.ts.
+	AudioFindings  []DesignAudioFinding `json:"audioFindings,omitempty" firestore:"audioFindings,omitempty"`
+	AudioCheckedAt int64                `json:"audioCheckedAt,omitempty" firestore:"audioCheckedAt,omitempty"`
 
 	// Score is the judged quality of the film, as the shared rubric produces
 	// it. Written by the scorer, read by the app; opaque here on purpose, so
@@ -732,6 +804,61 @@ func SetDesignPreviewFrames(ctx context.Context, brandID, designID string, frame
 		{Path: "previewFindings", Value: firestore.Delete},
 		{Path: "previewedAt", Value: nowMs()},
 	})
+}
+
+// SetDesignAudioFindings records what the `audio` verb measured about this
+// film's sound.
+//
+// ⚠️ An EMPTY list is a result, not a no-op. "We listened and found nothing"
+// and "nobody ever listened" are different things to tell a user, so the
+// timestamp is written either way and the list is deleted rather than left
+// standing — findings from a previous revision would otherwise outlive the
+// film they described and point at a clip that has since been turned down.
+//
+// It deliberately does NOT touch previewStatus. These are warnings about a
+// film that is finished and renders; see the note on Design.AudioFindings for
+// why they are not PreviewFindings.
+func SetDesignAudioFindings(ctx context.Context, brandID, designID string, findings []DesignAudioFinding) error {
+	if brandID == "" || designID == "" {
+		return fmt.Errorf("SetDesignAudioFindings: empty brandID or designID")
+	}
+	value := any(findings)
+	if len(findings) == 0 {
+		value = firestore.Delete
+	}
+	// Bypasses UpdateDesign, like the progress ticks above: this runs after
+	// the preparation the user was watching has already settled, and bumping
+	// updatedAt would reorder the designs list under somebody reading it.
+	_, err := designDoc(brandID, designID).Update(ctx, []firestore.Update{
+		{Path: "audioFindings", Value: value},
+		{Path: "audioCheckedAt", Value: nowMs()},
+	})
+	if status.Code(err) == codes.NotFound {
+		// Deleted between the preparation and the check. An ordinary outcome,
+		// not a failure worth retrying the job over.
+		return nil
+	}
+	return err
+}
+
+// ClearDesignAudioFindings takes last run's sound warnings off a film whose
+// project is about to change.
+//
+// Without it a user who turns the voiceover down and re-prepares keeps the
+// warning about how loud it used to be, which is worse than no warning: it
+// says the fix did not work.
+func ClearDesignAudioFindings(ctx context.Context, brandID, designID string) error {
+	if brandID == "" || designID == "" {
+		return fmt.Errorf("ClearDesignAudioFindings: empty brandID or designID")
+	}
+	_, err := designDoc(brandID, designID).Update(ctx, []firestore.Update{
+		{Path: "audioFindings", Value: firestore.Delete},
+		{Path: "audioCheckedAt", Value: firestore.Delete},
+	})
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	return err
 }
 
 // MarkDesignPreviewFailed records a failure with a sentence the user reads.
