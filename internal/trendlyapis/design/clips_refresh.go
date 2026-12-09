@@ -106,6 +106,13 @@ func queueClipRefresh(brandID, designID string) {
 		// year because one function was never told the queue's name.
 		log.Printf("design clips: no studio queue configured, so %s/%s keeps the timeline it was written with",
 			brandID, designID)
+		// Reported, not just logged. The whole failure mode this job exists
+		// to fix is one that nothing complains about — a timeline quietly
+		// describing a film that has moved on — so a misconfiguration that
+		// reinstates it must not be quiet either. A stage with no queue at
+		// all has no Sentry DSN, so this costs nothing locally.
+		mysentry.CaptureMessage("design clips: STUDIO_JOB_QUEUE_URL is missing, so no timeline refresh was queued",
+			map[string]string{"op": "design.clips.enqueue", "brandId": brandID, "designId": designID})
 		return
 	}
 	if err := studiojobs.EnqueueAfter(studiojobs.Message{
@@ -145,9 +152,12 @@ func ExecuteDesignClipsJob(ctx context.Context, msg studiojobs.Message) error {
 		next := msg
 		next.Attempt++
 		if eerr := studiojobs.EnqueueAfter(next, clipRefreshRetryDelay); eerr != nil {
-			// Returned, unlike the first enqueue: this one runs on the
-			// queue, where an error is retried, and losing it silently
-			// would strand the refresh with nothing to say why.
+			// ⚠️ Returning this does NOT buy a retry. studio_sqs swallows
+			// a per-record error on purpose — a replayed batch is a second
+			// frontier-model call for the jobs beside this one — so the
+			// message is gone either way and the chain ends here. What
+			// returning it buys is the dispatcher's log line and Sentry
+			// event, which is the only trace a lost refresh would leave.
 			return eerr
 		}
 		return nil

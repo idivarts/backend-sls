@@ -33,6 +33,8 @@ import (
 	"reflect"
 
 	"cloud.google.com/go/firestore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
 )
@@ -479,6 +481,13 @@ func RefreshDesignTimeline(
 		changed = false
 		snap, err := tx.Get(ref)
 		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				// Deleted between the read that queued this and now. An
+				// ordinary outcome for an asynchronous refresh, and not
+				// worth a Sentry event — the caller treats a missing
+				// design as nothing to do.
+				return nil
+			}
 			return err
 		}
 		var d Design
