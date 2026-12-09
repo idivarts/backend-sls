@@ -30,8 +30,11 @@ package trendlymodels
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"cloud.google.com/go/firestore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
 )
@@ -427,4 +430,124 @@ func toInt(v any) (int, bool) {
 		return int(n), true
 	}
 	return 0, false
+}
+
+// RefreshDesignTimeline rewrites a design's stored timeline from a project
+// that has been re-read, and reports whether anything changed.
+//
+// ── Why the timeline needs rewriting at all ──────────────────────────────
+// The clips are derived when a project is WRITTEN, and at that moment the
+// film only declares its media: `<audio id="score" data-media="bgm">` with
+// no src. hfproject reads that as a clip that is pending, which it is. The
+// preparation then fetches the real file, writes the src into index.html in
+// the bucket, and uploads the document again — and nothing re-derived the
+// clips, so a film whose soundtrack is sitting right there beside it kept a
+// timeline saying `pending: true` and carrying no src, for ever. Verified on
+// dev on two separate films.
+//
+// It is written straight to the document rather than through UpdateDesign,
+// for the reason SetDesignPreviewProgress gives: updatedAt is the key
+// ListDesigns sorts on, and reconciling a timeline is not an edit the user
+// made. A design must not climb back to the top of the list because its
+// music arrived.
+//
+// ── The prefix is a guard, not a parameter ──────────────────────────────
+// `prefix` is the project these clips were read from, and the write is
+// skipped unless the design still points at it. A refresh is asynchronous,
+// so an authoring retry or an edit can land a NEW revision while one is in
+// flight — and writing then would replace a current timeline with one
+// derived from a film that is no longer the film.
+//
+// The revision entry is updated with it. The list carries its own snapshot
+// of the clips, which is what a restore reads back (see clipsOrFromScenes);
+// leaving it stale would mean going back to this revision resurrects exactly
+// the staleness this function exists to remove.
+func RefreshDesignTimeline(
+	ctx context.Context,
+	brandID, designID, prefix string,
+	scenes []DesignScene,
+	clips []DesignClip,
+) (bool, error) {
+	if brandID == "" || designID == "" {
+		return false, fmt.Errorf("RefreshDesignTimeline: empty brandID or designID")
+	}
+	if prefix == "" {
+		return false, fmt.Errorf("RefreshDesignTimeline: a refresh needs the prefix it read")
+	}
+
+	ref := designDoc(brandID, designID)
+	changed := false
+	err := firestoredb.Client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		changed = false
+		snap, err := tx.Get(ref)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				// Deleted between the read that queued this and now. An
+				// ordinary outcome for an asynchronous refresh, and not
+				// worth a Sentry event — the caller treats a missing
+				// design as nothing to do.
+				return nil
+			}
+			return err
+		}
+		var d Design
+		if err := snap.DataTo(&d); err != nil {
+			return err
+		}
+		if d.ProjectPrefix != prefix {
+			// The film moved on. Not an error: the newer write derived its
+			// own timeline, and it will get its own refresh.
+			return nil
+		}
+		if sameTimeline(d.Scenes, d.Clips, scenes, clips) {
+			// The overwhelmingly common case — a film with no declared
+			// media is already correct the moment it is written. Writing
+			// anyway would wake every live subscriber for no change.
+			return nil
+		}
+
+		updates := []firestore.Update{
+			{Path: "scenes", Value: scenes},
+			{Path: "clips", Value: clips},
+		}
+		list := readDesignRevisions(snap)
+		for i := range list {
+			if list[i].Prefix != prefix {
+				continue
+			}
+			list[i].Scenes = scenes
+			list[i].Clips = clips
+		}
+		if list != nil {
+			updates = append(updates, firestore.Update{Path: "revisions", Value: list})
+		}
+		changed = true
+		return tx.Update(ref, updates)
+	})
+	if err != nil {
+		return false, fmt.Errorf("RefreshDesignTimeline: %w", err)
+	}
+	return changed, nil
+}
+
+// sameTimeline reports whether a re-read project says exactly what the
+// document already says.
+//
+// reflect.DeepEqual rather than a field-by-field comparison, deliberately.
+// A hand-written comparator over DesignClip is the same construction that
+// caused the bug above it: six fields were added to the struct and the loop
+// that copied them was not updated, so they were silently dropped. A
+// comparator with the same shape would silently report "unchanged" for a
+// film whose fades had changed, which is a worse failure than an occasional
+// redundant write — and it would do so for whichever field someone adds
+// next. DeepEqual cannot drift.
+func sameTimeline(haveScenes []DesignScene, haveClips []DesignClip,
+	wantScenes []DesignScene, wantClips []DesignClip) bool {
+	// len-0 and nil mean the same thing to the app and arrive differently
+	// from Firestore (an absent field reads as nil), so they compare equal.
+	if len(haveScenes) == 0 && len(wantScenes) == 0 &&
+		len(haveClips) == 0 && len(wantClips) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(haveScenes, wantScenes) && reflect.DeepEqual(haveClips, wantClips)
 }

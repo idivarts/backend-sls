@@ -24,6 +24,7 @@ package studiojobs
 import (
 	"encoding/json"
 	"os"
+	"time"
 
 	sqshandler "github.com/idivarts/backend-sls/pkg/sqs_handler"
 )
@@ -84,6 +85,30 @@ const (
 	// soundtrack is a provider call, and the turn should not hold the
 	// socket open for it.
 	JobDesignPrepare JobType = "design_prepare"
+
+	// JobDesignClips re-derives a design's stored timeline from the project
+	// in the bucket, once the preparation has finished rewriting it.
+	//
+	// ── Why it is a job and not a line of code somewhere ─────────────────
+	// The clips are derived when the project is WRITTEN, and at that moment
+	// the film only DECLARES its media — `<audio data-media="bgm">` with no
+	// src — so the voiceover and the music are correctly read as pending.
+	// The preparation then fetches the real files and writes the srcs into
+	// index.html, in the worker, minutes later. Nothing re-derived the
+	// clips, so a film sitting beside its own soundtrack kept a timeline
+	// that said the media had never arrived.
+	//
+	// The parser lives in Go and the preparation lives in a TypeScript
+	// worker, so the re-derivation cannot simply happen where the rewrite
+	// does without a second copy of the rule that decides what "pending"
+	// means — and a second copy of a rule in another language is how the
+	// first version of this bug got written. Instead the backend comes back
+	// for the finished project: this job waits for the preparation to
+	// report, re-reads index.html and writes the timeline the film now has.
+	//
+	// It carries no spend and writes nothing when the film has not changed,
+	// which is the normal case for a film with no declared media.
+	JobDesignClips JobType = "design_clips"
 )
 
 // Message is the payload shape. BrandID, ContentID and StudioID are always
@@ -118,6 +143,16 @@ type Message struct {
 	// is what the media resolver answers with a stock search. Someone
 	// uploaded their own face and got a stranger by the sea.
 	Images []string `json:"images,omitempty"`
+
+	// Attempt counts how many times this message has been re-queued while
+	// waiting for something else to finish. Only JobDesignClips uses it.
+	//
+	// It rides on the message rather than being counted anywhere, because
+	// SQS gives a delayed re-send and no state: the job that waits IS the
+	// message, so what it knows has to travel with it. Bounded by the job
+	// itself — a counter with no ceiling is a message that circles the
+	// queue for ever.
+	Attempt int `json:"attempt,omitempty"`
 }
 
 // Target reports whether the message names everything its type needs.
@@ -143,7 +178,7 @@ func (m Message) Target() bool {
 		return m.ContentID != "" && m.StudioID != "" && m.RunID != ""
 	case JobSceneDesign:
 		return m.ContentID != "" && m.StudioID != "" && m.SceneID != ""
-	case JobDesignAuthor, JobDesignPrepare:
+	case JobDesignAuthor, JobDesignPrepare, JobDesignClips:
 		return m.DesignID != ""
 	default:
 		return false
@@ -162,10 +197,33 @@ func Configured() bool { return os.Getenv(QueueEnv) != "" }
 //
 // Unlike socialsync.Enqueue there is no inline fallback: the whole point is
 // that this work does not fit in the caller's request.
-func Enqueue(msg Message) error {
+func Enqueue(msg Message) error { return EnqueueAfter(msg, 0) }
+
+// EnqueueAfter sends a job the queue will not deliver for `delay`.
+//
+// For work that has to wait for something this process cannot watch — a
+// preparation running in the render worker, which reports by writing the
+// design document and talks to nothing here. Waiting in the handler would
+// bill Lambda for sleeping and still lose the wait to a timeout; a delayed
+// message costs nothing while it waits.
+//
+// ⚠️ SQS caps DelaySeconds at 900 (15 minutes), and a larger value is
+// REJECTED rather than clamped. Clamped here so a caller asking for longer
+// gets a late job instead of no job.
+func EnqueueAfter(msg Message, delay time.Duration) error {
 	body, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	return sqshandler.SendToQueue(os.Getenv(QueueEnv), string(body), 0)
+	seconds := int64(delay.Seconds())
+	if seconds < 0 {
+		seconds = 0
+	}
+	if seconds > maxSQSDelaySeconds {
+		seconds = maxSQSDelaySeconds
+	}
+	return sqshandler.SendToQueue(os.Getenv(QueueEnv), string(body), seconds)
 }
+
+// maxSQSDelaySeconds is the longest delay SQS accepts on a message.
+const maxSQSDelaySeconds = 900

@@ -862,7 +862,24 @@ func markAndPrepare(ctx context.Context, brandID, designID string, creditCeiling
 	// preparation may spend depends on how many the caller is going to make.
 	// The user pressing "prepare" makes one and gets the whole cap; the
 	// authoring job may make two and divides it.
-	return rendering.SubmitDesignV3Preview(brandID, designID, creditCeiling)
+	if err := rendering.SubmitDesignV3Preview(brandID, designID, creditCeiling); err != nil {
+		return err
+	}
+
+	// ── Come back for the timeline once the film is finished ────────────
+	// The preparation REWRITES index.html: it resolves the media the film
+	// declared and writes the srcs in. The clips on the document were
+	// derived before that happened, so they still describe a film that was
+	// waiting for its music — and nothing re-derived them, which is how
+	// every authored film with a soundtrack came to carry a timeline
+	// saying the soundtrack had never arrived. See clips_refresh.go.
+	//
+	// Queued here rather than in either caller for the same reason
+	// restoreBrandAssets is: every path that finishes a film goes through
+	// this function, and a timeline reconciled on one route and not
+	// another is worse than one never reconciled at all.
+	queueClipRefresh(brandID, designID)
+	return nil
 }
 
 // finishReason says how the model stopped. "length" means it ran out of room.
