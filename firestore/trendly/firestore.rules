@@ -99,6 +99,23 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // ── Generative-media capability registry ──────────────────────────────
+    // mediaModels/{modelId}. What each image/video/stock model can do: start
+    // and end frames, duration bounds, aspect ratios, estimated cost, minimum
+    // plan. Read by the app so the composer can offer only the controls a
+    // chosen model actually supports — an end-frame slot on a model without
+    // keyframes is a control that takes the user's money and ignores them.
+    //
+    // Writes are server-only, and that is the point rather than an aside: the
+    // `enabled` field is a REVIEW GATE. The catalog sync inserts newly
+    // published models with enabled=false and never flips it, so a model
+    // nobody has looked at cannot start spending money. A client able to write
+    // here could enable one.
+    match /mediaModels/{modelId} {
+      allow read:  if isAuthenticated();
+      allow write: if false;
+    }
+
     match /collaborations-invites/{collabUserId} {
       allow read, write: if isAuthenticated() && isAdmin();
     }
@@ -301,6 +318,126 @@ service cloud.firestore {
                                    || contentShared(brandId, contentId);
           allow create, update: if isAuthenticated() && canManageContent(brandId);
         }
+
+        // ── Composition (timeline) revisions ─────────────────────────────────
+        // brands/{brandId}/contents/{contentId}/compositions/{revisionId}. Each
+        // holds one immutable timeline: a sequence of clips, of which a whole
+        // HTML design may be one. Client-writable like designs, because the
+        // timeline editor composes them directly.
+        //
+        // The render fields are NOT writable here, unlike on a design. A design
+        // revision's renderUrl can come from the app, which used to capture its
+        // own export; a composition is only ever rendered on our own
+        // infrastructure, after the wallet has been charged, so a client that
+        // could write renderStatus/renderUrl could mark a render done that
+        // never ran — and the publish pipeline reads exactly that field.
+        match /compositions/{revisionId} {
+          allow read:   if (isAuthenticated() && isBrandMember(brandId))
+                           || contentShared(brandId, contentId);
+          allow create: if isAuthenticated() && canManageContent(brandId)
+                           && !request.resource.data.keys().hasAny(compositionRenderFields());
+          allow update: if isAuthenticated() && canManageContent(brandId)
+                           && !request.resource.data.diff(resource.data).affectedKeys()
+                               .hasAny(compositionRenderFields());
+        }
+
+        // ── The Design Studio ────────────────────────────────────────────────
+        // brands/{brandId}/contents/{contentId}/studios/{studioId} and its
+        // scenes, renders and director runs.
+        //
+        // ⚠️ READ-ONLY TO CLIENTS, which is deliberately the opposite of
+        // designs and compositions next door. Every scene write moves MEDIA
+        // REFERENCE COUNTS — placing media increments, clearing decrements,
+        // swapping moves only the difference — and those counts are what make
+        // "archive, never hard-delete" enforceable. A client writing scenes
+        // directly would have to maintain them on every one of a dozen edit
+        // paths, and the first path that forgot would either strand media as
+        // permanently un-archivable or let a sweep delete something still on
+        // screen. Neither is recoverable by hand.
+        //
+        // The app loses nothing for it: it subscribes here for live state and
+        // applies each edit optimistically, so a drag still lands instantly
+        // while the write goes through /api/studio in the background.
+        //
+        // Public read follows the content's own share toggle, so a shared post
+        // can show its scenes.
+        match /studios/{studioId} {
+          allow read:  if (isAuthenticated() && isBrandMember(brandId))
+                          || contentShared(brandId, contentId);
+          allow write: if false;
+
+          match /scenes/{sceneId} {
+            allow read:  if (isAuthenticated() && isBrandMember(brandId))
+                            || contentShared(brandId, contentId);
+            allow write: if false;
+          }
+
+          // A render's status and output. Written only by the worker, after
+          // the wallet has been charged — the same reason a composition's
+          // render fields are not client-writable.
+          match /renders/{renderId} {
+            allow read:  if isAuthenticated() && isBrandMember(brandId);
+            allow write: if false;
+          }
+
+          // A director run: its plan, its node graph, what it cost. Read so
+          // the storyboard can follow a run live; never written by a client,
+          // because the plan is what authorises the spending.
+          match /runs/{runId} {
+            allow read:  if isAuthenticated() && isBrandMember(brandId);
+            allow write: if false;
+          }
+        }
+      }
+
+      // ── Designs (Design Studio v3) ───────────────────────────────────────
+      // brands/{brandId}/designs/{designId}. TOP-LEVEL under the brand, not
+      // under a content: v3 makes a design its own object and keeps the link
+      // to a content as an optional `contentId` FIELD. That is what lets it be
+      // opened from the Playground section of the drawer, and what lets it
+      // outlive the content it was made for.
+      //
+      // Read by any brand member — the studio subscribes live for render
+      // progress, which is what makes a render survive a page reload.
+      //
+      // NOT client-writable, and deliberately so. The document carries the
+      // render lifecycle and the pointer to the project in S3; a client able
+      // to write renderStatus or projectPrefix could mark an unrendered design
+      // done, or point it at another brand's files. Every mutation goes
+      // through the backend (Admin SDK bypasses these rules).
+      match /designs/{designId} {
+        allow read:  if isAuthenticated() && isBrandMember(brandId);
+        allow write: if false;
+      }
+
+      // ── The brand's media library ────────────────────────────────────────
+      // brands/{brandId}/assets/{assetId}. Brand-scoped on purpose: an asset
+      // uploaded while editing one post is meant to be reachable from another.
+      //
+      // Read by any brand member. NOT client-writable: an asset carries
+      // provenance — a credit that must travel with it, a licence that forbids
+      // re-hosting, a flag saying it may not be fed to a model — and a client
+      // able to write those could strip a photographer's credit or mark
+      // someone else's licensed photo as freely usable. Uploads are recorded
+      // through POST /api/v2/brands/:brandId/assets, which stamps provenance
+      // itself rather than accepting it.
+      match /assets/{assetId} {
+        allow read:  if isAuthenticated() && isBrandMember(brandId);
+        allow write: if false;
+      }
+
+      // ── Per-brand rollups ───────────────────────────────────────────────
+      // brands/{brandId}/aggregates/{name}. Today: `mediaUsage`, the brand's
+      // storage total, maintained with atomic increments as media is filed and
+      // archived.
+      //
+      // Read by any brand member — it is their own number, shown on settings.
+      // NOT client-writable, and that is the whole point of it being a separate
+      // document: it is a counter that will one day be billed from, and a
+      // client able to write it could report any figure it liked.
+      match /aggregates/{name} {
+        allow read:  if isAuthenticated() && isBrandMember(brandId);
+        allow write: if false;
       }
 
       // ── Generated audio (ElevenLabs music / voiceovers) ──────────────────
@@ -434,6 +571,25 @@ service cloud.firestore {
     }
 
     // ── Helper functions ────────────────────────────────────────────────────
+
+    // ── Generative media jobs ────────────────────────────────────────────
+    // mediaJobs/{jobId}, top-level and keyed by the PROVIDER's generation id.
+    // Written only by the backend: the document records what the wallet was
+    // charged and whether that charge has been refunded, so a client able to
+    // write one could refund itself indefinitely. The app watches the
+    // composition's clip rather than this.
+    match /mediaJobs/{jobId} {
+      allow read:  if false;
+      allow write: if false;
+    }
+
+    // Fields on a composition revision that only the render worker may write.
+    // Listed once so the create and update rules cannot drift apart.
+    function compositionRenderFields() {
+      return ['renderUrl', 'posterUrl', 'renderStatus', 'renderProgress',
+              'renderError', 'renderJobId', 'renderStartedAt', 'renderedAt',
+              'renderScale', 'renderChargedTokens'];
+    }
 
     function isAuthenticated() {
       return request.auth != null;

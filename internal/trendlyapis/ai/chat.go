@@ -97,17 +97,23 @@ func handleMessageWS(req WSRequest) {
 		var live liveContentPayload
 		if err := decodePayload(req.Payload, &live); err == nil {
 			if brief := briefFromLiveContent(live); brief != "" {
-				systemPrompt = systemPromptWithLiveContent(brand, conv.BrandID, conv.ContextID, brief)
+				systemPrompt = systemPromptWithLiveContent(brand, conv.BrandID, conv.ContextID, brief,
+					platformList(live.Platform, live.Platforms)...)
 			}
 		}
 	}
-	// Tell the content chat there's a design and how to work with it — a small
-	// REFERENCE only (revision id + shape), not the HTML itself. The model fetches
-	// the full HTML on demand via get_design_html so a large design never truncates
-	// the prompt.
+	// The content chat edits the script. The design brief that used to sit
+	// beside this — a reference to the content's own HTML revision — went with
+	// v2; a film has its own surface and its own context, below.
 	if conv.Module == moduleContent && conv.ContextID != "" {
-		if design := currentDesignBrief(conv.BrandID, conv.ContextID); design != "" {
-			systemPrompt = systemPrompt + "\n\n" + design
+		systemPrompt = systemPrompt + "\n\n" + scriptEditBrief
+	}
+	// The studio chat's context IS a film: its shape, its timeline and how to
+	// change it. A reference only — the HTML comes from read_hyperframes_project
+	// when the model needs it, rather than being inlined.
+	if moduleIsDesignStudio(conv.Module) && conv.ContextID != "" {
+		if film := designStudioBrief(conv.BrandID, conv.ContextID); film != "" {
+			systemPrompt = systemPrompt + "\n\n" + film
 		}
 	}
 
@@ -153,14 +159,20 @@ func handleMessageWS(req WSRequest) {
 
 	// Image-bearing turns must run on a vision-capable model — route them through
 	// the multimodal task (its allowed models are all vision-capable).
-	chatTask := openrouter.TaskChat
+	chatTask := TaskForModule(conv.Module)
 	switch {
-	case moduleHasStudio(conv.Module):
-		// The design surface authors HTML layouts and animation timings, which a
-		// fast chat model is measurably worse at than a reasoning one — and it
-		// has to be able to SEE its own render to correct them. TaskDesign is
+	case chatTask == openrouter.TaskDesign:
+		// The design surfaces author HTML layouts and animation timings, which a
+		// fast chat model is measurably worse at than a reasoning one — and they
+		// have to be able to SEE their own render to correct them. TaskDesign is
 		// both: reasoning-grade and all vision-capable, so it also covers an
 		// image-bearing turn without falling back to the multimodal lane.
+		//
+		// ⚠️ The studio chat is a CHAT, so TaskChat is the obvious lane and the
+		// wrong one. Resolve takes the first allowed model the plan unlocks;
+		// TaskDesign leads with anthropic/claude-opus-4.8 and TaskChat with
+		// google/gemini-3.5-flash. Routing the studio to TaskChat would drop it
+		// from Opus to Flash with nothing on screen saying so.
 		chatTask = openrouter.TaskDesign
 	case len(req.Images) > 0:
 		chatTask = openrouter.TaskMultimodal
@@ -216,7 +228,19 @@ func handleMessageWS(req WSRequest) {
 	}
 
 	var fullText strings.Builder // cumulative across steps — matches what the client accumulates
-	var finalUsage *openrouter.Usage
+	// Usage ACCUMULATED across every step of the tool loop, not just the last.
+	//
+	// This used to be a single `finalUsage` that each step overwrote, so a turn
+	// that wrote a design, rendered a preview, inspected it and replied — four
+	// model calls, up to maxToolSteps of them — was billed for ONE: the closing
+	// reply, which is reliably the cheapest of the lot. The expensive steps,
+	// the ones carrying the whole design document in context, were free.
+	//
+	// `lastUsage` is kept beside it because the WS payload reports the final
+	// step's token counts to the client, which is a different question from
+	// what the turn cost.
+	var turnUsage openrouter.Usage
+	var lastUsage *openrouter.Usage
 	var pendingControl *trendlymodels.AIControl
 	// Images produced by generate_image tool calls this turn — attached to the
 	// committed assistant message so the chat bubble renders them from Firestore.
@@ -225,7 +249,6 @@ func handleMessageWS(req WSRequest) {
 	// are handed to the model as a following user turn, not stored on the
 	// message: they are the model's working view of its own output, not content
 	// the brand manager asked for.
-	var previewFrames []string
 	// completed is set by a terminal server tool (complete_onboarding /
 	// generate_strategy_doc); the matching WS signal is chosen by module below.
 	completed := false
@@ -262,7 +285,15 @@ func handleMessageWS(req WSRequest) {
 			OnToolCall: func(call openrouter.ToolCall) {
 				toolCalls = append(toolCalls, call)
 			},
-			OnDone:  func(u *openrouter.Usage) { finalUsage = u },
+			OnDone: func(u *openrouter.Usage) {
+				lastUsage = u
+				if u != nil {
+					turnUsage.Cost += u.Cost
+					turnUsage.PromptTokens += u.PromptTokens
+					turnUsage.CompletionTokens += u.CompletionTokens
+					turnUsage.TotalTokens += u.TotalTokens
+				}
+			},
 			OnError: func(e error) { streamErr = e },
 		})
 		if err != nil {
@@ -327,14 +358,10 @@ func handleMessageWS(req WSRequest) {
 				var derr error
 				if sc.Function.Name == toolGenerateImage {
 					var urls []string
-					result, urls, derr = runChatImageTool(ctx, conv.BrandID, orgID, req.ConnectionID, conv.ID, req.Model, sc.Function.Arguments)
+					result, urls, derr = runChatImageTool(ctx, conv.BrandID, orgID, conv.ContextID, req.ConnectionID, conv.ID, req.Model, sc.Function.Arguments)
 					genImages = append(genImages, urls...)
-				} else if sc.Function.Name == toolRenderDesignPreview {
-					// The frames are collected here and appended as a user turn
-					// below, because a tool message carries text only.
-					result, previewFrames, derr = runRenderDesignPreview(ctx, conv.BrandID, conv.ContextID, sc.Function.Arguments)
 				} else {
-					result, complete, derr = dispatchServerTool(ctx, conv.BrandID, conv.UserID, conv.ContextID, sc.Function.Name, sc.Function.Arguments)
+					result, complete, derr = dispatchServerTool(ctx, conv.BrandID, conv.UserID, conv.ContextID, sc.Function.Name, sc.Function.Arguments, req.Images)
 				}
 				if derr != nil {
 					log.Printf("ai server tool %s: %v", sc.Function.Name, derr)
@@ -348,36 +375,6 @@ func handleMessageWS(req WSRequest) {
 					Name:       sc.Function.Name,
 					Content:    result,
 				})
-			}
-			// Rendered design frames can't travel on the tool message — the
-			// OpenAI-compatible tool role is text-only — so they follow as a user
-			// turn carrying image parts. Without this the model gets a tool
-			// result that says "here are the frames" and no frames, and
-			// cheerfully reports on a design it has not seen.
-			//
-			// This runs AFTER every tool result is appended, not beside the one
-			// that produced the frames: a provider requires one tool message per
-			// tool_call_id contiguously after the assistant message, and slipping
-			// a user turn into the middle of that block is a 400.
-			if len(previewFrames) > 0 {
-				msgs = append(msgs, openrouter.UserMessageWithImages(
-					"Rendered frames of the current design, in the order listed by "+
-						toolRenderDesignPreview+". Inspect them and fix anything wrong.",
-					previewFrames,
-				))
-				previewFrames = nil
-				// Looking is only worth anything on a model that can see. The
-				// design lane is all vision-capable, so this is normally a no-op
-				// — but it is NOT unconditional, because the multimodal lane is
-				// not always the better model. Swapping a Pro brand's Opus for
-				// the multimodal fallback would buy sight at the cost of the
-				// reasoning that made the design good. Only rescue a model that
-				// genuinely cannot see.
-				if !openrouter.SupportsVision(model) {
-					if visionModel, locked := pickModel(ctx, conv.BrandID, openrouter.TaskMultimodal, ""); !locked && visionModel != model {
-						model = visionModel
-					}
-				}
 			}
 		}
 
@@ -409,11 +406,11 @@ func handleMessageWS(req WSRequest) {
 		break
 	}
 
-	tokens := 0
-	if finalUsage != nil {
-		tokens = finalUsage.TotalTokens
-	}
-	meterAIUsage(orgID, finalUsage)
+	tokens := turnUsage.TotalTokens
+	// Billed on the WHOLE turn. A cancelled turn still bills what it spent:
+	// the model calls that ran were paid for either way, and only the reply
+	// was thrown away.
+	meterAIUsage(orgID, &turnUsage)
 	// On a cancel we still persist whatever streamed so it isn't lost — unless
 	// nothing came through yet (interrupted during "Thinking…"), in which case
 	// there's no assistant bubble to write.
@@ -459,7 +456,7 @@ func handleMessageWS(req WSRequest) {
 		"messageId":      assistantMsgID,
 		"clientMsgId":    req.ClientMsgID,
 		"images":         genImages,
-		"usage":          finalUsage,
+		"usage":          lastUsage,
 		"stopped":        cancelled,
 	})
 }
@@ -485,10 +482,21 @@ func toolsForModule(module string) []openrouter.Tool {
 	if moduleHasImageGen(module) {
 		tools = append(tools, imageGenServerTools()...)
 	}
-	// The AI-Studio HTML design editor + audio generation live on the content module.
-	if moduleHasStudio(module) {
-		tools = append(tools, designServerTools()...)
-		tools = append(tools, audioServerTools()...)
+	// The script lives on the content, so the content chat can revise it:
+	// asking for a tighter hook used to produce a good revision in the
+	// conversation and nothing in the editor.
+	//
+	// This gate used to open four more tool sets — the v2 HTML design editor,
+	// its audio, its timeline, and v3's authoring offered alongside them. The
+	// first three went with v2. The fourth moved to the gate below, where it
+	// belongs: a film is authored in Design Studio, by Design Studio's chat,
+	// which is the only surface that has a designId to hand.
+	if moduleHasScript(module) {
+		tools = append(tools, scriptServerTools()...)
+	}
+	// ── The Design Studio's own film ─────────────────────────────────────
+	if moduleIsDesignStudio(module) {
+		tools = append(tools, designStudioTools()...)
 	}
 	// On-demand read-only fetch tools (content, analytics, inbox, strategy,
 	// account, assets, billing) let the AI ground its output in the brand's real
@@ -551,15 +559,16 @@ func HTTPMessage(c *gin.Context) {
 	}
 	msgs = append(msgs, openrouter.Message{Role: "user", Content: httpUserContent})
 
-	model, locked := pickModel(ctx, conv.BrandID, openrouter.TaskChat, req.Model)
+	httpTask := TaskForModule(conv.Module)
+	model, locked := pickModel(ctx, conv.BrandID, httpTask, req.Model)
 	if locked {
-		c.JSON(http.StatusPaymentRequired, gin.H{"error": "upgrade_required", "task": openrouter.TaskChat})
+		c.JSON(http.StatusPaymentRequired, gin.H{"error": "upgrade_required", "task": httpTask})
 		return
 	}
 
 	orgID, _ := orgIDForBrand(conv.BrandID)
 	if aiTokensExhausted(orgID) {
-		c.JSON(http.StatusPaymentRequired, gin.H{"error": "upgrade_required", "reason": "tokens_exhausted", "task": openrouter.TaskChat})
+		c.JSON(http.StatusPaymentRequired, gin.H{"error": "upgrade_required", "reason": "tokens_exhausted", "task": httpTask})
 		return
 	}
 

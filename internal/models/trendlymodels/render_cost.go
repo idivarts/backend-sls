@@ -24,7 +24,10 @@ package trendlymodels
 //
 //	On top of the modelled cost sits a 2x markup, covering retries, failed
 //	renders we don't charge for, Spot falling back to on-demand, and the fact
-//	that a modelled number is always an optimistic one.
+//	that a modelled number is always an optimistic one. That markup is COVER,
+//	not profit: the margin is a separate multiplier applied in TokensForCost
+//	(BillingMarginX), so a render sells at 2.6x modelled cost. The two are kept
+//	apart so either can be re-tuned without arguing about the other.
 //
 // What is NOT charged:
 //   - a retry after a failure — the user already paid for the attempt we lost
@@ -44,16 +47,70 @@ const (
 
 	// renderVideoPerSecondUSD is compute plus delivery per second of output.
 	renderVideoPerSecondUSD = 0.00025
+
+	// renderClipUSD is the per-clip overhead of a composition: one more
+	// intermediate encode, one more file written and read back, and one more
+	// xfade pass over the join. A one-clip composition pays none of this — it
+	// takes the passthrough path and is literally the same encode as before.
+	renderClipUSD = 0.0004
+
+	// renderDecodePerSecondUSD prices a second of DECODED footage, which a
+	// design clip does not pay. Decoding is cheaper than rendering a browser
+	// frame but it is not free, and a timeline of long clips trimmed down to
+	// seconds still has to decode what it skips past.
+	renderDecodePerSecondUSD = 0.00008
 )
+
+// GenerativeVideoTokenCost prices one generated clip.
+//
+// Unlike a render, this is mostly NOT our cost — the provider bills per second
+// of output and the number is theirs, so it comes from the model's registry row
+// rather than a constant here. That is the whole reason EstUSDPerSecond exists
+// on MediaModel: a catalog that churns weekly cannot have its prices compiled
+// in.
+//
+// The same 2x markup applies, covering retries, the generations we refund, and
+// a provider estimate always being optimistic.
+//
+// ⚠️ PROVISIONAL, like every other Phase-1 billing number — and more so here,
+// because the per-second figures are estimates until a month of real
+// generations exists to measure.
+func GenerativeVideoTokenCost(model *MediaModel, durationSecs int) int64 {
+	if model == nil {
+		return 0
+	}
+	secs := float64(durationSecs)
+	if secs <= 0 {
+		// A request that named no length gets the model's own floor rather
+		// than being quoted free.
+		if model.MinDurationS > 0 {
+			secs = float64(model.MinDurationS)
+		} else {
+			secs = 1
+		}
+	}
+	usd := model.EstUSDPerSecond * secs
+	if usd <= 0 {
+		// A row with no price is a row nobody has costed. Charging nothing
+		// would be a silent giveaway on the most expensive thing the product
+		// does, so it falls back to the per-call figure and, failing that, to
+		// the video render's own per-second cost.
+		usd = model.EstUSDPerCall
+	}
+	if usd <= 0 {
+		usd = renderVideoPerSecondUSD * secs
+	}
+	return TokensForCost(usd * renderCostMarkupX)
+}
 
 // RenderTokenCost returns the wallet tokens one render job should deduct.
 //
-// Worked examples at today's constants:
+// Worked examples at today's constants, margin included:
 //
-//	single post  (1 slide)      ~  221 tokens
-//	carousel     (6 slides)     ~1,326 tokens
-//	reel         (15 seconds)   ~2,000 tokens
-//	reel         (30 seconds)   ~3,429 tokens
+//	single post  (1 slide)      ~  288 tokens
+//	carousel     (6 slides)     ~1,724 tokens
+//	reel         (15 seconds)   ~2,600 tokens
+//	reel         (30 seconds)   ~4,458 tokens
 //
 // For scale: one AI design generation is typically 20k-80k tokens, so a render
 // lands around 2-5% of the generation that produced it — a real cost, correctly
@@ -73,4 +130,28 @@ func RenderTokenCost(docType string, slideCount, durationMs int) int64 {
 		slides = 1
 	}
 	return TokensForCost(renderImageSlideUSD * float64(slides) * renderCostMarkupX)
+}
+
+// DesignV3RenderTokenCost prices a Design Studio v3 render.
+//
+// Deliberately the SAME curve as a one-clip video, not a new one. v3 produces
+// one MP4 from one project, which is the shape that curve already prices, and
+// a second pricing model would be a second place for the markup, the floor
+// and the token conversion to drift apart.
+//
+// ⚠️ The curve itself is due a re-base. It was fitted to the v2 renderer, and
+// Phase 0 measured v3 at 12-14s for a 12s reel against a v2 CloudWatch
+// average of 91s (studio) and 99s (video). We are currently charging v3 as if
+// it cost what v2 cost. That is safe — it over-charges us, never the user
+// — but it should be re-fitted once there are real v3 numbers in CloudWatch,
+// which Phase 1b now emits under the "hfdesign" DocType dimension.
+func DesignV3RenderTokenCost(durationMs int) int64 {
+	if durationMs <= 0 {
+		// A design whose length we do not know yet. Priced as a short film
+		// rather than as free: a zero charge would let an unmeasured project
+		// render for nothing, and the floor in RenderTokenCost already stops
+		// this being punitive.
+		durationMs = 10_000
+	}
+	return RenderTokenCost("video", 1, durationMs)
 }

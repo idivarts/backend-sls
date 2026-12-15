@@ -39,7 +39,11 @@ func verifyBrandAccess(brandID, managerID string) bool {
 	return member.Get(brandID, managerID) == nil
 }
 
-func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID string) string {
+// `platforms` is optional: callers that already know which surfaces a piece
+// targets (script generation, which works from the live editor and may be
+// looking at unsaved edits) pass them so the right platform playbooks load.
+// Callers that do not are resolved against the saved content doc instead.
+func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID string, platforms ...trendlymodels.Platform) string {
 	// The brand's Design System is its single declared design/brand standard. It
 	// is loaded once here and woven into every conversation: its voice supersedes
 	// the legacy AIVoice string, its identity/rules/imagery ride the prose block
@@ -113,6 +117,12 @@ func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID st
 	// before the per-module instruction blocks that return early below.
 	sb.WriteString(memoryInstructions)
 
+	// What gets distributed: the craft contract, the pattern menu, and the
+	// playbooks for this piece's platforms. Computed once here because the
+	// module branches below return early, and appended inside each branch that
+	// authors content so onboarding never pays for it.
+	virality := viralityBlocks(module, brandID, contextID, platforms)
+
 	if module == moduleOnboarding {
 		sb.WriteString(onboardingInstructions)
 		return sb.String()
@@ -121,6 +131,7 @@ func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID st
 	if module == moduleStrategy {
 		sb.WriteString(strategyInstructions)
 		sb.WriteString(controlsInstructions)
+		sb.WriteString(virality)
 		return sb.String()
 	}
 
@@ -128,27 +139,30 @@ func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID st
 		sb.WriteString(calendarInstructions)
 		sb.WriteString(controlsInstructions)
 		sb.WriteString(imageGenInstructions)
+		sb.WriteString(virality)
 		return sb.String()
 	}
 
 	sb.WriteString("\nAnswer concisely. Match the brand voice. If a question is ambiguous, ask one clarifying question.")
 	sb.WriteString(controlsInstructions)
+	sb.WriteString(virality)
 	if moduleHasImageGen(module) {
 		sb.WriteString(imageGenInstructions)
 	}
-	// The design module (content) authors HTML designs — give it the brand-kit
-	// CSS custom properties so generate_design/apply_design_edits use the real
-	// brand colors and fonts instead of the old hardcoded defaults.
-	if moduleHasStudio(module) {
+	// The brand kit and the craft standards used to be appended here, for the
+	// content chat's HTML design tools. Those tools are gone; a film is
+	// written in Design Studio, and that surface gets both through
+	// design_export.go rather than through this context.
+	// The studio chat gets the same craft standards — it is authoring the
+	// same kind of thing — plus how to behave in a panel beside a film that
+	// is playing.
+	if moduleIsDesignStudio(module) {
 		if css := brandKitCSS(ds, brandLogoURL(brand)); css != "" {
-			sb.WriteString("\n\nBrand kit CSS variables — use these custom properties in any design you create so colors and fonts match the brand:\n")
+			sb.WriteString("\n\nBrand kit CSS variables — use these custom properties in any film you write so colors and fonts match the brand:\n")
 			sb.WriteString(css)
 		}
-		// The craft standards are the floor, not the identity: the brand's own
-		// Design System block above outranks them wherever it says something
-		// specific. The block states that precedence itself rather than relying
-		// on ordering, since it is appended last.
 		sb.WriteString(designCraftInstructions)
+		sb.WriteString(designStudioInstructions)
 	}
 	return sb.String()
 }
@@ -300,30 +314,6 @@ func loadContentBrief(brandID, contentID string) string {
 		return ""
 	}
 	return contentBriefText(ct)
-}
-
-// currentDesignBrief tells the chat model that this content already has a design
-// and how to work with it — WITHOUT inlining the HTML. Designs are large and
-// would truncate the prompt, so we pass only a reference (revision id + shape)
-// and instruct the model to fetch the full HTML on demand via get_design_html
-// right before it reads or edits the design. Returns "" when there is no design.
-func currentDesignBrief(brandID, contentID string) string {
-	ct, err := trendlymodels.GetContent(brandID, contentID)
-	if err != nil || ct.DesignRef == nil || ct.DesignRef.RevisionID == "" {
-		return ""
-	}
-	dr := ct.DesignRef
-	return fmt.Sprintf(
-		"CURRENT DESIGN: this content already has an AI-generated HTML design "+
-			"(revisionId %q, docType %s, %d slide(s), %dx%d). The design HTML is NOT included "+
-			"here — it is large — so when the user asks to read or change the visual/design "+
-			"(\"make the headline bigger\", \"use my logo\", \"change slide 2\"…), FIRST call "+
-			"get_design_html to fetch the complete current HTML, THEN call apply_design_edits "+
-			"with a list of targeted `edits` ({oldText, newText}) quoted from it — not a "+
-			"re-typed document. Preserve the data-carousel/data-slide structure and every "+
-			"data-el id. Then call render_design_preview and look at what you changed.",
-		dr.RevisionID, dr.DocType, dr.SlideCount, dr.Width, dr.Height,
-	)
 }
 
 // contentBriefText renders a content doc into the compact brief the AI prompts

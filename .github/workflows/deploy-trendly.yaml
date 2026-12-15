@@ -6,6 +6,49 @@ on:
       - master
       - dev
 
+# One deploy per branch at a time. Two pushes merged minutes apart raced the
+# same CloudFormation stack and the second died on
+#
+#   Error: ChangeSet [trendly-be-dev-change-set] does not exist
+#
+# — the first deploy had already consumed the change set of that fixed name.
+# Nothing was wrong with the code, and the failure looks like a build failure
+# until you read the log, which is the expensive part.
+#
+# cancel-in-progress stays FALSE deliberately. A deploy is not a check that can
+# be abandoned: cancelling one mid-update leaves the stack in
+# UPDATE_ROLLBACK_IN_PROGRESS, and the newer commit would then deploy on top of
+# a half-applied older one. Queue them instead.
+#
+# ⚠️ A rolled-back deploy leaves orphaned Lambda versions, and they block EVERY
+# later deploy until they are cleared. Seen for real applying the ElevenLabs
+# key split.
+#
+# A deploy publishes a new AWS::Lambda::Version for each container-image
+# function. If it then fails, CloudFormation drops those version resources from
+# the stack but Lambda KEEPS the published versions. The next deploy tries to
+# create the same logical resource and Lambda refuses:
+#
+#   "A version for this Lambda function exists ( N ). Modify the function to
+#    create a new version." (AlreadyExists)
+#
+# which rolls back again and publishes yet another orphan — so deleting them
+# one at a time never catches up. Clear ALL numbered versions of the affected
+# functions in one pass, then deploy once:
+#
+#   aws lambda list-versions-by-function --function-name trendly-be-<stage>-render_image
+#   aws lambda delete-function --function-name trendly-be-<stage>-render_image:<N>
+#
+# Safe because nothing references them: pkg/designpreview invokes by name with
+# no Qualifier, so traffic goes to $LATEST, and these functions carry no
+# aliases. Check both before deleting anything in prod.
+#
+# Separately: do not re-run a SUCCEEDED deploy to pick up a changed secret. It
+# is what starts the above. A changed secret needs a deploy of new code.
+concurrency:
+  group: deploy-trendly-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Trendly Deploy
@@ -136,6 +179,38 @@ jobs:
             -t "$IMAGE_URI" --push .
         env:
           IMAGE_URI: ${{ steps.render_image.outputs.uri }}
+      # A secret that resolves empty does NOT fail the deploy — serverless
+      # substitutes '' and the stack ships with a blank env var. The feature
+      # then dies per-request, at runtime, with an error only the caller sees:
+      # "ELEVENLABS_API_KEY is not set". That is a green deploy and a dead
+      # feature, which is the worst shape a failure can take.
+      #
+      # These two are guarded because each is a pure runtime API key whose
+      # absence silently disables a whole surface rather than breaking
+      # something visible. Secrets that are legitimately absent in a stage do
+      # not belong here.
+      #
+      # It matters more now that these are moving to ENVIRONMENT-scoped
+      # secrets: `secrets.X` falls back to the repository-level value when an
+      # environment has none, so a typo in an environment secret name fails
+      # silently today and would be caught here.
+      - name: Check the runtime secrets resolved
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          HEYGEN_API_KEY: ${{ secrets.HEYGEN_API_KEY }}
+        run: |
+          missing=""
+          for name in ELEVENLABS_API_KEY OPENROUTER_API_KEY HEYGEN_API_KEY; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Empty secret(s) for the ${{ env.STAGE }} environment:$missing"
+            echo "Set them on the '${{ env.STAGE }}' GitHub Environment, or at the repository level."
+            exit 1
+          fi
+          echo "Runtime secrets present for ${{ env.STAGE }}."
+
       - name: Add Service JSON and Deploy
         env:
           # Schema-less WS API Gateway host, picked per-stage from org-level action variables
@@ -144,6 +219,23 @@ jobs:
           # One Sentry project for both stages — dev and prod are separated by the
           # `environment` tag (pkg/mysentry reads STAGE), not by separate DSNs.
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          # PostHog project key for the backend-emitted funnel events
+          # (pkg/analytics). Reuses the SAME org-level variables the apps are
+          # built with, so the backend reports into the same project and the two
+          # halves of the email funnel stitch together by Firebase uid.
+          #
+          # vars, not secrets: a PostHog project key is a client-side key that
+          # ships inside the mobile bundle, so it is not a secret and is stored
+          # as an org variable (see trendly-brands' deploy-action.yaml, which
+          # reads these exact names).
+          #
+          # ⚠️ These are SELECTED-scope org variables. backend-sls has to be on
+          # their repository list or they resolve to an empty string here,
+          # POSTHOG_API_KEY deploys empty, and pkg/analytics no-ops in silence.
+          POSTHOG_API_KEY: ${{ env.STAGE == 'prod' && vars.POSTHOG_KEY_PROD || vars.POSTHOG_KEY_DEV }}
+          # Unset org-wide today, so this is empty and pkg/analytics falls back
+          # to https://us.i.posthog.com — the same default the apps use.
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
           JWT_ENCODE_KEY: ${{ secrets.JWT_ENCODE_KEY }}
           FB_CLIENT_ID: ${{ vars.FB_CLIENT_ID }}
           FB_CLIENT_SECRET: ${{ secrets.FB_CLIENT_SECRET }}
@@ -173,7 +265,41 @@ jobs:
           # AI Studio — ElevenLabs (music + voiceover) and Canva Connect bridge.
           # ELEVENLABS_API_KEY + CANVA_CLIENT_SECRET are secrets; CANVA_CLIENT_ID +
           # CANVA_REDIRECT_URI are non-secret vars.
+          #
+          # ELEVENLABS_API_KEY is ENVIRONMENT-scoped, like the Branch keys below:
+          # the `environment:` binding at the top picks the dev account on dev
+          # and the production one on master, with no per-stage ternary here.
+          # Until an environment secret exists this falls back to the
+          # repository-level value, which is how one account came to serve both
+          # stages — dev testing drawing down production's quota, on a plan with
+          # no overage headroom, so an exhausted allowance takes production's
+          # audio out.
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          # Media resolution for AI-authored designs. Environment-scoped like
+          # ELEVENLABS_API_KEY above, and guarded in the preflight because its
+          # absence does not degrade honestly: a film that declared a photo
+          # renders with an empty frame.
+          #
+          # It reaches the media-use step only. hyperframesEnv() builds the
+          # render subprocess's environment from an allowlist precisely so a
+          # render cannot reach a paid API, and that argument still holds.
+          HEYGEN_API_KEY: ${{ secrets.HEYGEN_API_KEY }}
+          # Stock photography for AI-authored designs. Deliberately NOT in the
+          # "Check the runtime secrets resolved" guard above: that guard is for
+          # keys whose absence silently kills a surface. This one degrades
+          # honestly — with no key, stock placeholders are skipped, the design
+          # still lands, and the tool result tells the model to say so. Adding
+          # it there would fail every deploy until the key is provisioned.
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          # Unsplash is the stock provider now: Pexels paused new API key
+          # issuance around 30 Sep 2026, so PEXELS_API_KEY above may never be
+          # filled. Both drivers stay registered and STOCK_PROVIDER picks one
+          # ("unsplash" | "pexels"); left empty, the backend takes whichever
+          # actually holds a key. Same reasoning as above for staying out of the
+          # runtime-secret guard — and note an Unsplash app starts in Demo at 50
+          # requests/hour until the production application is approved.
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          STOCK_PROVIDER: ${{ vars.STOCK_PROVIDER }}
           CANVA_CLIENT_ID: ${{ vars.CANVA_CLIENT_ID }}
           CANVA_CLIENT_SECRET: ${{ secrets.CANVA_CLIENT_SECRET }}
           CANVA_REDIRECT_URI: ${{ vars.CANVA_REDIRECT_URI }}

@@ -96,7 +96,10 @@ func onboardingServerTools() []openrouter.Tool {
 // is the conversation's UserID — both passed through for tools that act on a
 // specific document or stamp authorship. Validation failures are returned as
 // result content (not errors) so the model can recover by re-asking.
-func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name, arguments string) (string, bool, error) {
+// attachedImages are the pictures on the message that triggered this turn.
+// Only the authoring tool uses them, and it needs them as FILES rather than
+// as the model's description of them — see internal/trendlyapis/design/uploads.go.
+func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name, arguments string, attachedImages []string) (string, bool, error) {
 	switch name {
 	case toolUpdateBrandMemory:
 		return updateBrandMemory(ctx, brandID, arguments)
@@ -108,28 +111,41 @@ func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name
 		return dispatchStrategyTool(ctx, brandID, contextID, name, arguments)
 	case toolListCalendar, toolCreateContent, toolUpdateContent, toolMoveContent, toolRemoveContent:
 		return dispatchCalendarTool(ctx, brandID, managerID, name, arguments)
-	case toolGenerateDesign:
-		r, err := runGenerateDesign(ctx, brandID, contextID, arguments)
+	case toolStartDesignAuthoring:
+		// A JOB, not a write in this turn: a first authoring fetches media,
+		// transcribes captions and runs the gate, and a tool call dies with
+		// the socket. The queue is what makes a closed tab survivable.
+		r, err := runStartDesignAuthoring(ctx, brandID, arguments, attachedImages)
 		return r, false, err
-	case toolApplyDesignEdits:
-		r, err := runApplyDesignEdits(ctx, brandID, contextID, arguments)
+	case toolPrepareDesign:
+		// The step that turns a DECLARED piece of media into a file the
+		// player can actually play. A write that leaves media declared
+		// starts it on its own; this is the lever for when it did not, or
+		// when the user says they cannot hear what was just added.
+		r, err := runPrepareDesign(ctx, brandID, arguments)
 		return r, false, err
-	case toolRenderDesignPreview:
-		// Handled inline in handleMessageWS, which needs the frames alongside
-		// the text result. Reaching here means a caller outside the chat loop
-		// asked for it; answer rather than falling through to "unknown tool".
-		r, _, err := runRenderDesignPreview(ctx, brandID, contextID, arguments)
+	case toolReadHyperframesProject:
+		// Read before write. The write tool replaces the project WHOLE, so a
+		// revision made without reading first throws away every scene the
+		// model did not happen to re-type.
+		r, err := runReadHyperframesProject(ctx, brandID, arguments)
 		return r, false, err
-	case toolGetDesignHTML:
-		r, err := runGetDesignHTML(ctx, brandID, contextID, arguments)
+	case toolWriteHyperframesProject:
+		// v3 authoring. Takes a designId rather than the chat's contextID: a
+		// design is a first-class object now, and the one being written is
+		// not necessarily the one this conversation is about.
+		r, err := runWriteHyperframesProject(ctx, brandID, arguments)
 		return r, false, err
-	case toolGenerateMusic:
-		orgID, _ := orgIDForBrand(brandID)
-		r, err := runGenerateMusic(ctx, brandID, contextID, orgID, arguments)
+	case toolHFHelp, toolHFDocs, toolHFRun:
+		// Asking the renderer about itself, and asking it about one film. Read
+		// -only: the verb service refuses anything that renders or spends, and
+		// says where that work happens instead.
+		return dispatchHyperframesVerbTool(ctx, brandID, name, arguments)
+	case toolGetScript:
+		r, err := runGetScript(ctx, brandID, contextID)
 		return r, false, err
-	case toolGenerateVoiceover:
-		orgID, _ := orgIDForBrand(brandID)
-		r, err := runGenerateVoiceover(ctx, brandID, contextID, orgID, arguments)
+	case toolUpdateScript:
+		r, err := runUpdateScript(ctx, brandID, contextID, arguments)
 		return r, false, err
 	default:
 		// Read-only fetch tools (content/analytics/inbox/strategy/account/assets/

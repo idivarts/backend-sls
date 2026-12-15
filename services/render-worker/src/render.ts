@@ -6,24 +6,51 @@
  * there is one definition of what rendering means — the same mistake the old
  * code avoided by sharing `useDesignRender` between the Studio and the Media
  * Stage, kept here.
+ *
+ * ── Every video goes through the composition path ────────────────────────────
+ * A "video" job renders a design, exactly as it always has, but it reaches the
+ * renderer as a ONE-CLIP COMPOSITION derived from that design in memory. The
+ * timeline is the only primitive; a design is a clip source.
+ *
+ * That is deliberately not two paths kept alive side by side. A one-clip
+ * composition delegates back to renderVideo unchanged, so the bytes of every
+ * video the product has ever made are unaffected, while nothing has to know
+ * whether a content has a timeline yet. Nothing is migrated and no document is
+ * written for it.
  */
 import { closeBrowser, getBrowser } from "./browser";
 import { config } from "./config";
+import { extractFrame } from "./frame";
+import { ingestVideo } from "./ingest";
 import { captureSlides } from "./image";
 import { loadDesign } from "./page";
 import { upload } from "./s3";
 import {
-    getContentAudio,
+    failIngest,
+    getDesignV3,
+    markDesignV3Failed,
+    markDesignV3Started,
+    markDesignV3PreviewFailed,
+    markDesignV3PreviewIncomplete,
+    setDesignV3PreviewFrames,
+    setDesignV3PreviewProgress,
+    setDesignV3Progress,
+    setDesignV3Result,
     getRevision,
-    markFailed,
-    markStarted,
-    setProgress,
-    setResult,
+    recordFrameAsset,
+    setIngest,
 } from "./firestore";
 import { renderFailed, renderSucceeded } from "./metrics";
 import { makeThumbnail } from "./thumbnail";
-import { renderVideo } from "./video";
-import type { RenderJob } from "./types";
+import { previewDesignV3, renderDesignV3 } from "./design-v3";
+import { describeFinding } from "./hyperframes";
+import type { RenderJob, RenderTarget } from "./types";
+import { compositionFromDesign, measureComposition } from "../../../shared-libs/design/composition-runtime";
+import {
+    composeStackHtml,
+    parseSceneHtmlRef,
+    studioToComposition,
+} from "../../../shared-libs/design/studio-runtime";
 
 /**
  * Turn a thrown error into something worth showing a brand manager. Anything
@@ -34,6 +61,15 @@ function userFacing(err: unknown): string {
     const msg = err instanceof Error ? err.message : String(err);
     if (/could not fetch (music|voiceover)/i.test(msg)) {
         return "We couldn't load the soundtrack for this video. Check the audio, then try again.";
+    }
+    if (/could not fetch (image|clip)_/i.test(msg)) {
+        return "We couldn't load one of the clips in this timeline. Check its media, then try again.";
+    }
+    // The composition validator's messages are written FOR the user — "This
+    // generated clip hasn't finished yet", "A footage clip needs a url" — so
+    // they are passed through rather than flattened into the generic line.
+    if (/^(A |An |This |The |Overlay |Placed |Frame rate|Speed|Duplicate|Unknown|Transparent)/.test(msg)) {
+        return msg;
     }
     if (/ffmpeg/i.test(msg)) {
         return "Something went wrong while encoding the video. Please try again.";
@@ -72,121 +108,310 @@ async function withJobTimeout<T>(work: Promise<T>, revisionId: string): Promise<
 }
 
 export async function runJob(job: RenderJob): Promise<void> {
+    // ── Four job types, and none of them is content-scoped ──────────────
+    //
+    // There used to be three more — `design`, `composition` and `studio` —
+    // and they are why this function had a two-layer shape: they reported
+    // into a document under a CONTENT (brands/{b}/contents/{c}/…), so a
+    // `jobTarget()` was built up front and a `runJobInner` wrapped them to
+    // mark that target failed. v3 had to be intercepted before all of it,
+    // because a film has no contentId and falling through wrote failures to
+    // brands/{b}/contents//designs/{id} — an invalid path, so the error
+    // handler threw and the real reason was lost.
+    //
+    // All three are retired with v2. What is left reports into its own
+    // document and marks its own failures, so the wrapper has nothing to
+    // wrap and the interception has nothing to intercept.
+    if (job.docType === "hfdesign") {
+        await runHyperframesDesignJob(job);
+        return;
+    }
+    if (job.docType === "hfpreview") {
+        await runHyperframesPreviewJob(job);
+        return;
+    }
+    if (job.docType === "ingest") {
+        await runMediaJob(job, () => runIngestJob(job));
+        return;
+    }
+    if (job.docType === "frame") {
+        await runMediaJob(job, () => runFrameJob(job));
+        return;
+    }
+    // Not a default-to-something: an unknown type is a deploy skew (a newer
+    // producer, an older worker), and guessing which job was meant would
+    // spend real compute on the wrong one.
+    throw new Error(`render: unknown job type ${job.docType}`);
+}
+
+/**
+ * The ceiling and the metric, for the two jobs that have neither of their own.
+ *
+ * ⚠️ BOTH OF THESE WERE INHERITED, and that is why this function exists. The
+ * v2 job types reported into a document under a content, so they shared a
+ * `runJobInner` that wrapped everything in `withJobTimeout` and emitted
+ * `renderFailed` from one catch. Ingest and frame rode along inside it.
+ * Deleting the v2 types took the wrapper with them and would have quietly
+ * taken the ceiling and the metric off these two as well.
+ *
+ * The ceiling matters most for ingest: an ffmpeg read of a large or
+ * slow-serving source can hang, and without this it runs until Batch or
+ * Lambda kills it from outside — which skips the teardown that unwedges a
+ * warm browser. The metric matters because these fail in a way the user only
+ * sees one asset at a time; without it a systemic failure never shows as a
+ * spike.
+ *
+ * It deliberately does NOT mark a document. `runIngestJob` reports through
+ * `failIngest`, and a frame job has no document of its own — the old shared
+ * catch marked one anyway, writing a failure to
+ * `brands/{b}/contents/{c}/designs/{mediaId}` with a media id where a design
+ * revision belonged.
+ */
+async function runMediaJob(job: RenderJob, work: () => Promise<void>): Promise<void> {
+    const startedAt = Date.now();
     try {
-        await withJobTimeout(runJobInner(job), job.revisionId);
+        await withJobTimeout(work(), job.revisionId);
     } catch (err) {
-        // runJobInner marks its own failures, but the ceiling fires OUTSIDE it,
-        // so without this the revision would sit in "rendering" until the
-        // reconcile cron swept it 45 minutes later.
-        if (err instanceof Error && err.message.startsWith("render timeout")) {
-            await markFailed(job.brandId, job.contentId, job.revisionId, userFacing(err))
-                .catch(() => undefined);
+        renderFailed({
+            docType: job.docType,
+            durationMs: Date.now() - startedAt,
+            revisionId: job.revisionId,
+            reason: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+    }
+}
+
+/**
+ * Cut one frame out of a video and file it as media.
+ *
+ * No render target and no status document: a frame job is not a render of
+ * anything, it produces a new asset. Which is why a failure here only logs and
+ * rethrows — there is no half-finished document to mark, and Batch's retry is
+ * the right handler for a transient download.
+ */
+async function runFrameJob(job: RenderJob): Promise<void> {
+    const sourceMediaId = job.revisionId;
+    const url = job.sourceUrl ?? "";
+    if (!sourceMediaId || !url) throw new Error("a frame job needs a media id and a url");
+
+    const frame = await extractFrame(url, job.atMs ?? -1);
+    const uploaded = await upload(frame.bytes, "png", "image/png");
+    const mediaId = await recordFrameAsset(job.brandId, {
+        url: uploaded,
+        sizeBytes: frame.bytes.length,
+        width: frame.width,
+        height: frame.height,
+        sourceMediaId,
+        atMs: frame.atMs,
+        sourceDurationMs: frame.sourceDurationMs,
+    });
+    console.log(
+        `[frame] ${sourceMediaId} @${frame.atMs}ms of ${frame.sourceDurationMs}ms -> ${mediaId}`
+    );
+}
+
+async function runIngestJob(job: RenderJob): Promise<void> {
+    const assetId = job.revisionId;
+    const url = job.sourceUrl ?? "";
+    if (!assetId || !url) throw new Error("an ingest job needs an asset id and a url");
+
+    try {
+        const out = await ingestVideo(url, job.brandId);
+        await setIngest(job.brandId, assetId, out);
+        console.log(
+            `[ingest] ${assetId}: ${out.durationMs}ms ${out.width}x${out.height} ` +
+                `@${out.fps}fps audio=${out.hasAudio} frames=${out.sampleFrameUrls.length}`
+        );
+    } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        console.error(`[ingest] ${assetId} failed:`, reason);
+        await failIngest(job.brandId, assetId, reason).catch(() => undefined);
+        throw err;
+    }
+}
+
+
+/**
+ * Render a Design Studio v3 design.
+ *
+ * Its own function rather than a branch inside runJobInner, because it shares
+ * none of that path's assumptions: no content, no revision, no composition,
+ * and a different document to write status to. The only thing it borrows is
+ * the job timeout.
+ */
+async function runHyperframesDesignJob(job: RenderJob): Promise<void> {
+    const designId = job.designId ?? job.revisionId;
+    if (!job.brandId || !designId) {
+        throw new Error("hfdesign job needs brandId and designId");
+    }
+
+    const startedAt = Date.now();
+    // ⚠️ The catch must not overwrite a reason onCheckFailed already wrote.
+    // That hook records the design's REAL problem and then the operation
+    // throws, so the catch used to replace it with "Something went wrong
+    // while rendering this design" — handing the user the useless half of a
+    // message we already had, for the one failure they can act on.
+    let reasonWritten = false;
+    try {
+        const design = await getDesignV3(job.brandId, designId);
+        if (!design) throw new Error(`design ${designId} not found`);
+
+        // A duplicate queue delivery must not render — or charge — twice.
+        if (!job.force && design.renderUrl && design.renderStatus === "done") {
+            console.log(`[render] hfdesign ${designId} already rendered; skipping`);
+            return;
+        }
+
+        await markDesignV3Started(job.brandId, designId, job.jobId);
+
+        const result = await withJobTimeout(
+            renderDesignV3(
+                {
+                    brandId: job.brandId,
+                    designId,
+                    projectPrefix: design.projectPrefix,
+                    quality: job.quality,
+                    force: job.force,
+                    creditCeiling: job.creditCeiling,
+                },
+                {
+                    onProgress: (f) => setDesignV3Progress(job.brandId, designId, f),
+                    // Written before the throw so the user sees the design's
+                    // actual problem rather than a generic render failure.
+                    onCheckFailed: async (problem) => {
+                        reasonWritten = true;
+                        await markDesignV3Failed(job.brandId, designId, problem);
+                    },
+                }
+            ),
+            designId
+        );
+
+        // The content id comes off the DESIGN, never off the job: a job is a
+        // request to render, and the link between a design and a post can
+        // change between queuing one and running it.
+        await setDesignV3Result(job.brandId, designId, result.url, undefined, design.contentId);
+        // Same namespace and dimensions as every other render, so the cost
+        // meter and the failure alarm cover v3 without a second dashboard.
+        renderSucceeded({
+            docType: "hfdesign",
+            durationMs: Date.now() - startedAt,
+            revisionId: designId,
+            outputs: 1,
+            bytes: result.bytes,
+        });
+        for (const warning of result.warnings) {
+            console.log(`[render] hfdesign ${designId} warning: ${warning}`);
+        }
+        console.log(`[render] hfdesign ${designId} done in ${Date.now() - startedAt}ms`);
+    } catch (err) {
+        console.error(`[render] hfdesign ${designId} failed:`, err);
+        renderFailed({
+            docType: "hfdesign",
+            durationMs: Date.now() - startedAt,
+            revisionId: designId,
+            reason: err instanceof Error ? err.message : String(err),
+        });
+        if (!reasonWritten) {
+            await markDesignV3Failed(job.brandId, designId, userFacing(err)).catch(() => undefined);
         }
         throw err;
     }
 }
 
-async function runJobInner(job: RenderJob): Promise<void> {
-    const { brandId, contentId, revisionId } = job;
-    const startedAt = Date.now();
-
-    const revision = await getRevision(brandId, contentId, revisionId);
-    if (!revision) throw new Error(`revision ${revisionId} not found`);
-    if (!revision.html) throw new Error(`revision ${revisionId} has no html`);
-
-    // A duplicate queue delivery must not re-render (or re-charge). Only an
-    // explicit force re-renders something already done.
-    if (revision.renderUrl && !job.force) {
-        console.log(`[render] ${revisionId} already rendered, skipping`);
-        return;
+/**
+ * Still frames across a v3 design, so the user can see it before paying to
+ * render it.
+ *
+ * Deliberately a sibling of runHyperframesDesignJob rather than a flag on it.
+ * The two write different fields and must be allowed to overlap: someone who
+ * looks at a filmstrip and then presses Render should not have the preview
+ * they are still reading cancel the render, or the other way round.
+ *
+ * It does NOT check for an existing filmstrip the way the render checks for an
+ * existing file. A preview is asked for precisely because the design changed,
+ * and re-capturing six frames is cheap — the render's skip exists to avoid
+ * charging twice, and this charges nothing.
+ */
+async function runHyperframesPreviewJob(job: RenderJob): Promise<void> {
+    const designId = job.designId ?? job.revisionId;
+    if (!job.brandId || !designId) {
+        throw new Error("hfpreview job needs brandId and designId");
     }
 
-    await markStarted(brandId, contentId, revisionId, job.jobId);
-
+    const startedAt = Date.now();
+    // Same rule as the render job: a check failure already wrote the reason.
+    let reasonWritten = false;
+    // Media the film asked for and did not get. Held until the frames are
+    // stored, so the status it writes is the last word rather than one the
+    // frame write overwrites.
+    let mediaProblems: string[] = [];
     try {
-        const browser = await getBrowser();
-        const loaded = await loadDesign(browser, revision.html, revision.width, revision.height);
+        const design = await getDesignV3(job.brandId, designId);
+        if (!design) throw new Error(`design ${designId} not found`);
 
-        try {
-            if (job.docType === "video") {
-                const audio = await getContentAudio(brandId, contentId);
-                const { mp4, poster } = await renderVideo({
-                    page: loaded.page,
-                    totalMs: loaded.measurement.total,
-                    rect: loaded.rects[0],
-                    audio,
-                    onProgress: (f) =>
-                        void setProgress(brandId, contentId, revisionId, f).catch(() => undefined),
-                });
+        const result = await withJobTimeout(
+            previewDesignV3(
+                {
+                    brandId: job.brandId,
+                    designId,
+                    projectPrefix: design.projectPrefix,
+                    creditCeiling: job.creditCeiling,
+                },
+                {
+                    onProgress: (f) => setDesignV3PreviewProgress(job.brandId, designId, f),
+                    // The design's real problem, not a generic failure — and
+                    // it is the same `check` the render runs, so a preview
+                    // that fails here tells the user what the render would
+                    // have told them AFTER taking their tokens.
+                    onCheckFailed: async (problem, findings) => {
+                        reasonWritten = true;
+                        await markDesignV3PreviewFailed(
+                            job.brandId,
+                            designId,
+                            problem,
+                            findings.map(describeFinding)
+                        );
+                    },
+                    // The film is fine; something it asked for could not be
+                    // made. Written AFTER the frames below, so what was made
+                    // is still there to look at — recorded here only.
+                    onMediaMissing: async (problems) => {
+                        mediaProblems = problems;
+                    },
+                }
+            ),
+            designId
+        );
 
-                const videoUrl = await upload(mp4, "mp4", "video/mp4");
-                const posterUrl = poster.length
-                    ? await upload(poster, "png", "image/png")
-                    : undefined;
-
-                await setResult(
-                    brandId,
-                    contentId,
-                    revisionId,
-                    [videoUrl],
-                    "video",
-                    posterUrl,
-                    config.scale
-                );
-                renderSucceeded({
-                    docType: "video",
-                    durationMs: Date.now() - startedAt,
-                    outputs: 1,
-                    bytes: mp4.length,
-                    revisionId,
-                });
-                return;
-            }
-
-            const slides = await captureSlides(loaded.page, (done, total) =>
-                void setProgress(brandId, contentId, revisionId, done / total).catch(
-                    () => undefined
-                )
-            );
-            if (!slides.length) throw new Error("the design produced no slides");
-
-            const urls: string[] = [];
-            const thumbUrls: (string | undefined)[] = [];
-            for (const png of slides) {
-                urls.push(await upload(png, "png", "image/png"));
-                const thumb = await makeThumbnail(png);
-                thumbUrls.push(thumb ? await upload(thumb, "webp", "image/webp") : undefined);
-            }
-
-            await setResult(
-                brandId,
-                contentId,
-                revisionId,
-                urls,
-                "image",
-                undefined,
-                config.scale,
-                thumbUrls
-            );
-            renderSucceeded({
-                docType: "image",
-                durationMs: Date.now() - startedAt,
-                outputs: urls.length,
-                bytes: slides.reduce((n, b) => n + b.length, 0),
-                revisionId,
-            });
-        } finally {
-            await loaded.close();
-        }
-    } catch (err) {
-        console.error(`[render] ${revisionId} failed:`, err);
-        renderFailed({
-            docType: job.docType,
+        await setDesignV3PreviewFrames(job.brandId, designId, result.frames);
+        // ⚠️ After the frames, deliberately. setDesignV3PreviewFrames marks
+        // the preparation done, so a status written before it is erased —
+        // which is how a refused voiceover came to look like a finished
+        // film in the first place.
+        await markDesignV3PreviewIncomplete(job.brandId, designId, mediaProblems);
+        renderSucceeded({
+            docType: "hfpreview",
             durationMs: Date.now() - startedAt,
-            revisionId,
+            revisionId: designId,
+            outputs: result.frames.length,
+            bytes: 0,
+        });
+        console.log(
+            `[render] hfpreview ${designId} captured ${result.frames.length} frames in ${Date.now() - startedAt}ms`
+        );
+    } catch (err) {
+        console.error(`[render] hfpreview ${designId} failed:`, err);
+        renderFailed({
+            docType: "hfpreview",
+            durationMs: Date.now() - startedAt,
+            revisionId: designId,
             reason: err instanceof Error ? err.message : String(err),
         });
-        await markFailed(brandId, contentId, revisionId, userFacing(err)).catch(() => undefined);
+        if (!reasonWritten) {
+            await markDesignV3PreviewFailed(job.brandId, designId, userFacing(err)).catch(() => undefined);
+        }
         throw err;
     }
 }

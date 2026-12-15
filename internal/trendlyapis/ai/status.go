@@ -96,12 +96,19 @@ var curatedToolLabels = map[string]string{
 	"move_content":   "Rescheduling your content…",
 	"remove_content": "Removing content…",
 	// Studio (design / media)
-	"generate_design":       "Designing your visual…",
-	"apply_design_edits":    "Editing your design…",
-	"render_design_preview": "Reviewing the design…",
-	"generate_image":        "Generating an image…",
-	"generate_music":        "Composing music…",
-	"generate_voiceover":    "Recording the voiceover…",
+	"generate_design":           "Designing your visual…",
+	"apply_design_edits":        "Editing your design…",
+	"get_script":                "Reading your script…",
+	"update_script":             "Updating your script…",
+	"check_audio_fit":           "Checking the voiceover against the scenes…",
+	"align_scenes_to_voiceover": "Retiming the scenes to the voice…",
+	"render_design_preview":     "Reviewing the design…",
+	"generate_image":            "Generating an image…",
+	"generate_music":            "Composing music…",
+	"generate_voiceover":        "Recording the voiceover…",
+	// "Reading your voices…" is what the fallback makes of this, and they
+	// are not the brand's voices — they are HeyGen's catalogue.
+	"search_voices": "Listening for the right voice…",
 }
 
 // humanizeToolName turns a snake_case tool name into a friendly progress phrase

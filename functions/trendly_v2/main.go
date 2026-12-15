@@ -5,9 +5,9 @@ import (
 	"github.com/idivarts/backend-sls/internal/trendlyapis"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/admin"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/analytics"
+	"github.com/idivarts/backend-sls/internal/trendlyapis/assets"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/inbox"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/publishing"
-	"github.com/idivarts/backend-sls/internal/trendlyapis/rendering"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/sharing"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/social_connect"
 	apihandler "github.com/idivarts/backend-sls/pkg/api_handler"
@@ -86,7 +86,24 @@ func handleManagerAPIs() {
 	// ── Server-side design rendering (brands/{brandId}/contents) ──────────────
 	// Queues a render of the content's current design revision and returns 202;
 	// the app watches renderStatus on the revision it already subscribes to.
-	managerApisV1.POST("/brands/:brandId/contents/:contentId/render", rendering.StartRender)
+
+	// The brand's media library. One endpoint for every surface that offers the
+	// user something to pick, so they cannot disagree about what exists.
+	managerApisV1.GET("/brands/:brandId/assets", assets.ListAssets)
+	managerApisV1.POST("/brands/:brandId/assets", assets.RecordAsset)
+	managerApisV1.DELETE("/brands/:brandId/assets/:assetId", assets.DeleteAsset)
+
+	// The media collection. /assets is the brand's history (stored rows plus a
+	// derived view of old attachments); /media is what can be placed in a
+	// scene right now, plus the lifecycle calls a real collection needs.
+	managerApisV1.GET("/brands/:brandId/media", assets.ListMedia)
+	managerApisV1.GET("/brands/:brandId/media/usage", assets.MediaUsage)
+	managerApisV1.POST("/brands/:brandId/media/:mediaId/confirm", assets.ConfirmMedia)
+	managerApisV1.POST("/brands/:brandId/media/:mediaId/archive", assets.ArchiveMedia)
+	managerApisV1.POST("/brands/:brandId/media/:mediaId/frame", assets.ExtractFrame)
+
+	// Generated video. Returns 202 with a job id — a clip takes minutes, so
+	// the strip shows it queued and a webhook or the polling cron resolves it.
 
 	// ── Public sharing (Branch deep links for a share token) ──────────────────
 	// The token + `enabled` toggle are owned by the app (it writes shareLinks/

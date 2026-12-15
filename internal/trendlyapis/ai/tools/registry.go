@@ -63,7 +63,10 @@ var registry = []Registered{
 
 	// Assets & media
 	mediaLibrary(),
+	searchMedia(),
+	footageLibrary(),
 	generatedAssets(),
+	searchVoices(),
 
 	// Ops & scheduling intelligence
 	publishFailures(),

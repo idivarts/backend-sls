@@ -120,32 +120,32 @@ func TestDescribeContent(t *testing.T) {
 	}
 }
 
-// The attachment that will actually be published outranks the design's captured
-// cover, which outranks nothing — an AI-studio item whose render is not attached
-// yet still gets an image.
+// The attachment that will actually be published outranks the film's exported
+// cover, which outranks nothing — a post whose film has been rendered but not
+// yet attached still gets an image.
 func TestContentImagePrefersAttachment(t *testing.T) {
 	withBoth := trendlymodels.Content{
 		Attachments: []trendlymodels.ContentAttachment{{ImageURL: "https://cdn/attach.png"}},
-		DesignRef:   &trendlymodels.ContentDesignRef{RenderURL: "https://cdn/render.png"},
+		DesignV3Ref: &trendlymodels.ContentDesignV3Ref{RenderURL: "https://cdn/render.png"},
 	}
 	if got := contentImage(&withBoth); got != "https://cdn/attach.png" {
 		t.Errorf("got %q, want the attachment", got)
 	}
 
 	renderOnly := trendlymodels.Content{
-		DesignRef: &trendlymodels.ContentDesignRef{RenderURL: "https://cdn/render.png"},
+		DesignV3Ref: &trendlymodels.ContentDesignV3Ref{RenderURL: "https://cdn/render.png"},
 	}
 	if got := contentImage(&renderOnly); got != "https://cdn/render.png" {
-		t.Errorf("got %q, want the design render", got)
+		t.Errorf("got %q, want the film render", got)
 	}
 
-	// A video attachment with no still must not win over the design cover.
+	// A video attachment with no still must not win over the film's cover.
 	videoOnly := trendlymodels.Content{
 		Attachments: []trendlymodels.ContentAttachment{{PlayURL: "https://cdn/clip.mp4"}},
-		DesignRef:   &trendlymodels.ContentDesignRef{RenderURL: "https://cdn/render.png"},
+		DesignV3Ref: &trendlymodels.ContentDesignV3Ref{RenderURL: "https://cdn/render.png"},
 	}
 	if got := contentImage(&videoOnly); got != "https://cdn/render.png" {
-		t.Errorf("got %q, want the design render", got)
+		t.Errorf("got %q, want the film render", got)
 	}
 
 	if got := contentImage(&trendlymodels.Content{}); got != "" {

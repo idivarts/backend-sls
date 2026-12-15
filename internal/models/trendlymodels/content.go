@@ -152,17 +152,32 @@ type Content struct {
 
 	// ── AI Studio (HTML design editor) ──
 	// Source records how the current media was produced — the authoritative
-	// "media lane" of a content, driving which creation surface the app shows:
-	//   "ai"       → HTML design authored in the Design Studio (render via DesignRef)
-	//   "ai-image" → photoreal image(s) from AI image generation (see ImageGeneration)
-	//   "upload"   → asset(s) the user picked themselves
-	//   "canva"    → designed in Canva via the deep-edit bridge
-	//   ""         → legacy content written before this field was stamped; the app
-	//                falls back to deriving the lane from DesignRef/Attachments.
-	// Keep in sync with shared-libs firestore/trendly-pro/models/contents.ts.
+	// "media lane" of a content. ⚠️ NOTHING READS IT ANY MORE: both surfaces
+	// it could name ("ai" for a v2 HTML design, "ai-image" for the old
+	// photoreal path) are retired, and the app derives the lane from
+	// DesignV3Ref or the attachments instead. Kept because live documents
+	// carry it.
 	Source string `json:"source,omitempty" firestore:"source,omitempty"`
-	// DesignRef points at the CURRENT HTML design revision + its captured render.
-	DesignRef *ContentDesignRef `json:"designRef,omitempty" firestore:"designRef,omitempty"`
+	// DesignRef and CompositionRef stood here — an HTML revision under this
+	// content, and a timeline beside it. Both were v2 and both are gone with
+	// the editor that could open them; DesignV3Ref below is what a post
+	// carries now.
+	//
+	// They are NOT cleared from existing documents. A post made that way keeps
+	// the render it produced in `attachments`, which is what publishes, so it
+	// still previews and still posts — as an upload. Nothing reads the stale
+	// pointers, and stripping them from live documents would be a migration
+	// that buys only tidiness.
+	// DesignV3Ref points at this content's Design Studio v3 film.
+	//
+	// Unrelated to DesignRef and CompositionRef above, which are v2: those point
+	// at revisions stored UNDER this content, while a v3 design is its own
+	// document at brands/{brandId}/designs/{designId} and merely carries this
+	// content's id. A content has one kind or the other, because only one
+	// surface authored it.
+	//
+	// See design_content.go — it has two writers and they merge.
+	DesignV3Ref *ContentDesignV3Ref `json:"designV3Ref,omitempty" firestore:"designV3Ref,omitempty"`
 	// Audio holds the generated music/voiceover attached to a video content.
 	Audio *ContentAudio `json:"audio,omitempty" firestore:"audio,omitempty"`
 	// Canva deep-edit bridge references (Module 3).
@@ -235,6 +250,24 @@ func CreateContent(ctx context.Context, brandID string, fields map[string]interf
 	return ref.ID, nil
 }
 
+// UpsertContentAt writes a content document at a caller-chosen id, creating it
+// if absent and merging into it if present.
+//
+// CreateContent generates an id, which is right for anything a user makes. A
+// fixture needs the opposite: a stable id it can look up and rewrite across
+// runs, so repeated seeding does not pile up near-identical documents. Merge
+// semantics mean re-seeding refreshes the fields it names and leaves anything
+// a test wrote afterwards alone.
+func UpsertContentAt(ctx context.Context, brandID, contentID string, fields map[string]interface{}) error {
+	now := time.Now().UnixMilli()
+	if _, ok := fields["createdAt"]; !ok {
+		fields["createdAt"] = now
+	}
+	fields["updatedAt"] = now
+	_, err := contentsCollection(brandID).Doc(contentID).Set(ctx, fields, firestore.MergeAll)
+	return err
+}
+
 // UpdateContent applies a partial update to a content document, always bumping
 // updatedAt. Callers build the []firestore.Update; the Firestore call lives here.
 func UpdateContent(ctx context.Context, brandID, contentID string, updates []firestore.Update) error {
@@ -256,6 +289,41 @@ func UpdateContentFields(brandID, contentID string, fields map[string]interface{
 // ListContentInRange returns a brand's content whose postingTimeStamp falls in
 // [start, end), ordered ascending. When includeArchived is false, archived
 // (soft-deleted) items are skipped. Each item carries its document ID.
+// ListRecentContent returns a brand's most recently touched content.
+//
+// Ordered by updatedAt rather than filtered by postingTimeStamp, and that is
+// the whole point of it existing beside ListContentInRange. A Firestore range
+// filter SKIPS documents missing the field entirely, so a posting-time range
+// cannot see an unscheduled draft at all — and on a real dev brand that was 0
+// of 10 contents, while updatedAt covered 10 of 10 and 109 of 109 on another.
+// Anything that wants "what has this brand got", rather than "what is on the
+// calendar between these dates", has to come through here.
+func ListRecentContent(ctx context.Context, brandID string, limit int) ([]Content, error) {
+	if limit <= 0 {
+		limit = 60
+	}
+	iter := contentsCollection(brandID).
+		OrderBy("updatedAt", firestore.Desc).
+		Limit(limit).
+		Documents(ctx)
+	defer iter.Stop()
+
+	out := []Content{}
+	for {
+		doc, err := iter.Next()
+		if err != nil {
+			break
+		}
+		var ct Content
+		if err := doc.DataTo(&ct); err != nil {
+			continue
+		}
+		ct.ID = doc.Ref.ID
+		out = append(out, ct)
+	}
+	return out, nil
+}
+
 func ListContentInRange(ctx context.Context, brandID string, start, end int64, includeArchived bool) ([]Content, error) {
 	iter := contentsCollection(brandID).
 		Where("postingTimeStamp", ">=", start).
@@ -319,6 +387,21 @@ func DeleteContentInRange(ctx context.Context, brandID string, start, end int64)
 		}
 		// Never delete content that's scheduled or already posted.
 		if protectedContentStatuses[ct.Status] || ct.ScheduleExecutionArn != "" || len(ct.PublishedIds) > 0 {
+			continue
+		}
+		// Designs outlive the content they were made for.
+		//
+		// A v3 design lives at brands/{brandId}/designs/{designId} and points
+		// back with an optional contentId. Deleting the content must CLEAR
+		// that field, never take the design with it — that is the entire
+		// meaning of "a design is an independent object", and this is the one
+		// place the data layer can honour it.
+		//
+		// Done BEFORE the delete: unlinking after would leave a window where
+		// the content is gone and the designs still point at a dead id, and
+		// if the process died in that window they would point at it for ever.
+		// A failure here skips the delete rather than orphaning them.
+		if _, uerr := UnlinkDesignsFromContent(ctx, brandID, doc.Ref.ID); uerr != nil {
 			continue
 		}
 		if _, e := doc.Ref.Delete(ctx); e == nil {

@@ -243,8 +243,11 @@ func contentImage(ct *trendlymodels.Content) string {
 			return a.ImageURL
 		}
 	}
-	if ct.DesignRef != nil && ct.DesignRef.RenderURL != "" {
-		return ct.DesignRef.RenderURL
+	// The film's own export, when the post has one and no image attachment
+	// came first. v2's designRef used to answer here; a post made that way
+	// still answers through its attachments above.
+	if ct.DesignV3Ref != nil && ct.DesignV3Ref.RenderURL != "" {
+		return ct.DesignV3Ref.RenderURL
 	}
 	return ""
 }

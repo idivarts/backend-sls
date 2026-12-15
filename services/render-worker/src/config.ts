@@ -42,6 +42,43 @@ export const config = {
     x264Preset: process.env.RENDER_X264_PRESET || "veryfast",
     x264Crf: num("RENDER_X264_CRF", 20),
 
+    /**
+     * x264 thread count, PINNED rather than left to auto-detect.
+     *
+     * This is what makes a render reproducible, and it was measured: two
+     * renders of the same revision on identical code came back 344,433 and
+     * 348,160 bytes. Same frame count, byte-identical audio track, and the
+     * video differing from sample 0 with no identical prefix — the signature of
+     * the same pixels encoded differently, not of different pixels. x264 reads
+     * its default thread count from the number of processors ONLINE, which
+     * inside a container is the host's core count and not the task's vCPU
+     * limit, so two Spot placements on different instance types produce two
+     * equally valid but different bitstreams.
+     *
+     * 4 matches the Fargate task's vCPUs, so nothing gets slower; pinning it is
+     * only about getting the same answer twice.
+     *
+     * ⚠️ It does not get the whole way there. With this pinned, two renders of
+     * one revision agree byte-for-byte on their first 11 frames and then
+     * diverge by as little as a single byte per frame: the ENCODE is now
+     * reproducible, but Chromium does not rasterize animated layers
+     * bit-identically between runs. See the measurements in video.ts. Worth
+     * keeping regardless — it removes one of the two causes, and it is the only
+     * one that was ours.
+     */
+    x264Threads: num("RENDER_X264_THREADS", 4),
+
+    /**
+     * CRF for a composition's per-clip intermediates, which are encoded again
+     * into the final file. Visually lossless on purpose: the intermediate must
+     * not be where the quality goes, or a design inside a timeline would look
+     * worse than the same design rendered on its own.
+     *
+     * A single-clip composition never writes one — it takes the parity path and
+     * encodes exactly once, at x264Crf.
+     */
+    intermediateCrf: num("RENDER_INTERMEDIATE_CRF", 12),
+
     /** How long one <img> may hold up a capture before we shoot anyway. */
     imageTimeoutMs: num("RENDER_IMAGE_TIMEOUT_MS", 10000),
 

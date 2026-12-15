@@ -31,6 +31,24 @@ provider:
     # AI Studio — ElevenLabs (music + voiceover) and Canva Connect deep-edit
     # bridge. See docs/elevenlabs-setup.md and docs/canva-setup.md.
     ELEVENLABS_API_KEY: ${env:ELEVENLABS_API_KEY, ''}
+    HEYGEN_API_KEY: ${env:HEYGEN_API_KEY, ''}
+    # Off unless the workspace actually has a flows webhook configured in the
+    # ElevenLabs dashboard. Asking for a callback a workspace cannot make
+    # refuses the whole generation, so this stays off until the endpoint exists;
+    # the polling sweep resolves every job either way.
+    ELEVENLABS_WEBHOOKS: ${env:ELEVENLABS_WEBHOOKS, ''}
+    # The voice a narrated plan falls back to when the planner named none AND
+    # the voice catalogue could not be read. Optional: empty just means the
+    # last resort is the first catalogue entry instead. An env var rather than
+    # a constant because stock voice ids belong to the provider and can be
+    # retired — a hardcoded one turns their spring cleaning into silent
+    # narration.
+    ELEVENLABS_FALLBACK_VOICE_ID: ${env:ELEVENLABS_FALLBACK_VOICE_ID, ''}
+    # Stock photography for AI-authored designs. Empty means stock placeholders
+    # are skipped and the design still lands, just without photography.
+    PEXELS_API_KEY: ${env:PEXELS_API_KEY, ''}
+    UNSPLASH_ACCESS_KEY: ${env:UNSPLASH_ACCESS_KEY, ''}
+    STOCK_PROVIDER: ${env:STOCK_PROVIDER, ''}
     CANVA_CLIENT_ID: ${env:CANVA_CLIENT_ID, ''}
     CANVA_CLIENT_SECRET: ${env:CANVA_CLIENT_SECRET, ''}
     CANVA_REDIRECT_URI: ${env:CANVA_REDIRECT_URI, 'https://be.trendly.now/api/integrations/canva/callback'}
@@ -125,6 +143,25 @@ provider:
             - arn:aws:s3:::${self:service}-image-uploads/*
             - arn:aws:s3:::${self:service}-attachment-uploads
             - arn:aws:s3:::${self:service}-attachment-uploads/*
+        # Deleting a SUPERSEDED DESIGN REVISION, and nothing else.
+        #
+        # Every write to a design's project is now a revision rather than an
+        # overwrite, which is what makes an AI edit undoable. A retention cap
+        # keeps the newest few and removes the rest, or a design edited fifty
+        # times keeps fifty copies of a 400 KB project for ever.
+        #
+        # Scoped to the revisions path on purpose, and kept as its own
+        # statement rather than adding Delete to the list above: the broad
+        # statement covers four buckets including the whole media library,
+        # and a delete permission that wide is one bad prefix away from
+        # removing a brand's uploads. pkg/mediastore/delete.go enforces the
+        # same shape a second time in code, because an IAM policy is not a
+        # thing a reviewer reads on the way past.
+        - Effect: "Allow"
+          Action:
+            - "s3:DeleteObject"
+          Resource:
+            - arn:aws:s3:::${self:service}-attachment-uploads/design-projects/*/*/revisions/*
         - Effect: "Allow"
           Action:
             - "iam:PassRole"
@@ -140,7 +177,13 @@ provider:
         - Effect: "Allow"
           Action:
             - "lambda:InvokeFunction"
-          Resource: "arn:aws:lambda:${aws:region}:${aws:accountId}:function:${self:service}-${sls:stage}-render_preview"
+          Resource:
+            - "arn:aws:lambda:${aws:region}:${aws:accountId}:function:${self:service}-${sls:stage}-render_preview"
+            # The Hyperframes verb service. Invoked RequestResponse from the AI
+            # chat (pkg/hfverbs), so the calling function needs this grant —
+            # and the grant is on the shared role, which is why it is spelled
+            # out here rather than GetAtt'd for the reason above.
+            - "arn:aws:lambda:${aws:region}:${aws:accountId}:function:${self:service}-${sls:stage}-design_verbs"
         - Effect: "Allow"
           Action:
             - "sqs:sendmessage"
@@ -164,6 +207,14 @@ provider:
           Action:
             - "sqs:SendMessage"
           Resource: { "Fn::GetAtt": ["SocialSyncQueue", "Arn"] }
+        # ── The Design Studio's async queue ──────────────────────────────────
+        #    A director plan does not fit in API Gateway's 29s integration
+        #    timeout, so the HTTP endpoint enqueues and the client polls the
+        #    run. See internal/studiojobs.
+        - Effect: "Allow"
+          Action:
+            - "sqs:SendMessage"
+          Resource: { "Fn::GetAtt": ["StudioJobQueue", "Arn"] }
         # ── Design rendering: images go to SQS, video goes straight to Batch ──
         #    (Batch IS the queue for video — it already provides ordering,
         #    retries and Spot-interruption handling.)
@@ -410,6 +461,29 @@ functions:
       - http: ANY /api/collabs/{proxy+}
   trendly_ai_apis:
     handler: functions/trendly_ai/main.go
+    environment:
+      # The Design Studio chat's start_design_authoring tool queues the film
+      # (internal/trendlyapis/ai/design_studio_chat.go). The AI package runs
+      # in THIS function over HTTP and in t_websocket over the socket, so
+      # both need the URL — trendly_studio_apis having it only covers the
+      # REST route the chat does not use.
+      #
+      # ⚠️ Third time, same trap, after SOCIAL_SYNC_QUEUE_URL and the Batch
+      # render names. Without it studiojobs.Configured() is false and the
+      # tool refuses up front: no deploy fails, no request errors, and the
+      # user re-sends a prompt that cannot ever succeed. The refusal now
+      # says it is permanent and raises a Sentry event, so the next one of
+      # these is visible rather than deduced from a chat transcript.
+      STUDIO_JOB_QUEUE_URL:
+        Ref: StudioJobQueue
+      # The hf_help / hf_docs / hf_run tools, which ask the Hyperframes CLI
+      # about itself and about one film. Same per-function trap as the queue
+      # URL above: without this the three tools answer "the renderer could not
+      # be reached" and the model falls back to guessing at attributes, which
+      # is precisely the behaviour they exist to end. The AI package runs in
+      # THIS function over HTTP and in t_websocket over the socket, so both
+      # carry it.
+      DESIGN_VERBS_FUNCTION: ${self:service}-${sls:stage}-design_verbs
     package:
       include:
         - 'service-account.json'
@@ -428,9 +502,47 @@ functions:
         - 'templates/*'
     timeout: 30
     events:
+      # Design Studio: brand-level designs, independent of any content.
+      #
+      # /api/studio/{proxy+} stood here too, for the content-scoped v2 studio.
+      # It is gone with that studio; the FUNCTION keeps its name, because
+      # renaming it would make CloudFormation replace a live function serving
+      # three route trees.
+      #
+      # ⚠️ Registering the routes in main.go is only half of it. Without this
+      # event API Gateway has nothing mapped to /api/design and every call
+      # 404s before the Lambda is ever invoked — the handler code looks
+      # perfectly correct while the feature does not exist.
+      - http: ANY /api/design/{proxy+}
       # ElevenLabs audio (music + voiceover) and Canva Connect deep-edit bridge.
       - http: ANY /api/media/{proxy+}
       - http: ANY /api/integrations/canva/{proxy+}
+    environment:
+      # Without this the director refuses a plan up front with
+      # "planner_unavailable" rather than writing a run that would sit in
+      # `planning` forever. Env vars here are PER FUNCTION — a missing one does
+      # not fail a deploy and raises no runtime error, which is exactly how a
+      # silently no-op enqueue happened before with SOCIAL_SYNC_QUEUE_URL.
+      STUDIO_JOB_QUEUE_URL:
+        Ref: StudioJobQueue
+      # ⚠️ The studio's Render button dispatches to AWS Batch, and these two
+      # were missing — so `submitBatchJob` returned errNoQueue and EVERY studio
+      # render answered 502 `dispatch_failed`. It has never worked.
+      #
+      # Which is precisely the failure the comment above warns about, one
+      # function later: the queue and the job definition both exist, the IAM
+      # grant for batch:SubmitJob is provider-wide so every function already
+      # had permission, and the only missing thing was telling THIS function
+      # their names. Nothing failed at deploy time and nothing logged a cause;
+      # the render just refused, with a message about trying again.
+      #
+      # `render-preflight` made it worse by answering `renderable: true` — it
+      # only inspects the studio, so it cheerfully approved a render that the
+      # very next call could not start.
+      VIDEO_RENDER_JOB_QUEUE:
+        Ref: RenderJobQueue
+      VIDEO_RENDER_JOB_DEFINITION:
+        Ref: RenderJobDefinition
   trendly_matchmaking_apis:
     handler: functions/trendly_matchmaking/main.go
     package:
@@ -527,6 +639,64 @@ functions:
             Fn::GetAtt:
               - ContentPublishQueue
               - Arn
+  studio_sqs:
+    handler: functions/studio_sqs/main.go
+    # This function DISPATCHES renders as well as writing designs: finishing
+    # an authored film — resolving its media, running the gate, capturing
+    # stills — is queued the moment authoring completes, so the user never
+    # has to ask for it.
+    #
+    # Without these it failed with "render queue is not configured for this
+    # stage" and left the design sitting at "queued" for a job nobody would
+    # ever run. Exactly the failure the comment on trendly_studio_apis
+    # describes: the function had the permission and was simply never told
+    # the names.
+    environment:
+      VIDEO_RENDER_JOB_QUEUE:
+        Ref: RenderJobQueue
+      VIDEO_RENDER_JOB_DEFINITION:
+        Ref: RenderJobDefinition
+      # The Hyperframes verb service. The authoring job now runs `check` on
+      # its own draft before it hands the film on, and `timeline` is how the
+      # model confirms a caption track landed — both go through pkg/hfverbs,
+      # which reads this name.
+      #
+      # ⚠️ Without it the loop would still run and still report that it had
+      # checked: hfverbs answers ErrNotConfigured, the verdict comes back
+      # empty, and every draft would be accepted unexamined. The IAM grant for
+      # invoking it is already on the shared role (see the iamRoleStatements
+      # note above), so this variable is the whole wiring.
+      DESIGN_VERBS_FUNCTION: ${self:service}-${sls:stage}-design_verbs
+      # ⚠️ This function PUTS BACK on the queue it drains. The preparation
+      # rewrites a film's index.html minutes after the clips were derived
+      # from it, so finishing a film queues a delayed job (design_clips)
+      # that re-reads the project and reconciles the timeline — and the
+      # preparation itself runs HERE, so the producer and the consumer are
+      # the same function.
+      #
+      # Env vars here are PER FUNCTION. Without this name the enqueue would
+      # not fail the deploy and would not fail the preparation: every film
+      # prepared by the queue would simply keep a timeline saying its music
+      # never arrived, which is precisely the bug the job exists to fix.
+      # The same trap as SOCIAL_SYNC_QUEUE_URL, twice now.
+      STUDIO_JOB_QUEUE_URL:
+        Ref: StudioJobQueue
+    package:
+      include:
+        - 'service-account.json'
+        - 'key-secrets.json'
+        - 'templates/*'
+    # A plan is up to two frontier-model calls. 900s is far above what one
+    # needs and far above the 29s the HTTP path allowed; the cost of a generous
+    # ceiling is nothing, because the function only runs when a plan is queued.
+    timeout: 900
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt:
+              - StudioJobQueue
+              - Arn
+
   social_sqs:
     handler: functions/social_sqs/main.go
     package:
@@ -551,6 +721,29 @@ functions:
       # start on first inbox open. Mirrors trendly_v2_apis.
       SOCIAL_SYNC_QUEUE_URL:
         Ref: SocialSyncQueue
+      # Product analytics (pkg/analytics). The same project key the apps use, so
+      # the two email-funnel steps only the backend can see stitch onto the same
+      # person by Firebase uid. Empty ⇒ every capture is a silent no-op.
+      #
+      # ⚠️ Per function, NOT provider-level — and that is load-bearing. The two
+      # container functions (render_image, render_preview) replace their whole
+      # Environment block in resources.extensions to stay under Lambda's 4 KB
+      # ceiling. Serverless computes a function's VERSION hash from the merged
+      # provider config BEFORE those overrides apply, so a new provider-level
+      # variable makes it mint a fresh AWS::Lambda::Version for both while their
+      # actual properties are untouched — and Lambda rejects it:
+      #
+      #   CREATE_FAILED ... (AWS::Lambda::Version)
+      #   "A version for this Lambda function exists ( 4 ). Modify the function
+      #    to create a new version." (AlreadyExists)
+      #
+      # which fails the whole stack deploy. Anything added to
+      # provider.environment from now on has to either be added to BOTH
+      # extension blocks as well, or live on the functions that need it, as here.
+      #
+      # So: a new lambda that emits analytics must add these two lines itself.
+      POSTHOG_API_KEY: ${env:POSTHOG_API_KEY, ''}
+      POSTHOG_HOST: ${env:POSTHOG_HOST, ''}
     package:
       include:
         - 'service-account.json'
@@ -574,18 +767,17 @@ functions:
   t_websocket:
     handler: functions/websocket/main.go
     environment:
-      # The AI design loop renders the design it just authored and looks at the
-      # frames before telling the user it is ready — see pkg/designpreview. The
-      # whole loop runs inside this lambda, so this is the function that needs it.
-      #
-      # The name is spelled out rather than Ref'd on purpose: a Ref would put
-      # this function behind the preview function in the dependency graph, and
-      # the preview function is already behind the shared execution role that
-      # grants this one permission to invoke it.
-      #
-      # Unset ⇒ pkg/designpreview reports "not configured" and the model is told
-      # to carry on without looking, rather than the turn failing.
-      DESIGN_PREVIEW_FUNCTION: ${self:service}-${sls:stage}-render_preview
+      # Design Studio v3's chat runs here (internal/websocket receive.go →
+      # ai.HandleWS), and its start_design_authoring tool queues the film.
+      # See the note on trendly_ai_apis: this is the function the studio's
+      # own chat actually talks to, so without the URL the first prompt on
+      # an empty film is refused every single time.
+      STUDIO_JOB_QUEUE_URL:
+        Ref: StudioJobQueue
+      # hf_help / hf_docs / hf_run. This is the function the studio's own chat
+      # actually talks to, so it is the one that matters most — see the note on
+      # trendly_ai_apis for why both carry it.
+      DESIGN_VERBS_FUNCTION: ${self:service}-${sls:stage}-design_verbs
     package:
       include:
         - 'service-account.json'
@@ -696,6 +888,16 @@ functions:
   # the same memory: a cold 1 GB function would spend longer booting the browser
   # than rendering the frames.
   render_preview:
+    # ⚠️ ORPHANED. Its only caller was pkg/designpreview, which v2's design
+    # scorer used to look at a content's HTML design before judging it. Both
+    # are gone, so nothing invokes this function and no env var points at it
+    # any more. It is left standing deliberately rather than removed in a
+    # cleanup change: it is a CONTAINER function with a resources.extensions
+    # override, an IAM invoke statement and an ECR image, and unpicking all
+    # four belongs in a change whose deploy is the thing being watched. Delete
+    # it, its extensions block, the IAM statement at the top of this file and
+    # src/preview.ts together.
+    #
     # Container function — see render_image above for why `runtime` is declared.
     runtime: nodejs20.x
     image:
@@ -712,6 +914,73 @@ functions:
     # Environment is replaced wholesale below, for the same 4 KB reason as
     # render_image — see resources.extensions.
     # No events: invoked directly (RequestResponse) by pkg/designpreview.
+
+  # ── Hyperframes verb service (read-only) ──────────────────────────────────
+  # Runs ONE read-only Hyperframes verb against a design's project and hands
+  # back what it said. This is what lets the AI ask the CLI about itself —
+  # `--help` on any verb, `docs <topic>` — instead of being told by a Go string
+  # we maintain by hand, which has already shipped wrong twice (see
+  # services/render-worker/src/verbs.ts for both).
+  #
+  # Same image as render_image, because the CLI, its Chromium and its pinned
+  # version live there and nowhere else. A second install would be a second
+  # version to keep in step, which is the thing this phase deletes.
+  #
+  # Its own FUNCTION rather than another trigger on render_image: a question
+  # asked inside a chat turn must never queue behind a batch of publish
+  # renders, and it wants a short timeout and a fast, readable failure rather
+  # than SQS redrive.
+  #
+  # Container function — see render_image above for why `runtime` is declared.
+  design_verbs:
+    runtime: nodejs20.x
+    image:
+      uri: ${env:RENDER_IMAGE_URI, ''}
+      entryPoint: ["node", "dist/services/render-worker/src/lambda-bootstrap.js"]
+    # Copied from render_image rather than sized afresh: that function runs this
+    # exact image, and 60 days of dev traffic put its peak at 466–615 MB of the
+    # 4096 on FULL VIDEO RENDERS — heavier than every verb this service allows.
+    # Cold start there is 205–1118 ms (p50 657) despite a 0.89 GB compressed
+    # image, because Lambda lazy-loads image blocks.
+    memorySize: 4096
+    # ⚠️ Not spare disk — Chromium's shared memory. The container's /dev/shm is
+    # small, so the worker passes --disable-dev-shm-usage and Chromium's
+    # surfaces land in /tmp instead. `check` boots Chromium, so a verb service
+    # without this would work on Fargate (20 GB ephemeral) and die here.
+    ephemeralStorageSize: 2048
+    # Measured, not guessed. On a real dev revision: info 0.22s, timeline
+    # 0.18s, compositions 0.16s, lint 0.20s, audio 0.22s, docs 0.15s, and
+    # `check --json` — the only allowlisted verb that boots Chromium — 8.9s.
+    # The five minutes in hyperframes.ts is a KILL ceiling, not a cost.
+    #
+    # ⚠️ Those were LOCAL timings, and they were the wrong thing to size this
+    # from. Measured again against this deployed function, a cold container
+    # costs a verb far more than its local time — and not as cold-start
+    # latency, which is the documented 205–1118 ms, but as a first-touch cost
+    # inside the first invocation (Chromium's first launch, the font scan, the
+    # SDK's first S3 round trip):
+    #
+    #                 cold              warm
+    #   check         >45s (KILLED)     11.3–11.6s
+    #   audio         19.9s             —
+    #   media-use     16.1s             1.2s
+    #   timeline      1.6s              1.0s
+    #
+    # With reservedConcurrency 10 and no provisioned concurrency a cold miss
+    # is ordinary, so the call that failed was a user's FIRST check of the day.
+    # 120s, with the verb itself capped at 100s in verbs.ts, so the answer is
+    # always a sentence the model can read rather than a Lambda timeout. Warm
+    # calls are unaffected; they finish in a tenth of it.
+    #
+    # The 900s the websocket function gets is still that function's budget for
+    # a whole agentic turn, not this one's for a single verb.
+    timeout: 120
+    # Same reasoning as render_preview: questions are bursty per-turn, and a
+    # model stuck in a loop should hit this before it hits anything expensive.
+    reservedConcurrency: 10
+    # Environment is replaced wholesale below — and the omission of
+    # HEYGEN_API_KEY there is deliberate. See the extensions block.
+    # No events: invoked directly (RequestResponse) by pkg/hfverbs.
 
 package:
   patterns:
@@ -760,6 +1029,31 @@ resources:
             FIRESTORE_DATABASE_ID: ${env:FIRESTORE_DATABASE_ID, '(default)'}
             FIREBASE_SERVICE_ACCOUNT_JSON: ${env:FIREBASE_SERVICE_ACCOUNT_JSON, ''}
             RENDER_SCALE: ${env:RENDER_SCALE, '1'}
+
+    # ── The verb service's environment, which is mostly an omission ─────────
+    # Four variables: the bucket a project is materialised from, and nothing
+    # else it could possibly need.
+    #
+    # ⚠️ HEYGEN_API_KEY IS DELIBERATELY ABSENT, and this is load-bearing rather
+    # than tidy. Every verb this service allows is read-only; not one of them
+    # needs a HeyGen credential. A key present in this environment would be a
+    # key reachable by a subprocess whose arguments come, in part, from a
+    # model acting on text a user typed — spending outside the token wallet,
+    # with no 402 in front of it. The verb allowlist refuses `render` and
+    # `media-use resolve|generate`, and this omission is the second lock on
+    # the same door. It is also why the service cannot be "temporarily" given
+    # the key to try something: the thing to change is the allowlist, in a
+    # change whose deploy is the thing being watched.
+    #
+    # No FIREBASE_SERVICE_ACCOUNT_JSON either: the caller resolves the project
+    # prefix from the design document and passes it, so this function needs no
+    # Firestore access at all. Nothing here writes anywhere.
+    DesignUnderscoreverbsLambdaFunction:
+      Properties:
+        Environment:
+          Variables:
+            ATTACHMENT_S3_BUCKET_NAME: ${self:service}-attachment-uploads
+            ATTACHMENT_CF_DISTRIBUTION_URL: https://d1u20zdoqkyuuq.cloudfront.net
 
   Conditions:
     IsDev:
@@ -858,6 +1152,21 @@ resources:
       Properties:
         QueueName: SocialSyncQueue-${self:provider.stage}
         VisibilityTimeout: 660   # ≥ social_sqs timeout (600s) + buffer
+
+    # ══════════════════════════════════════════════════════════════════════
+    # The Design Studio's async work
+    # ══════════════════════════════════════════════════════════════════════
+    # Exists because API Gateway's integration timeout is 29 SECONDS and is not
+    # configurable, while a director plan is one or two calls to a frontier
+    # reasoning model each emitting a whole storyboard as JSON. Measured on the
+    # deployed dev stack it returned 504 at 30s cold AND warm, with no run
+    # stored. Raising the Lambda timeout cannot help; the gateway gives up
+    # first.
+    StudioJobQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: StudioJobQueue-${self:provider.stage}
+        VisibilityTimeout: 960   # ≥ studio_sqs timeout (900s) + buffer
 
     # ══════════════════════════════════════════════════════════════════════
     # Server-side design rendering
@@ -1013,6 +1322,35 @@ resources:
                 - Effect: Allow
                   Action: ["s3:PutObject"]
                   Resource: "arn:aws:s3:::${self:service}-attachment-uploads/uploads/*"
+                # Design Studio v3 reads as well as writes. A Hyperframes
+                # project is a DIRECTORY — index.html, compositions/*.html,
+                # assets/ — so the worker lists the prefix and gets every
+                # object before it can render anything. Until v3 the worker
+                # only ever uploaded, which is why write-only was enough.
+                #
+                # ⚠️ ListBucket is granted on the BUCKET arn and GetObject on
+                # the OBJECT arn; they are different resources and an IAM
+                # policy that gets this wrong fails only at runtime. Both are
+                # scoped to design-projects/* so this does not become a
+                # general read of everything the brand has ever uploaded.
+                #
+                # PutObject on the same prefix, because Phase 9a resolves
+                # media INTO the project: the files media-use fetches, and
+                # the rewritten index.html that references them, go back so
+                # the render after a preview reuses them instead of paying
+                # for them again. Without it the upload was denied, the
+                # preview still looked right — it renders from the worker's
+                # own copy — and the stored project silently kept pointing
+                # at media that was never uploaded.
+                - Effect: Allow
+                  Action: ["s3:GetObject", "s3:PutObject"]
+                  Resource: "arn:aws:s3:::${self:service}-attachment-uploads/design-projects/*"
+                - Effect: Allow
+                  Action: ["s3:ListBucket"]
+                  Resource: "arn:aws:s3:::${self:service}-attachment-uploads"
+                  Condition:
+                    StringLike:
+                      s3:prefix: ["design-projects/*"]
 
     # ── Batch (video) ─────────────────────────────────────────────────────
     # Spot first, on-demand second. Batch falls through to the second compute
@@ -1141,6 +1479,13 @@ resources:
               Value: ${env:FIREBASE_SERVICE_ACCOUNT_JSON, ''}
             - Name: RENDER_SCALE
               Value: ${env:RENDER_SCALE, '1'}
+            # Media resolution runs HERE, on Batch, not in a Lambda — so
+            # provider.environment does not reach it. Adding the key only
+            # there left the worker with no credential and `media-use`
+            # failing instantly, which is the same silently-no-op shape the
+            # SOCIAL_SYNC_QUEUE_URL comment above warns about.
+            - Name: HEYGEN_API_KEY
+              Value: ${env:HEYGEN_API_KEY, ''}
 
     # --------------------------------------------------------------------------------------
     # ------------- Scheduled content publishing (delayed_sqs via Step Functions) ----------

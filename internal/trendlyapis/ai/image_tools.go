@@ -3,9 +3,13 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 
+	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
+	"github.com/idivarts/backend-sls/pkg/mediagen"
 	"github.com/idivarts/backend-sls/pkg/openrouter"
 )
 
@@ -67,7 +71,7 @@ type generateImageArgs struct {
 // gating is enforced here (STANDING RULE — backend gate), and an upgrade_required
 // frame is pushed to the client so the UI can react in-context; the tool result
 // also tells the model so it can explain to the user.
-func runChatImageTool(ctx context.Context, brandID, orgID, connID, convID, requestedModel, arguments string) (string, []string, error) {
+func runChatImageTool(ctx context.Context, brandID, orgID, contentID, connID, convID, requestedModel, arguments string) (string, []string, error) {
 	var a generateImageArgs
 	if arguments != "" {
 		if err := json.Unmarshal([]byte(arguments), &a); err != nil {
@@ -117,40 +121,78 @@ func runChatImageTool(ctx context.Context, brandID, orgID, connID, convID, reque
 		"state":          "generating",
 	})
 
-	size := aspectToSize(a.AspectRatio)
-	resp, usage, err := openrouter.GenerateImage(ctx, openrouter.ImageRequest{
-		Model:       model,
+	// Through the mediagen seam rather than straight at the provider. Plan
+	// gating and model choice above are unchanged — what moves is only WHERE
+	// the call goes, so the seam is proven by an existing, exercised path
+	// before anything new depends on it.
+	inputs := cleanStrings(a.InputImages)
+	// Some stock licences forbid their photos being used as model input. The
+	// seam refuses them anyway, but refusing HERE is what lets the model tell
+	// the user what to do instead rather than reporting a generation failure.
+	if bad, why := mediagen.RestrictedRefs(inputs); bad {
+		return jsonResult(map[string]any{
+			"ok":    false,
+			"error": why + " Tell the user this, and offer to generate the image from the prompt alone instead.",
+		}), nil, nil
+	}
+	refs := make([]mediagen.AssetRef, 0, len(inputs))
+	for _, u := range inputs {
+		refs = append(refs, mediagen.AssetRef{URL: u})
+	}
+	res, err := mediagen.Submit(ctx, "openrouter", mediagen.Spec{
+		Kind:        mediagen.KindImage,
+		ModelID:     model,
 		Prompt:      prompt,
-		Size:        size,
-		N:           1,
-		InputImages: cleanStrings(a.InputImages),
+		AspectRatio: a.AspectRatio,
+		ImageRefs:   refs,
+		Count:       1,
 	})
 	if err != nil {
+		// A licence refusal is not a failure to report as one: it has a cause
+		// the user can act on, and no error should be surfaced to support.
+		if errors.Is(err, mediagen.ErrRestrictedRef) {
+			return jsonResult(map[string]any{
+				"ok":    false,
+				"error": err.Error() + "; tell the user and offer to generate from the prompt alone",
+			}), nil, nil
+		}
 		return jsonResult(map[string]any{"ok": false, "error": "image generation failed: " + err.Error()}), nil, err
 	}
-	if usage != nil {
-		meterAIUsage(orgID, &openrouter.Usage{Cost: usage.Cost})
+	if res.Status == mediagen.StatusFailed {
+		return jsonResult(map[string]any{"ok": false, "error": "image generation failed: " + res.Error}), nil, nil
+	}
+	if res.Usage != nil {
+		meterAIUsage(orgID, &openrouter.Usage{Cost: res.Usage.CostUSD})
 	}
 
 	var urls []string
-	for _, d := range resp.Data {
-		url := ""
-		if d.URL != "" {
-			if s3url, uerr := uploadFromURL(d.URL, brandID); uerr == nil {
-				url = s3url
-			}
-		} else if d.B64JSON != "" {
-			if s3url, uerr := uploadBase64Image(d.B64JSON, brandID); uerr == nil {
-				url = s3url
-			}
-		}
-		if url != "" {
-			urls = append(urls, url)
+	for _, asset := range res.Assets {
+		if s3url, uerr := hostAsset(asset.URL, brandID); uerr == nil && s3url != "" {
+			urls = append(urls, s3url)
+			// Into the brand's library as well as onto this post. An image
+			// generated while editing one content is reusable in another, and
+			// it is only reusable if something recorded it.
+			recordLibraryAsset(ctx, brandID, &trendlymodels.Asset{
+				Kind:            trendlymodels.AssetKindImage,
+				Source:          trendlymodels.AssetSourceGenerated,
+				URL:             s3url,
+				MimeType:        asset.MimeType,
+				Title:           prompt,
+				Provider:        "openrouter",
+				OriginContentID: contentID,
+			})
 		}
 	}
 	if len(urls) == 0 {
 		return jsonResult(map[string]any{"ok": false, "error": "image upload failed"}), nil, nil
 	}
+
+	// A generated image used to be wrapped in a design document and dropped
+	// onto the content's canvas, so it landed in the design lane and could be
+	// captioned or restyled. There is no content-scoped canvas any more: a
+	// film is written in Design Studio, from its own media panel. So the
+	// image goes where it is still useful — the chat, and the brand's media
+	// library, which is what makes it reachable from any post afterwards.
 
 	// Push the images to the client immediately so the assistant bubble can show
 	// them before the committed Firestore doc syncs.
@@ -160,9 +202,49 @@ func runChatImageTool(ctx context.Context, brandID, orgID, connID, convID, reque
 		"images":         urls,
 	})
 
+	note := fmt.Sprintf(
+		"%d image(s) generated and shown to the user, and filed in the brand's "+
+			"media library; reference them naturally in your reply.", len(urls))
 	return jsonResult(map[string]any{
 		"ok":     true,
 		"images": urls,
-		"note":   fmt.Sprintf("%d image(s) generated and shown to the user; reference them naturally in your reply.", len(urls)),
+		"note":   note,
 	}), urls, nil
+}
+
+// hostAsset copies a provider's asset to our own storage and returns OUR url.
+//
+// Every driver's output goes through here, and that is deliberate: a provider
+// URL is typically signed and expires within the hour, so a design that still
+// points at one cannot be re-rendered next week. Hosting is also the one
+// decision that must be identical for every provider, which is why the drivers
+// return "where the bytes are right now" and nothing more.
+//
+// It takes both a plain URL and a data: URI, because providers differ on which
+// they hand back and callers should not have to care.
+// The optional origin travels with the bytes into the media library, so a
+// generated image is findable afterwards by what it was asked to be.
+func hostAsset(src, brandID string, origin ...*trendlymodels.AssetOrigin) (string, error) {
+	const dataPNG = "data:image/png;base64,"
+	if strings.HasPrefix(src, dataPNG) {
+		return uploadBase64Image(strings.TrimPrefix(src, dataPNG), brandID, origin...)
+	}
+	if src == "" {
+		return "", nil
+	}
+	return uploadFromURL(src, brandID, origin...)
+}
+
+// recordLibraryAsset files a generated image in the brand's media library.
+//
+// Never allowed to fail the thing that produced it: the image is already paid
+// for, so losing a library row is the smaller harm. Deduplicated by URL inside
+// RecordAsset.
+func recordLibraryAsset(ctx context.Context, brandID string, a *trendlymodels.Asset) {
+	if a == nil || a.URL == "" {
+		return
+	}
+	if _, _, err := trendlymodels.RecordAsset(ctx, brandID, a); err != nil {
+		log.Printf("asset library: could not record %s asset: %v", a.Source, err)
+	}
 }

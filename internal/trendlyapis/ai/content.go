@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,18 +8,15 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/idivarts/backend-sls/internal/middlewares"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
+	"github.com/idivarts/backend-sls/pkg/mediagen"
+	"github.com/idivarts/backend-sls/pkg/mediastore"
 	"github.com/idivarts/backend-sls/pkg/openrouter"
 )
 
@@ -76,7 +72,7 @@ func HTTPCaption(c *gin.Context) {
 
 	liveBrief := briefFromFields(req.Title, req.Platform, req.Format, req.Description, req.Caption, req.Hashtags, req.Script)
 	liveBrief = enrichLiveBrief(liveBrief, req.Variations, req.TargetPlatform, req.TargetField)
-	sys := systemPromptWithLiveContent(brand, req.BrandID, req.ContextID, liveBrief)
+	sys := systemPromptWithLiveContent(brand, req.BrandID, req.ContextID, liveBrief, targetPlatformList(req.TargetPlatform, req.Platform)...)
 	model, locked := pickModel(c.Request.Context(), req.BrandID, openrouter.TaskCaption, req.Model)
 	if locked {
 		c.JSON(http.StatusPaymentRequired, gin.H{"error": "upgrade_required", "task": openrouter.TaskCaption})
@@ -178,7 +174,7 @@ func HTTPHashtags(c *gin.Context) {
 
 	liveBrief := briefFromFields(req.Title, req.Platform, req.Format, req.Description, req.Caption, req.Hashtags, req.Script)
 	liveBrief = enrichLiveBrief(liveBrief, req.Variations, req.TargetPlatform, req.TargetField)
-	sys := systemPromptWithLiveContent(brand, req.BrandID, req.ContextID, liveBrief)
+	sys := systemPromptWithLiveContent(brand, req.BrandID, req.ContextID, liveBrief, targetPlatformList(req.TargetPlatform, req.Platform)...)
 	model, locked := pickModel(c.Request.Context(), req.BrandID, openrouter.TaskHashtag, req.Model)
 	if locked {
 		c.JSON(http.StatusPaymentRequired, gin.H{"error": "upgrade_required", "task": openrouter.TaskHashtag})
@@ -254,12 +250,23 @@ type scriptPayload struct {
 // the live (possibly unsaved) editor brief over the last-saved Firestore doc.
 // When a live brief is supplied we suppress the persisted-doc load (contextID)
 // so the AI doesn't get two conflicting versions of the same piece.
-func systemPromptWithLiveContent(brand *trendlymodels.Brand, brandID, contextID, liveBrief string) string {
+// Platforms are passed through rather than resolved: suppressing contextID
+// above also suppresses the saved-doc lookup the platform playbooks would
+// otherwise use, so the live path has to supply them itself.
+func systemPromptWithLiveContent(brand *trendlymodels.Brand, brandID, contextID, liveBrief string, platforms ...trendlymodels.Platform) string {
 	ctxID := contextID
 	if liveBrief != "" {
 		ctxID = ""
+		// Blanking ctxID also blanks the saved-doc platform lookup inside
+		// buildSystemPrompt. Normally the caller has supplied platforms and
+		// that is fine; when it has not — an older client that omits the
+		// field, or a request built before the editor had one — fall back to
+		// the saved doc rather than silently dropping the platform rules.
+		if len(platforms) == 0 {
+			platforms = platformsForContext(moduleContent, brandID, contextID)
+		}
 	}
-	sys := buildSystemPrompt(brand, "content", brandID, ctxID)
+	sys := buildSystemPrompt(brand, "content", brandID, ctxID, platforms...)
 	if liveBrief != "" {
 		sys += "\nThe content the user is working on right now (may include unsaved edits — treat this as the current state of the piece):\n" + liveBrief + "\n"
 	}
@@ -285,7 +292,7 @@ func handleScriptGenWS(req WSRequest) {
 		return
 	}
 	liveBrief := briefFromFields(p.Title, p.Platform, p.Format, p.Description, p.Caption, p.Hashtags, p.Script)
-	sys := systemPromptWithLiveContent(brand, p.BrandID, p.ContextID, liveBrief)
+	sys := systemPromptWithLiveContent(brand, p.BrandID, p.ContextID, liveBrief, platformList(p.Platform, nil)...)
 	model, locked := pickModel(context.Background(), p.BrandID, openrouter.TaskScript, req.Model)
 	if locked {
 		wsSend(req.ConnectionID, map[string]any{"type": "upgrade_required", "task": string(openrouter.TaskScript)})
@@ -315,15 +322,34 @@ func handleScriptGenWS(req WSRequest) {
 			wsSend(req.ConnectionID, map[string]any{"type": "token", "delta": delta})
 		},
 		OnDone: func(u *openrouter.Usage) {
-			if p.ContextID != "" {
-				if s := strings.TrimSpace(scriptBuf.String()); s != "" {
-					if err := trendlymodels.UpdateContentFields(p.BrandID, p.ContextID, map[string]any{"script": s}); err != nil {
-						log.Printf("ai script persist: %v", err)
-					}
+			s := strings.TrimSpace(scriptBuf.String())
+			if p.ContextID != "" && s != "" {
+				if err := trendlymodels.UpdateContentFields(p.BrandID, p.ContextID, map[string]any{"script": s}); err != nil {
+					log.Printf("ai script persist: %v", err)
 				}
 			}
 			meterAIUsage(orgID, u)
-			wsSend(req.ConnectionID, map[string]any{"type": "done", "usage": u})
+
+			// Deterministic checks on what was just written. These cost no
+			// tokens and no model call, so they run on every generation.
+			//
+			// They are REPORTED, not enforced, and that is a deliberate
+			// decision rather than a half-finished one. The obvious design —
+			// repair a failing script and persist the repaired version — would
+			// diverge from what the user is looking at: the editor holds the
+			// streamed text as local state and is not subscribed to the
+			// content doc, so Firestore would quietly hold a different script
+			// from the one on screen until a reload. The repair turn lands
+			// with the Phase 2 panel, which can show a replacement and let the
+			// user accept it. Until then the honest move is to surface the
+			// problems and leave the text alone.
+			done := map[string]any{"type": "done", "usage": u}
+			if problems := ValidateScript(s, p.Format); len(problems) > 0 {
+				done["problems"] = problems
+				log.Printf("ai script validate brand=%s content=%s: %d problem(s), fatal=%v",
+					p.BrandID, p.ContextID, len(problems), HasFatal(problems))
+			}
+			wsSend(req.ConnectionID, done)
 		},
 		OnError: func(e error) {
 			wsErrorTo(req.ConnectionID, e.Error())
@@ -523,6 +549,16 @@ func runMediaEnhance(req WSRequest, p imagePayload, model, orgID, convID string,
 		if len(baseImages) > 0 {
 			inputImages = []string{baseImages[0]}
 		}
+	}
+
+	// This path calls the provider directly rather than going through
+	// mediagen.Submit, so the seam's licence gate does not cover it. Checked
+	// explicitly instead: a stock photo whose terms forbid model input must not
+	// become one here just because the call shape is older.
+	if bad, why := mediagen.RestrictedRefs(inputImages); bad {
+		finishMediaTurn(req, p, convID, 0, nil, nil, "Enhanced")
+		wsErrorTo(req.ConnectionID, why)
+		return
 	}
 
 	prompt := buildEnhancePrompt(p.Description, p.Style, provenance, history)
@@ -840,26 +876,23 @@ func handleContentGenWS(req WSRequest) {
 }
 
 // ───────────────────────── S3 upload helpers ─────────────────────────
+//
+// ⚠️ These go through pkg/mediastore, which stores the bytes AND files a row in
+// the brand's media library in one step. They used to put the object in the
+// bucket and stop there, which meant every AI-generated image the product has
+// ever made was stored and unfindable: no row, no provenance, no reference
+// count, and nothing to pick from when the user wanted the same picture again.
+//
+// The optional origin argument is variadic so the callers that know what they
+// generated can say so without every intermediate helper having to thread it.
+// A row with no prompt is still a row; a missing row is a lost asset.
 
-var s3Client *s3.S3
-
-func getS3() *s3.S3 {
-	if s3Client != nil {
-		return s3Client
-	}
-	sess := session.Must(session.NewSessionWithOptions(session.Options{
-		SharedConfigState: session.SharedConfigEnable,
-	}))
-	s3Client = s3.New(sess)
-	return s3Client
-}
-
-func uploadBase64Image(b64, brandID string) (string, error) {
+func uploadBase64Image(b64, brandID string, origin ...*trendlymodels.AssetOrigin) (string, error) {
 	data, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		return "", err
 	}
-	return uploadBytes(data, "image/png", brandID, "png")
+	return uploadBytes(data, "image/png", brandID, "png", origin...)
 }
 
 // imageDownloadClient fetches hosted image results. It has an explicit timeout
@@ -868,7 +901,7 @@ func uploadBase64Image(b64, brandID string) (string, error) {
 // client stuck "streaming").
 var imageDownloadClient = &http.Client{Timeout: 60 * time.Second}
 
-func uploadFromURL(url, brandID string) (string, error) {
+func uploadFromURL(url, brandID string, origin ...*trendlymodels.AssetOrigin) (string, error) {
 	httpResp, err := imageDownloadClient.Get(url)
 	if err != nil {
 		return "", err
@@ -885,35 +918,36 @@ func uploadFromURL(url, brandID string) (string, error) {
 	} else if strings.Contains(ct, "webp") {
 		ext = "webp"
 	}
-	return uploadBytes(data, ct, brandID, ext)
+	return uploadBytes(data, ct, brandID, ext, origin...)
 }
 
-// uploadBytes stores an image in S3 following the same convention as the
-// /s3/v1/images pre-sign endpoint used by the apps (useAWSContext): same bucket,
-// the shared `uploads/` prefix, and the CloudFront URL the apps already render.
-// AI-generated images thus live alongside user uploads and need no special
-// handling on the client.
-func uploadBytes(data []byte, contentType, brandID, ext string) (string, error) {
-	bucket := os.Getenv("IMAGE_S3_BUCKET_NAME")
-	cdn := os.Getenv("IMAGE_CF_DISTRIBUTION_URL")
-	if bucket == "" {
-		return "", fmt.Errorf("IMAGE_S3_BUCKET_NAME not set")
+// uploadBytes stores an image and files it in the brand's library.
+//
+// The address convention is unchanged — same bucket, the shared `uploads/`
+// prefix, the CloudFront URL the apps already render — so a generated image
+// still lives alongside a user's own uploads and needs no special handling on
+// the client.
+func uploadBytes(data []byte, contentType, brandID, ext string, origin ...*trendlymodels.AssetOrigin) (string, error) {
+	var org *trendlymodels.AssetOrigin
+	if len(origin) > 0 && origin[0] != nil {
+		org = origin[0]
+	} else {
+		org = &trendlymodels.AssetOrigin{Kind: trendlymodels.AssetOriginGenerated}
 	}
-	filename := fmt.Sprintf("file_%d_ai_%s.%s", time.Now().Unix(), uuid.NewString(), ext)
-	key := fmt.Sprintf("uploads/%s", filename)
-	_, err := getS3().PutObject(&s3.PutObjectInput{
-		Bucket:      aws.String(bucket),
-		Key:         aws.String(key),
-		Body:        bytes.NewReader(data),
-		ContentType: aws.String(contentType),
-	})
+	stored, err := mediastore.Put(context.Background(), mediastore.Spec{
+		BrandID:     brandID,
+		Target:      mediastore.TargetImage,
+		Filename:    "ai." + ext,
+		ContentType: contentType,
+		Kind:        trendlymodels.AssetKindImage,
+		Source:      trendlymodels.AssetSourceGenerated,
+		Origin:      org,
+		Title:       org.Prompt,
+	}, data)
 	if err != nil {
 		return "", err
 	}
-	if cdn != "" {
-		return fmt.Sprintf("%s/uploads/%s", strings.TrimRight(cdn, "/"), filename), nil
-	}
-	return fmt.Sprintf("https://%s.s3.amazonaws.com/%s", bucket, key), nil
+	return stored.URL, nil
 }
 
 func decodePayload(in map[string]any, out any) error {
