@@ -42,6 +42,34 @@
 
 set -euo pipefail
 
+# Run one gcloud index-create, tolerating an index that is already there.
+#
+# These scripts are re-run every time a line is appended to them, so a duplicate
+# must not be fatal. It WAS fatal: with `set -e` and a bare `gcloud` call, the
+# first already-existing index killed the run, so every line below it silently
+# never executed. That is how `designs.updatedAt` ended up missing from prod
+# while the script reported nothing wrong (2026-12-15).
+#
+# Deliberately NOT a blanket `|| true`: that would also swallow a
+# PERMISSION_DENIED or a mistyped flag and make a run that created nothing look
+# like a success. Only ALREADY_EXISTS is forgiven; anything else still fails the
+# script. (create-enterprise-single-field-indexes-v2.sh needs none of this — it
+# runs `set -uo pipefail`, without -e, and so never had the bug.)
+idx_run() {
+  local out rc=0
+  out="$(gcloud "$@" 2>&1)" || rc=$?
+  printf '%s\n' "$out"
+  if (( rc != 0 )); then
+    if grep -qiE 'already[ _]exists' <<<"$out"; then
+      echo "  -> already exists, skipping"
+      return 0
+    fi
+    echo "  -> FAILED (exit $rc)" >&2
+    return "$rc"
+  fi
+}
+
+
 PROJECT="${PROJECT:-trendly-9ab99}"
 DATABASE="${DATABASE:-trendly-prod}"   # prod Enterprise DB id (from firebase.prod.json)
 DRY_RUN="${DRY_RUN:-0}"
@@ -63,7 +91,7 @@ idx() {
   done
   echo "+ gcloud ${args[*]}"
   if [[ "$DRY_RUN" != "1" ]]; then
-    gcloud "${args[@]}"
+    idx_run "${args[@]}"
   fi
 }
 

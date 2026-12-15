@@ -16,6 +16,33 @@
 #     ./2026-10-30-asset-library-single-field-indexes.sh
 set -euo pipefail
 
+# Run one gcloud index-create, tolerating an index that is already there.
+#
+# These scripts are re-run every time a line is appended to them, so a duplicate
+# must not be fatal. It WAS fatal: with `set -e` and a bare `gcloud` call, the
+# first already-existing index killed the run, so every line below it silently
+# never executed. That is how `designs.updatedAt` ended up missing from prod
+# while the script reported nothing wrong (2026-12-15).
+#
+# Deliberately NOT a blanket `|| true`: that would also swallow a
+# PERMISSION_DENIED or a mistyped flag and make a run that created nothing look
+# like a success. Only ALREADY_EXISTS is forgiven; anything else still fails the
+# script.
+idx_run() {
+  local out rc=0
+  out="$(gcloud "$@" 2>&1)" || rc=$?
+  printf '%s\n' "$out"
+  if (( rc != 0 )); then
+    if grep -qiE 'already[ _]exists' <<<"$out"; then
+      echo "  -> already exists, skipping"
+      return 0
+    fi
+    echo "  -> FAILED (exit $rc)" >&2
+    return "$rc"
+  fi
+}
+
+
 PROJECT_ID="${PROJECT_ID:-trendly-9ab99}"
 : "${DATABASE_ID:?set DATABASE_ID to the prod (Enterprise) database id}"
 
@@ -32,7 +59,7 @@ PROJECT_ID="${PROJECT_ID:-trendly-9ab99}"
 #
 # Enterprise still RUNS this query unindexed, just more slowly, so this is a
 # performance migration rather than a correctness blocker.
-gcloud firestore indexes composite create \
+idx_run firestore indexes composite create \
   --project="$PROJECT_ID" \
   --database="$DATABASE_ID" \
   --collection-group=contents \
@@ -51,7 +78,7 @@ echo "done — contents.updatedAt (desc) requested for $PROJECT_ID/$DATABASE_ID"
 # Enterprise does not auto-create single-field indexes and rejects field-index
 # config on deploy, so it is created here. It still runs the query unindexed,
 # just more slowly, so this is performance rather than a correctness blocker.
-gcloud firestore indexes composite create \
+idx_run firestore indexes composite create \
   --project="$PROJECT_ID" \
   --database="$DATABASE_ID" \
   --collection-group=assets \
