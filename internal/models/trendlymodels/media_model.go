@@ -8,6 +8,8 @@ import (
 	"cloud.google.com/go/firestore"
 	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
 	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // MediaModel is one row of the generative-media capability registry.
@@ -143,10 +145,21 @@ func EnabledModelID(ctx context.Context, kind string) string {
 	return ""
 }
 
-// GetMediaModel reads one row by id.
+// GetMediaModel reads one row by id, or (nil, nil) if absent.
+//
+// A missing document is NOT an error. The seed script reads a row before
+// writing it precisely to find out whether one already exists, and on an
+// unseeded database every id answers NotFound. Returning that error made the
+// seeder log "could not read" and `continue` past every row it was meant to
+// create — so it could only ever update a catalog somebody had already
+// populated by hand, which is the opposite of what a seeder is for. Production
+// sat with an empty `mediaModels` collection because of it.
 func GetMediaModel(ctx context.Context, id string) (*MediaModel, error) {
 	doc, err := mediaModels().Doc(id).Get(ctx)
 	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
 		return nil, err
 	}
 	var m MediaModel
