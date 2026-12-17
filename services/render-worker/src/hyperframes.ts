@@ -305,8 +305,12 @@ export function hyperframesEnv(opts: HyperframesEnvOptions = {}): NodeJS.Process
  * The Chromium that Playwright installed into this image, or undefined when
  * it cannot be resolved — in which case the CLI is left to its own discovery
  * and will say so clearly if it fails.
+ *
+ * Exported because the in-process producer path needs the SAME answer: the
+ * arm64 reasoning above applies to it identically, and two resolvers would
+ * mean the CLI and producer could render with different browsers.
  */
-function resolvePlaywrightChromium(): string | undefined {
+export function resolvePlaywrightChromium(): string | undefined {
     try {
         const path = chromium.executablePath();
         return path && existsSync(path) ? path : undefined;
