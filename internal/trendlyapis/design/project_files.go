@@ -149,10 +149,15 @@ func ListDesignProjectFiles(c *gin.Context) {
 // isInlineTextType says whether this file may be written into the response
 // body directly.
 //
-// Only text, and only because API Gateway leaves text alone (see the note in
-// GetDesignProjectFile). Anything else is redirected to its own URL. The list
-// is deliberately an allowlist: a type nobody thought about is redirected,
-// which is correct, rather than inlined and corrupted, which is not.
+// Only text, because only a valid-UTF-8 body survives the Lambda response
+// path intact (see the note in GetDesignProjectFile). Anything else is
+// redirected to its own URL. The list is deliberately an allowlist: a type
+// nobody thought about is redirected, which is correct, rather than inlined
+// and corrupted, which is not.
+//
+// The extension is a proxy for "is this text", not for the content type —
+// .md and .map resolve to no MIME type at all and are still safe to inline,
+// because what matters is that their bytes are UTF-8.
 func isInlineTextType(rel string) bool {
 	switch strings.ToLower(path.Ext(rel)) {
 	case ".html", ".htm", ".css", ".js", ".mjs", ".json", ".svg", ".txt", ".md", ".map", ".xml":
@@ -212,11 +217,17 @@ func GetDesignProjectFile(c *gin.Context) {
 
 	// ── Binary files are redirected, never inlined ────────────────────────
 	//
-	// This endpoint is served by a Lambda behind API Gateway, and API Gateway
-	// base64-encodes a Lambda's response body unless the response's content
-	// type is listed in the API's `binaryMediaTypes`. Ours lists none, so a
-	// PNG handed to c.Data came back out as the ASCII of its base64 — 4/3 the
-	// size, and garbage to anything that opened it.
+	// This endpoint is served by a Lambda, and aws-lambda-go-api-proxy
+	// base64-encodes any response body that is not valid UTF-8
+	// (`core/response.go`: `if utf8.Valid(bb) … else EncodeToString`). API
+	// Gateway turns that back into bytes only when the response's content
+	// type is listed in the API's `binaryMediaTypes`, and ours lists none.
+	//
+	// So the trigger is the BYTES, not the content type: a PNG handed to
+	// c.Data is encoded because it is not UTF-8, and then never decoded —
+	// it arrives as the ASCII of its base64, 4/3 the size, garbage to
+	// anything that opens it. Text passes through untouched, which is why
+	// setting a content type correctly never made any difference.
 	//
 	// It was invisible for a while because the only thing being read was
 	// index.html, which is text and so passes through untouched. The first

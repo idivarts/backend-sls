@@ -17,7 +17,7 @@
  */
 import { stat } from "node:fs/promises";
 
-import { createRenderJob, executeRenderJob } from "@hyperframes/producer";
+import { createRenderJob, executeRenderJob, type RenderJob } from "@hyperframes/producer";
 import { parseFps } from "@hyperframes/core";
 
 import { findElements } from "./html-edit";
@@ -44,6 +44,17 @@ const QUALITY_ALIASES: Record<RenderQuality, { quality: "draft" | "standard" | "
 
 /** What the CLI falls back to when a composition declares no rate. */
 export const DEFAULT_FPS = 30;
+
+/**
+ * The wall-time budget for one render.
+ *
+ * The same 20 minutes `renderProject` gave the CLI. Without it the engine's
+ * ETA guard is disabled (`maxRenderMs` absent or 0 means no guard), so a
+ * render that wedges runs until the task itself is killed — on a worker whose
+ * job is already charged, that is a user waiting on a film that will never
+ * arrive rather than a failure they can retry.
+ */
+export const DEFAULT_RENDER_TIMEOUT_MS = 20 * 60_000;
 
 /**
  * The composition's declared frame rate, or null.
@@ -120,7 +131,7 @@ export async function renderProjectWithProducer(
         fps: parsed.value,
         quality: alias.quality,
         ...(alias.crf !== undefined ? { crf: alias.crf } : {}),
-        ...(opts.timeoutMs !== undefined ? { maxRenderMs: opts.timeoutMs } : {}),
+        maxRenderMs: opts.timeoutMs ?? DEFAULT_RENDER_TIMEOUT_MS,
     });
 
     await executeRenderJob(
@@ -131,11 +142,13 @@ export async function renderProjectWithProducer(
             ? // The engine's sink reports a message per stage against the job,
               // not a fraction. The job carries its own progress, so the
               // fraction is read off that rather than parsed out of the text.
-              async (j) => {
-                  const pct = (j as { progress?: number }).progress;
-                  if (typeof pct === "number" && Number.isFinite(pct)) {
-                      await opts.onProgress?.(Math.max(0, Math.min(1, pct > 1 ? pct / 100 : pct)));
-                  }
+              //
+              // `job.progress` is a PERCENT: the orchestrator stores
+              // `Math.max(0, Math.min(100, Math.round(progress)))`. Treating
+              // it as a fraction would report 1% as finished.
+              async (j: RenderJob) => {
+                  if (!Number.isFinite(j.progress)) return;
+                  await opts.onProgress?.(Math.max(0, Math.min(1, j.progress / 100)));
               }
             : undefined,
         opts.abortSignal,
