@@ -33,6 +33,7 @@ import {
     stripPlayerRuntime,
     vendorGsap,
 } from "./hyperframes";
+import { renderProjectWithProducer } from "./producer-render";
 import { resolveProjectMedia } from "./media";
 import { downloadPrefix, readProjectFile, upload, uploadProjectFiles } from "./s3";
 
@@ -227,6 +228,50 @@ async function materialiseAndGate(
     };
 }
 
+/**
+ * Which engine renders the film.
+ *
+ * `producer` — the default — drives `@hyperframes/producer` in process.
+ * `cli` shells the `hyperframes` binary, which is what every v3 render did
+ * before this. The CLI path is kept, and kept reachable by an environment
+ * variable, for one reason: the engine swap replaces a path Phase 0 proved
+ * correct, on a worker that runs unattended. If a producer render turns out
+ * wrong in a way local verification missed, setting
+ * DESIGN_RENDER_ENGINE=cli on the task definition puts the old engine back
+ * without a deploy. Remove this once producer has rendered in anger.
+ */
+function renderEngine(): "producer" | "cli" {
+    return process.env.DESIGN_RENDER_ENGINE === "cli" ? "cli" : "producer";
+}
+
+async function renderFilm(
+    workDir: string,
+    outputPath: string,
+    job: DesignV3Job,
+    hooks: DesignV3Hooks
+): Promise<void> {
+    const quality = job.quality ?? "delivery";
+    if (renderEngine() === "cli") {
+        await renderProject(workDir, outputPath, { quality });
+        return;
+    }
+
+    // The entry document, read for the frame rate it declares. The CLI reads
+    // it from the project itself, so reading it here is what keeps the two
+    // engines rendering the same film rather than one of them at a default.
+    const entryHtml = await readFile(join(workDir, "index.html"), "utf8").catch(() => undefined);
+
+    await renderProjectWithProducer(workDir, outputPath, {
+        quality,
+        entryHtml,
+        // Between the 0.1 the gate already reported and the 0.9 the upload
+        // waits at, so the bar never goes backwards.
+        onProgress: async (fraction) => {
+            await hooks.onProgress?.(0.1 + fraction * 0.8);
+        },
+    });
+}
+
 export async function renderDesignV3(
     job: DesignV3Job,
     hooks: DesignV3Hooks = {}
@@ -242,7 +287,7 @@ export async function renderDesignV3(
         await hooks.onProgress?.(0.1);
 
         const outputPath = join(workDir, "out.mp4");
-        await renderProject(workDir, outputPath, { quality: job.quality ?? "delivery" });
+        await renderFilm(workDir, outputPath, job, hooks);
 
         await hooks.onProgress?.(0.9);
 
