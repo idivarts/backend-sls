@@ -20,6 +20,9 @@ import { TrendlyApi } from "./trendly-api.js";
  * the signal that something has been reimplemented which should have been
  * configured.
  */
+/** Where the studio client expects this server's API to live. */
+export const API_PREFIX = "/api";
+
 /**
  * The runtime the studio injects into a preview, from the player package
  * pinned to the engine's own version.
@@ -37,6 +40,28 @@ function readRuntime(): Buffer {
         runtimeCache = readFileSync(path.join(path.dirname(entry), "hyperframe.runtime.iife.js"));
     }
     return runtimeCache;
+}
+
+/**
+ * The same request with the `API_PREFIX` mount prefix taken off the path, so
+ * the studio app sees the URL it was written for. Everything else — method,
+ * headers, body, signal — is carried across untouched.
+ */
+export function rerootRequest(req: Request): Request {
+    const url = new URL(req.url);
+    url.pathname = url.pathname.slice(API_PREFIX.length) || "/";
+    return new Request(url, req);
+}
+
+/**
+ * Hand everything under `API_PREFIX` to the studio app, rerooted.
+ *
+ * Exported so the contract can be tested without standing up an adapter:
+ * what upstream must never see is its own prefix.
+ */
+export function mountStudio(app: Hono, studio: { fetch: (req: Request) => Response | Promise<Response> }): void {
+    app.all(API_PREFIX, (c) => studio.fetch(rerootRequest(c.req.raw)));
+    app.all(`${API_PREFIX}/*`, (c) => studio.fetch(rerootRequest(c.req.raw)));
 }
 
 /** The path part of a runtime URL, which is what a route can match. */
@@ -81,12 +106,25 @@ export function buildServer() {
         }),
     );
 
-    // Mounted at /api, which is where the studio client looks: every route
-    // it calls is `/api/projects/...`, `/api/fonts`, `/api/render/...`.
-    // `createStudioApi` returns them at the root, so served as-is the client
-    // 404s on everything — including the preview. Registered AFTER the
-    // runtime route above, which lives under the same prefix.
-    app.route("/api", studio);
+    // The studio client calls `/api/projects/...`, `/api/fonts`, and so on,
+    // while `createStudioApi` returns those routes at the root. The obvious
+    // join, `app.route("/api", studio)`, matches them — Hono strips the
+    // prefix when it dispatches — but it leaves `/api` in `c.req.url`, and
+    // upstream reads that URL back.
+    //
+    // That breaks the sealed preview specifically. The frame loads
+    // `/api/projects/:id/preview/~<frame-token>` — the token from
+    // `/projects/:id/frame-token`, not the `preview-ticket` pair, which is a
+    // different mechanism — and the middleware that spends it re-enters the
+    // studio app with a path it builds itself, which cannot know about a
+    // prefix the host added. The re-entry misses, the `~<token>` segment
+    // falls through to the plain file handler, and a token is looked up as a
+    // file on disk: `not found`, on every preview.
+    //
+    // `StudioApiOptions` has no base-path setting, so upstream's app expects
+    // to own the root of its origin. Strip the prefix from the request
+    // itself and hand the studio app a URL it would have served unmounted.
+    mountStudio(app, studio);
 
     return { app, config, adapter };
 }
