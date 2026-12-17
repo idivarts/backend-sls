@@ -146,8 +146,25 @@ func GetDesignProjectFile(c *gin.Context) {
 		return
 	}
 
-	raw, gerr := mediastore.Get(ctx, mediastore.TargetAttachment, d.ProjectPrefix+"/"+rel)
+	key := d.ProjectPrefix + "/" + rel
+	raw, gerr := mediastore.Get(ctx, mediastore.TargetAttachment, key)
 	if gerr != nil {
+		// ── Too big to inline is not the same as missing ──────────────────
+		// mediastore.Get reads into memory and refuses anything over 4 MiB,
+		// which a film's soundtrack passes without trying: the first real
+		// design this served lost a 5.1 MB .wav and came back as a film with
+		// no music, silently, because a read error and a missing object look
+		// identical here.
+		//
+		// So fall back to the file's own address. These URLs are already
+		// public and already handed to the app by the /assets route beside
+		// this one, and the player loads them directly — this exposes
+		// nothing that was not exposed, while keeping the decision about who
+		// may ask in this handler, behind the same session.
+		if url, uerr := mediastore.PublicURL(mediastore.TargetAttachment, key); uerr == nil && url != "" {
+			c.Redirect(http.StatusFound, url)
+			return
+		}
 		// Not reported to Sentry: asking for a file a project does not have
 		// is an ordinary answer to an adapter walking a manifest it may have
 		// read a moment before a revision moved.
