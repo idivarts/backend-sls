@@ -8,12 +8,30 @@
  * re-implemented in a second language where it could disagree.
  */
 
+export interface DesignRevision {
+    /** Counts from 1 and is never reused. */
+    n: number;
+    /** Where this revision's files are. The design's projectPrefix is a copy of exactly one of these. */
+    prefix?: string;
+    /** Epoch milliseconds. */
+    at?: number;
+    /** What wrote it: authoring, ai-edit, inspector, restore. */
+    by?: string;
+    note?: string;
+}
+
 export interface DesignSummary {
     id: string;
     name: string;
     projectPrefix?: string;
     durationMs?: number;
     format?: { width: number; height: number; fps: number };
+    /**
+     * Present on a single design, not in the list. This is what
+     * `listVersions` answers with — the SDK's version keys are revision
+     * numbers on this design.
+     */
+    revisions?: DesignRevision[];
 }
 
 export interface ProjectManifest {
@@ -93,10 +111,11 @@ export class TrendlyApi {
         }
     }
 
-    async projectFile(designId: string, relPath: string): Promise<Buffer | null> {
+    async projectFile(designId: string, relPath: string, revision?: number): Promise<Buffer | null> {
         const url =
             `${this.designsBase()}/${encodeURIComponent(designId)}/project/file` +
-            `?path=${encodeURIComponent(relPath)}`;
+            `?path=${encodeURIComponent(relPath)}` +
+            (revision === undefined ? "" : `&revision=${encodeURIComponent(String(revision))}`);
         try {
             const res = await this.call(url, "bytes");
             return Buffer.from(await res.arrayBuffer());
@@ -107,5 +126,42 @@ export class TrendlyApi {
             if (err instanceof TrendlyApiError && err.status === 404) return null;
             throw err;
         }
+    }
+
+    /**
+     * Makes an edited composition the design's next revision.
+     *
+     * The document goes as the raw body rather than wrapped in JSON: the
+     * alternative is escaping a whole composition into a string field and
+     * back for no gain.
+     *
+     * A document that will not validate comes back 400 with the previous
+     * revision untouched. That is the caller's to surface, not to retry —
+     * retrying a composition the engine refuses just refuses again.
+     */
+    async putProjectDocument(
+        designId: string,
+        html: string,
+    ): Promise<{ revision: number; previewUrl?: string; durationMs?: number; projectPrefix?: string }> {
+        const url = `${this.designsBase()}/${encodeURIComponent(designId)}/project/document`;
+        const res = await fetch(url, {
+            method: "PUT",
+            headers: {
+                Authorization: `Bearer ${this.token}`,
+                "Content-Type": "text/html; charset=utf-8",
+                Accept: "application/json",
+            },
+            body: html,
+        });
+        if (!res.ok) {
+            const body = await res.text().catch(() => "");
+            throw new TrendlyApiError(res.status, new URL(url).pathname, body);
+        }
+        return (await res.json()) as {
+            revision: number;
+            previewUrl?: string;
+            durationMs?: number;
+            projectPrefix?: string;
+        };
     }
 }

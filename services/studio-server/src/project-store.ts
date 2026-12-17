@@ -52,6 +52,23 @@ export class ProjectStore {
         return path.join(this.workRoot, `${designId}-${stamp}`);
     }
 
+    /**
+     * Take the design's new revision as this directory's own.
+     *
+     * Called after a write-back: the directory on disk IS the new revision —
+     * it is where the document came from — so re-downloading it would at best
+     * be pointless and at worst delete work in progress beside it.
+     *
+     * The directory keeps the name it was born with, which refers to the
+     * earlier prefix. Cosmetic, and better than the alternative of moving a
+     * directory out from under an editor that is writing into it.
+     */
+    adoptPrefix(designId: string, prefix: string): void {
+        const already = this.done.get(designId);
+        if (!already || !prefix) return;
+        this.done.set(designId, { ...already, prefix });
+    }
+
     /** The directory already materialised for this design, if any. */
     cached(designId: string): MaterialisedProject | undefined {
         return this.done.get(designId);
@@ -85,7 +102,16 @@ export class ProjectStore {
         const dir = this.dirFor(designId, prefix || "empty");
 
         const already = this.done.get(designId);
-        if (already && already.dir === dir) return already;
+        // Compared on the PREFIX, not the directory.
+        //
+        // A write-back moves the design to a new revision, so the prefix a
+        // moment later is not the one this directory was born under. Comparing
+        // directories would make every studio write look like someone else's
+        // change: the next request would materialise a fresh directory, delete
+        // the one the studio is editing in, and lose the write that had just
+        // landed in it. `adoptPrefix` is how the write-back says "this new
+        // revision is the one I wrote, from this directory".
+        if (already && already.prefix === prefix) return already;
 
         // Written fresh rather than merged into whatever is there. A
         // directory left from an older revision could otherwise contribute a
