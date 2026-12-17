@@ -8,8 +8,9 @@ import { createStudioApi } from "@hyperframes/studio-server";
 
 import { loadConfig } from "./config.js";
 import { createTrendlyAdapter } from "./adapter.js";
+import { withCaller, type RequestCaller } from "./request-context.js";
 import { ProjectStore } from "./project-store.js";
-import { TrendlyApi } from "./trendly-api.js";
+import { TrendlyApi, TrendlyApiError } from "./trendly-api.js";
 
 /**
  * Trendly's studio-server.
@@ -73,6 +74,72 @@ function runtimeRoute(runtimeUrl: string): string {
     }
 }
 
+/** The header the SPA puts the signed-in user's Firebase ID token in. */
+export const AUTH_HEADER = "authorization";
+/** The header the SPA names the active brand in. */
+export const BRAND_HEADER = "x-trendly-brand";
+
+/**
+ * The caller of this request, from its headers.
+ *
+ * Returns undefined when the request carries no bearer token, which is not
+ * an error: a laptop run has none and falls back to the env credential. What
+ * it must never do is INVENT one — a request with no token must not inherit
+ * another request's.
+ */
+export function callerFromHeaders(headers: {
+    get(name: string): string | null;
+}): RequestCaller | undefined {
+    const auth = headers.get(AUTH_HEADER) ?? "";
+    const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
+    if (!m) return undefined;
+    const token = m[1].trim();
+    if (!token) return undefined;
+    const brand = headers.get(BRAND_HEADER)?.trim();
+    return brand ? { token, brandId: brand } : { token };
+}
+
+/**
+ * What the client is told when a Trendly call fails.
+ *
+ * Two jobs. First, carry the real status: without this every expired token
+ * is a 500, which tells the SPA nothing — it cannot tell "sign in again"
+ * from "the studio is broken", and an ordinary expiry pages whoever watches
+ * 5xx. Second, say nothing more than the status.
+ *
+ * The Go body is NOT passed through. A 403 from the brand guard reads
+ * `projects/trendly-9ab99/databases/(default)/documents/brands/<brand>/members/<uid>`
+ * — the project, the database and the user's id, none of which the browser
+ * needs and all of which it would then hold.
+ *
+ * KNOWN LIMIT, measured rather than assumed: this does not reach most
+ * upstream routes. `createStudioApi` catches whatever the adapter throws
+ * inside its own handlers and answers 500 itself, so `app.onError` never
+ * sees it — verified on a live server, where a request bearing a token the
+ * Go guard refuses still returns 500 rather than 403. What this does cover
+ * is this host's own routes, and any upstream error that does propagate.
+ * The request is refused correctly either way; it is the status the client
+ * is shown that is wrong. The common case, a request with no usable token
+ * at all, is refused in the middleware below before upstream can flatten
+ * it.
+ */
+export function studioErrorResponse(err: unknown): { status: number; body: { error: string } } {
+    const status = err instanceof TrendlyApiError ? err.status : 500;
+    switch (status) {
+        case 400:
+            return { status: 400, body: { error: "bad_request" } };
+        case 401:
+            return { status: 401, body: { error: "unauthenticated" } };
+        case 403:
+            return { status: 403, body: { error: "forbidden" } };
+        case 404:
+            return { status: 404, body: { error: "not_found" } };
+        default:
+            // Anything else is ours to own, and is logged server-side.
+            return { status: 502, body: { error: "upstream_failed" } };
+    }
+}
+
 export function buildServer() {
     const config = loadConfig();
     const api = new TrendlyApi(config.apiBase, config.brandId, config.token);
@@ -85,6 +152,44 @@ export function buildServer() {
     const studio = createStudioApi(adapter);
 
     const app = new Hono();
+
+    // ── Who is asking ────────────────────────────────────────────────────
+    // Outermost, so every route below — upstream's included — runs inside
+    // this request's caller. `createStudioApi` gives the adapter no request
+    // context (`resolveProject(id)` and nothing else), so this is how the
+    // caller reaches the API client: an AsyncLocalStorage, not a field on
+    // the client, because a field is wrong the moment two requests overlap.
+    const hasFallbackCredential = Boolean(config.token);
+
+    app.use("*", async (c, next) => {
+        const caller = callerFromHeaders(c.req.raw.headers);
+
+        // A request with no usable token does not reach upstream at all.
+        //
+        // Not only to save the trip: upstream catches whatever our adapter
+        // throws inside its OWN handlers and answers 500, so an expired
+        // session would otherwise read as "the studio is broken" — the SPA
+        // could not tell it from a real fault, and every ordinary expiry
+        // would land in the 5xx that someone gets paged for. Refusing here,
+        // before upstream, is the only place the real status survives.
+        //
+        // `hasFallbackCredential` is what keeps a laptop run working, where
+        // there is no signed-in user and the env credential stands in.
+        if (!caller && !hasFallbackCredential) {
+            return c.json({ error: "unauthenticated" }, 401);
+        }
+
+        if (!caller) return next();
+        return withCaller(caller, next);
+    });
+
+    // Upstream throws our `TrendlyApiError` straight back out of its own
+    // handlers, so without this every auth failure surfaces as a 500.
+    app.onError((err, c) => {
+        const { status, body } = studioErrorResponse(err);
+        if (status >= 500) console.error("[studio-server]", err);
+        return c.json(body, status as 400 | 401 | 403 | 404 | 502);
+    });
 
     // ── The preview runtime ──────────────────────────────────────────────
     // Upstream injects `<script data-hyperframes-preview-runtime src=...>`

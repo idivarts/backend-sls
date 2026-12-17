@@ -10,18 +10,22 @@
 export interface StudioServerConfig {
     /** Base of the Go API, e.g. https://be.trendly.now/dev */
     apiBase: string;
-    /** The brand whose designs this server serves. */
-    brandId: string;
     /**
-     * A manager session token for `brandId`.
+     * A brand to fall back on when a request names none.
      *
-     * ONE token for the whole process, which is the honest shape for now:
-     * `createStudioApi` hands the adapter no request context, so there is
-     * nowhere for a per-user token to arrive. Making this per-request is
-     * Phase 6 work, where the SPA is hosted inside the brand app and a real
-     * session exists to borrow.
+     * For running the studio on a laptop against one brand. A hosted studio
+     * leaves this unset and every request carries its own brand.
      */
-    token: string;
+    brandId?: string;
+    /**
+     * A manager session token to fall back on when a request carries none.
+     *
+     * Also laptop-only, and deliberately so: a process holding one token is
+     * a process that can read every design that token can reach. Hosted, the
+     * SPA forwards the signed-in user's own token per request and this
+     * service holds no credential at all — see `request-context.ts`.
+     */
+    token?: string;
     /** Where project directories are materialised. */
     workRoot: string;
     port: number;
@@ -45,8 +49,9 @@ function required(name: string): string {
 export function loadConfig(): StudioServerConfig {
     return {
         apiBase: required("TRENDLY_API_BASE").replace(/\/+$/, ""),
-        brandId: required("TRENDLY_BRAND_ID"),
-        token: required("TRENDLY_TOKEN"),
+        // Optional. Absent is the hosted shape, not a misconfiguration.
+        brandId: process.env.TRENDLY_BRAND_ID || undefined,
+        token: process.env.TRENDLY_TOKEN || undefined,
         workRoot: process.env.STUDIO_WORK_ROOT ?? "/tmp/trendly-studio",
         port: Number(process.env.PORT ?? 7781),
         runtimeUrl: process.env.STUDIO_RUNTIME_URL ?? "/api/__hyperframes/runtime.js",

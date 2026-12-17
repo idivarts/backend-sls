@@ -3,6 +3,7 @@ import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { TrendlyApi } from "./trendly-api.js";
+import { callerFingerprint, currentCaller } from "./request-context.js";
 
 /**
  * A design's project, on disk.
@@ -22,6 +23,7 @@ import type { TrendlyApi } from "./trendly-api.js";
  * Keying a materialised directory on the design id alone would serve the
  * film from before the restore, forever, with nothing to show the user why.
  */
+
 /**
  * The document a HyperFrames project is entered through. A project without
  * it is not a project, however many assets came down beside it.
@@ -81,13 +83,24 @@ export class ProjectStore {
      * downloads of the same film would race each other's writes.
      */
     async ensure(designId: string): Promise<MaterialisedProject | null> {
-        const existing = this.inFlight.get(designId);
+        // Keyed by the CALLER as well as the design.
+        //
+        // Dedupe exists because the editor fires many requests at one project
+        // on load, and materialising it twice would be waste. But two
+        // DIFFERENT callers must never share a promise: the one that joins
+        // would receive a directory without its own trip through the Go
+        // guard, which is where authorization actually happens. Keying on the
+        // caller keeps the dedupe where it helps — one user's burst — and
+        // makes every distinct caller do its own authorized fetch.
+        const key = `${designId}:${callerFingerprint(currentCaller())}`;
+
+        const existing = this.inFlight.get(key);
         if (existing) return existing;
 
         const work = this.fetchInto(designId).finally(() => {
-            this.inFlight.delete(designId);
+            this.inFlight.delete(key);
         });
-        this.inFlight.set(designId, work);
+        this.inFlight.set(key, work);
         return work;
     }
 
