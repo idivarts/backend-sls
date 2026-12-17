@@ -1,13 +1,17 @@
 package design
 
 import (
+	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
+	"github.com/idivarts/backend-sls/pkg/hfproject"
 	"github.com/idivarts/backend-sls/pkg/mediastore"
 	"github.com/idivarts/backend-sls/pkg/mysentry"
 )
@@ -61,6 +65,35 @@ func projectRelPath(raw string) (string, bool) {
 	}
 	return clean, true
 }
+
+// revisionPrefix resolves the ?revision= parameter to the prefix holding that
+// revision's files.
+//
+// Only a revision this design actually recorded: the number comes from a URL,
+// and answering for one that is merely plausible would mean serving whatever
+// happens to sit at a constructed key.
+func revisionPrefix(d *trendlymodels.Design, brandID, designID, raw string) (string, bool) {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return "", false
+	}
+	for _, r := range d.Revisions {
+		if r.N == n {
+			// The recorded prefix, not a reconstructed one. A revision
+			// knows where its own files are, and that is the thing a
+			// restore moves.
+			if r.Prefix != "" {
+				return r.Prefix, true
+			}
+			return hfproject.RevisionPrefix(brandID, designID, n), true
+		}
+	}
+	return "", false
+}
+
+// maxDocumentBytes bounds a document this accepts. An index.html for a film
+// is tens of kilobytes; anything near this is not a composition.
+const maxDocumentBytes = 4 << 20
 
 // ListDesignProjectFiles returns every path in the design's project
 // directory, relative to it.
@@ -141,12 +174,25 @@ func GetDesignProjectFile(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
 		return
 	}
-	if d.ProjectPrefix == "" {
+	// The current revision by default, an explicit one when asked. This is
+	// what `loadFrom` on the persist adapter reads: the SDK hands back a
+	// version key it was given by `listVersions`, which is a revision
+	// number on this design.
+	base := d.ProjectPrefix
+	if want := c.Query("revision"); want != "" {
+		p, ok := revisionPrefix(d, brandID, designID, want)
+		if !ok {
+			c.JSON(http.StatusNotFound, gin.H{"error": "this design has no such revision"})
+			return
+		}
+		base = p
+	}
+	if base == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": "this design has nothing in it yet"})
 		return
 	}
 
-	key := d.ProjectPrefix + "/" + rel
+	key := base + "/" + rel
 	raw, gerr := mediastore.Get(ctx, mediastore.TargetAttachment, key)
 	if gerr != nil {
 		// ── Too big to inline is not the same as missing ──────────────────
@@ -181,4 +227,95 @@ func GetDesignProjectFile(c *gin.Context) {
 	// would be running it here.
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Data(http.StatusOK, ct, raw)
+}
+
+// PutDesignProjectDocument makes an edited index.html the design's next
+// revision.
+// PUT /api/design/brands/:brandId/designs/:designId/project/document
+//
+// The write half of the studio adapter. `PersistAdapter.write(path, content)`
+// hands over a whole document, so this takes one — as the raw body rather
+// than wrapped in JSON, because the alternative is escaping a composition
+// into a string field and back for no gain.
+//
+// It commits through `commitEditedDocument`, the same helper the inspector,
+// the scoped AI edit and a structural change all use. A fourth way to write
+// a revision is a fourth way for one to end up pointing at an incomplete
+// project, which is the exact reason that helper exists.
+//
+// Recorded as `DesignRevisionInspector` — "Edited by hand" in the app.
+// Editing a document in the studio IS a hand edit, and a new source constant
+// would read as "unknown" in every client until each one learned it,
+// including the native app, which keeps the v3 studio.
+func PutDesignProjectDocument(c *gin.Context) {
+	brandID, designID, ok := guard(c, true)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+
+	body, rerr := io.ReadAll(io.LimitReader(c.Request.Body, maxDocumentBytes+1))
+	if rerr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not read the document"})
+		return
+	}
+	if len(body) > maxDocumentBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+			"error": fmt.Sprintf("a composition is at most %d bytes", maxDocumentBytes),
+		})
+		return
+	}
+	edited := strings.TrimSpace(string(body))
+	if edited == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "there is no document here"})
+		return
+	}
+
+	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
+		return
+	}
+	if d == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
+		return
+	}
+	// A revision copies everything but the document from the one before it,
+	// so there has to be one before it. A design whose film has never been
+	// written is authored, not edited.
+	if d.ProjectPrefix == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "not_editable",
+			"message": "This design has nothing in it yet.",
+		})
+		return
+	}
+
+	out, message, theirs, cerr := commitEditedDocument(ctx, brandID, designID, d, edited,
+		trendlymodels.DesignRevisionInspector, "Edited in the studio")
+	if cerr != nil || out == nil {
+		status := http.StatusBadGateway
+		resp := gin.H{"error": message}
+		if theirs {
+			// A document that will not validate is the user's to fix, and
+			// the previous revision is untouched. The adapter turns this
+			// into `persist:error` rather than a thrown exception, so the
+			// editing session survives it.
+			status = http.StatusBadRequest
+			resp = gin.H{"error": "that change would break the film", "message": message}
+		}
+		c.JSON(status, resp)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"revision":   out.Revision,
+		"previewUrl": out.PreviewURL,
+		"durationMs": out.DurationMs,
+		// Where this revision's files now are. The caller materialised the
+		// project under the PREVIOUS prefix and is still editing in that
+		// directory, so it has to be able to recognise this revision as the
+		// one it just wrote rather than as someone else's change.
+		"projectPrefix": hfproject.RevisionPrefix(brandID, designID, out.Revision),
+	})
 }

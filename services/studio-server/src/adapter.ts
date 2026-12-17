@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { lintHyperframeHtml, lintProject } from "@hyperframes/core/lint";
@@ -6,6 +7,7 @@ import { bundleToSingleHtml } from "@hyperframes/core/compiler";
 import { PREVIEW_BUNDLE_OPTIONS, createProjectSignatureAsync } from "@hyperframes/studio-server";
 
 import type { StudioServerConfig } from "./config.js";
+import { createDocumentWriteback, DOCUMENT_PATH, type DocumentWriteback } from "./document-writeback.js";
 import { parseProjectId, toProjectId } from "./project-id.js";
 import type { ProjectStore } from "./project-store.js";
 import type { TrendlyApi } from "./trendly-api.js";
@@ -30,7 +32,44 @@ export function createTrendlyAdapter(opts: {
 }) {
     const { api, store, config } = opts;
 
+    // ── Carrying edits back ──────────────────────────────────────────────
+    // The studio writes to `project.dir` through upstream's own routes, and
+    // `StudioApiAdapter` has no write hook. Without this, every edit lands in
+    // a temporary directory and is lost. See document-writeback.ts.
+    const writebacks = new Map<string, DocumentWriteback>();
+    const designForDir = new Map<string, string>();
+    /** The revision whose document we have already seeded, per design. */
+    const seeded = new Map<string, string>();
+
+    const writebackFor = (designId: string): DocumentWriteback => {
+        let w = writebacks.get(designId);
+        if (!w) {
+            w = createDocumentWriteback(api, designId, (prefix) => {
+                // The directory the studio is editing in IS this new
+                // revision. Saying so keeps the store from re-materialising
+                // and deleting it on the very next request.
+                store.adoptPrefix(designId, prefix);
+            });
+            w.on("writeback:error", (e) => {
+                // Logged, not thrown. A studio write must not fail because
+                // the push back to Trendly did — the document is still on
+                // screen and still the user's.
+                console.error(
+                    `[writeback] design ${e.designId}: ${e.error.message}` +
+                        (e.retryable ? " (ours — may work next time)" : " (the document was refused)"),
+                );
+            });
+            writebacks.set(designId, w);
+        }
+        return w;
+    };
+
     return {
+        /** Waits for every pending push. Tests and shutdown. */
+        async flushWritebacks() {
+            await Promise.all([...writebacks.values()].map((w) => w.flush()));
+        },
+
         runtimeUrl: config.runtimeUrl,
 
         async listProjects() {
@@ -62,6 +101,32 @@ export function createTrendlyAdapter(opts: {
 
             const project = await store.ensure(ref.designId);
             if (!project) return null;
+
+            designForDir.set(project.dir, ref.designId);
+
+            // ── Seed ONCE per revision, not on every resolve ──────────────
+            // Upstream resolves the project on every non-GET request, in the
+            // same middleware that then invalidates the signature. Re-seeding
+            // here each time read the studio's brand-new edit off disk and
+            // recorded it as "what Trendly already has" — so the push that
+            // followed saw no change and nothing was ever carried back. The
+            // feature was completely dead, and only the test that resolved
+            // before invalidating the way upstream does caught it.
+            //
+            // Keyed on the prefix so a revision that genuinely changed
+            // underneath us — someone else's restore, which re-downloads —
+            // re-seeds, while an ordinary resolve does not.
+            if (seeded.get(ref.designId) !== project.prefix) {
+                try {
+                    const onDisk = await readFile(path.join(project.dir, DOCUMENT_PATH), "utf8");
+                    writebackFor(ref.designId).markKnown(onDisk);
+                } catch {
+                    // A design whose film has never been written has no
+                    // document to seed, and the first real write is a genuine
+                    // change.
+                }
+                seeded.set(ref.designId, project.prefix);
+            }
 
             return {
                 id,
@@ -96,6 +161,22 @@ export function createTrendlyAdapter(opts: {
 
         async getProjectSignature(projectDir: string) {
             return createProjectSignatureAsync(projectDir);
+        },
+
+        /**
+         * Upstream calls this after EVERY non-GET request on a project, from
+         * a middleware named `forgetSignatureAfterWrite`. That makes it the
+         * one place this service can learn that the studio changed the film,
+         * so it is also where the change is carried back to Trendly.
+         *
+         * Deliberately fire-and-forget, because upstream's signature is
+         * `(dir) => void`: the push runs on its own and reports failures as
+         * events. `flushWritebacks()` is how a caller waits for it.
+         */
+        invalidateProjectSignature(projectDir: string) {
+            const designId = designForDir.get(projectDir);
+            if (!designId) return;
+            void writebackFor(designId).onProjectChanged(projectDir);
         },
 
         rendersDir(project: { dir: string }) {

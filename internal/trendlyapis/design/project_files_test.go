@@ -1,6 +1,11 @@
 package design
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+
+	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
+)
 
 // projectRelPath is the only thing standing between a caller-supplied string
 // and an S3 key built from a brand's project prefix, so its refusals are
@@ -88,5 +93,54 @@ func TestAnotherRevisionIsNotAFileOfThisOne(t *testing.T) {
 func TestANulByteIsRefused(t *testing.T) {
 	if _, ok := projectRelPath("index.html\x00.png"); ok {
 		t.Fatal("projectRelPath accepted a path containing a NUL")
+	}
+}
+
+// revisionPrefix answers a number that came from a URL, so what it refuses
+// matters as much as what it returns.
+
+func designWithRevisions(ns ...int) *trendlymodels.Design {
+	d := &trendlymodels.Design{}
+	for _, n := range ns {
+		d.Revisions = append(d.Revisions, trendlymodels.DesignRevision{
+			N:      n,
+			Prefix: fmt.Sprintf("design-projects/b/d/revisions/%d", n),
+		})
+	}
+	return d
+}
+
+func TestARecordedRevisionResolvesToItsOwnPrefix(t *testing.T) {
+	d := designWithRevisions(1, 2, 3)
+	got, ok := revisionPrefix(d, "b", "d", "2")
+	if !ok {
+		t.Fatal("revisionPrefix refused a revision the design records")
+	}
+	// Its OWN recorded prefix, not one rebuilt from the number: a revision
+	// knows where its files are, and a restore is what moves that.
+	if got != "design-projects/b/d/revisions/2" {
+		t.Fatalf("revisionPrefix = %q, want the recorded prefix", got)
+	}
+}
+
+func TestAnUnrecordedRevisionIsRefused(t *testing.T) {
+	d := designWithRevisions(1, 2)
+	// 3 is perfectly plausible and would name a real-looking key. Serving
+	// it would mean answering for whatever happens to sit there.
+	for _, raw := range []string{"3", "99", "0", "-1", "", "abc", "2x", " 2"} {
+		if _, ok := revisionPrefix(d, "b", "d", raw); ok {
+			t.Fatalf("revisionPrefix accepted %q, which this design does not record", raw)
+		}
+	}
+}
+
+func TestARevisionWithNoRecordedPrefixFallsBackToItsConventionalOne(t *testing.T) {
+	d := &trendlymodels.Design{Revisions: []trendlymodels.DesignRevision{{N: 4}}}
+	got, ok := revisionPrefix(d, "brand", "design", "4")
+	if !ok {
+		t.Fatal("revisionPrefix refused a recorded revision that carries no prefix")
+	}
+	if got == "" {
+		t.Fatal("revisionPrefix returned an empty prefix")
 	}
 }

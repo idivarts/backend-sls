@@ -114,4 +114,9 @@ func RegisterRoutes(engine *gin.Engine) {
 	// only files with an assetKind — never the HTML the film is made of.
 	g.GET(base+"/:designId/project", ListDesignProjectFiles)
 	g.GET(base+"/:designId/project/file", GetDesignProjectFile)
+
+	// The write half: an edited composition becomes the next revision,
+	// through the same commit helper the inspector and the AI edit use.
+	// EDITOR privilege, where the two reads above are VIEW.
+	g.PUT(base+"/:designId/project/document", PutDesignProjectDocument)
 }

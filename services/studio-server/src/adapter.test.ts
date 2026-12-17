@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -47,6 +47,16 @@ const FILES: Record<string, string> = { "index.html": INDEX_HTML };
 /** Every request the stand-in saw, so the test can assert on authorisation. */
 const seen: { url: string; auth: string | undefined }[] = [];
 
+/** Every composition the stand-in was asked to commit, in order. */
+const committed: string[] = [];
+
+/**
+ * The design's current revision prefix, which a commit moves — exactly as
+ * the real API does. This is what makes the re-materialisation hazard
+ * reachable in a test.
+ */
+let currentPrefix = PREFIX;
+
 let server: Server;
 let base: string;
 let workRoot: string;
@@ -75,10 +85,21 @@ before(async () => {
             return json(200, { designs: [{ id: DESIGN, name: "Test film", projectPrefix: PREFIX }] });
         }
         if (url.pathname === `${designs}/${DESIGN}`) {
-            return json(200, { design: { id: DESIGN, name: "Test film", projectPrefix: PREFIX } });
+            return json(200, { design: { id: DESIGN, name: "Test film", projectPrefix: currentPrefix } });
         }
         if (url.pathname === `${designs}/${DESIGN}/project`) {
-            return json(200, { files: Object.keys(FILES), prefix: PREFIX });
+            return json(200, { files: Object.keys(FILES), prefix: currentPrefix });
+        }
+        if (req.method === "PUT" && url.pathname === `${designs}/${DESIGN}/project/document`) {
+            const chunks: Buffer[] = [];
+            req.on("data", (c: Buffer) => chunks.push(c));
+            req.on("end", () => {
+                committed.push(Buffer.concat(chunks).toString("utf8"));
+                const n = committed.length + 1;
+                currentPrefix = `design-projects/${BRAND}/${DESIGN}/revisions/${n}`;
+                json(200, { revision: n, projectPrefix: currentPrefix });
+            });
+            return;
         }
         if (url.pathname === `${designs}/${DESIGN}/project/file`) {
             const rel = url.searchParams.get("path") ?? "";
@@ -198,4 +219,95 @@ test("every call carried the manager session", () => {
 test("startRender refuses: the wallet gate lives in Go", async () => {
     const { adapter } = build();
     assert.throws(() => adapter.startRender(), /rendering is not served by the studio adapter/);
+});
+
+// ── The write-back, through the real adapter ─────────────────────────────
+// `StudioApiAdapter` has no write hook, so without this wiring every studio
+// edit lands in a temporary directory and is lost. The hook is upstream's
+// own `invalidateProjectSignature`, which its `forgetSignatureAfterWrite`
+// middleware calls after every non-GET request on a project.
+
+test("resolving a project does not push its own document back", async () => {
+    const { adapter } = build();
+    const project = await adapter.resolveProject(toProjectId({ brandId: BRAND, designId: DESIGN }));
+    assert.ok(project);
+
+    const before = committed.length;
+    // The signal upstream fires after any write. Nothing has changed yet.
+    adapter.invalidateProjectSignature(project.dir);
+    await adapter.flushWritebacks();
+
+    assert.equal(committed.length, before, "no revision spent storing what Trendly already has");
+});
+
+test("an edit in the project directory is carried back to Trendly", async () => {
+    const { adapter } = build();
+    const project = await adapter.resolveProject(toProjectId({ brandId: BRAND, designId: DESIGN }));
+    assert.ok(project);
+
+    const edited = INDEX_HTML.replace("Hello", "Edited in the studio");
+    await writeFile(path.join(project.dir, "index.html"), edited, "utf8");
+
+    adapter.invalidateProjectSignature(project.dir);
+    await adapter.flushWritebacks();
+
+    assert.equal(committed.at(-1), edited, "the edited composition reached the Go API");
+});
+
+test("a directory this adapter never resolved is ignored", async () => {
+    const { adapter } = build();
+    const before = committed.length;
+    // A signal for something else must not become a write against this
+    // brand's design.
+    adapter.invalidateProjectSignature("/tmp/not-a-project-of-ours");
+    await adapter.flushWritebacks();
+    assert.equal(committed.length, before);
+});
+
+test("a write-back does not pull the directory out from under the studio", async () => {
+    const { adapter } = build();
+    const id = toProjectId({ brandId: BRAND, designId: DESIGN });
+    const first = await adapter.resolveProject(id);
+    assert.ok(first);
+
+    // Something the studio put in the project beside the composition — an
+    // uploaded asset is the real case.
+    await writeFile(path.join(first.dir, "beside.txt"), "the studio put this here", "utf8");
+
+    await writeFile(path.join(first.dir, "index.html"), INDEX_HTML.replace("Hello", "First edit"), "utf8");
+    adapter.invalidateProjectSignature(first.dir);
+    await adapter.flushWritebacks();
+    assert.equal(committed.at(-1), INDEX_HTML.replace("Hello", "First edit"));
+
+    // The commit moved the design to a new revision. Upstream resolves the
+    // project again on the very next request, and before this was fixed that
+    // produced a FRESH directory and deleted this one — losing both the file
+    // beside the composition and any write that had just landed in it.
+    const second = await adapter.resolveProject(id);
+    assert.ok(second);
+    assert.equal(second.dir, first.dir, "the studio kept editing in the same directory");
+    assert.equal(
+        await readFile(path.join(first.dir, "beside.txt"), "utf8"),
+        "the studio put this here",
+        "the file beside the composition survived",
+    );
+});
+
+test("an edit made after a write-back is still carried back", async () => {
+    const { adapter } = build();
+    const id = toProjectId({ brandId: BRAND, designId: DESIGN });
+    const project = await adapter.resolveProject(id);
+    assert.ok(project);
+
+    for (const word of ["one", "two", "three"]) {
+        await writeFile(path.join(project.dir, "index.html"), INDEX_HTML.replace("Hello", word), "utf8");
+        // What upstream does after every non-GET: resolve, then invalidate.
+        const again = await adapter.resolveProject(id);
+        assert.ok(again);
+        assert.equal(again.dir, project.dir);
+        adapter.invalidateProjectSignature(again.dir);
+        await adapter.flushWritebacks();
+    }
+
+    assert.equal(committed.at(-1), INDEX_HTML.replace("Hello", "three"));
 });
