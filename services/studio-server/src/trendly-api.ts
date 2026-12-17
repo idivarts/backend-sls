@@ -8,6 +8,8 @@
  * re-implemented in a second language where it could disagree.
  */
 
+import { currentCaller } from "./request-context.js";
+
 export interface DesignRevision {
     /** Counts from 1 and is never reused. */
     n: number;
@@ -57,20 +59,46 @@ export class TrendlyApiError extends Error {
 }
 
 export class TrendlyApi {
+    /**
+     * `fallbackBrandId` / `fallbackToken` are for running the studio on a
+     * laptop against one brand, where there is no signed-in user to forward.
+     * In a hosted studio both are absent and every request carries its own
+     * caller — see `request-context.ts`. Holding no credential of its own is
+     * the point: the Go guard stays the only authority (Concern 6), so a
+     * compromise of this process leaks nothing.
+     */
     constructor(
         private readonly base: string,
-        private readonly brandId: string,
-        private readonly token: string,
+        private readonly fallbackBrandId?: string,
+        private readonly fallbackToken?: string,
     ) {}
 
+    /** The bearer token for this request. */
+    private authToken(): string {
+        const token = currentCaller()?.token ?? this.fallbackToken;
+        if (!token) {
+            throw new TrendlyApiError(401, "/", "no caller token on this request and no fallback configured");
+        }
+        return token;
+    }
+
+    /** The brand this request may act on. */
+    brandId(): string {
+        const brand = currentCaller()?.brandId ?? this.fallbackBrandId;
+        if (!brand) {
+            throw new TrendlyApiError(400, "/", "no brand on this request and no fallback configured");
+        }
+        return brand;
+    }
+
     private designsBase(): string {
-        return `${this.base}/api/design/brands/${encodeURIComponent(this.brandId)}/designs`;
+        return `${this.base}/api/design/brands/${encodeURIComponent(this.brandId())}/designs`;
     }
 
     private async call(url: string, accept: "json" | "bytes"): Promise<Response> {
         const res = await fetch(url, {
             headers: {
-                Authorization: `Bearer ${this.token}`,
+                Authorization: `Bearer ${this.authToken()}`,
                 Accept: accept === "json" ? "application/json" : "*/*",
             },
         });
@@ -147,7 +175,7 @@ export class TrendlyApi {
         const res = await fetch(url, {
             method: "PUT",
             headers: {
-                Authorization: `Bearer ${this.token}`,
+                Authorization: `Bearer ${this.authToken()}`,
                 "Content-Type": "text/html; charset=utf-8",
                 Accept: "application/json",
             },

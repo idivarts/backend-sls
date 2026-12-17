@@ -102,7 +102,7 @@ export function createTrendlyAdapter(opts: {
             // otherwise download fifty films to draw a list, and Studio asks
             // for this list on every load.
             return designs.map((d) => ({
-                id: toProjectId({ brandId: config.brandId, designId: d.id }),
+                id: toProjectId({ brandId: api.brandId(), designId: d.id }),
                 // The real directory when this process has already opened the
                 // design, and a placeholder when it has not. `dir` is only
                 // meaningful after `resolveProject`, but a listing that named
@@ -116,9 +116,14 @@ export function createTrendlyAdapter(opts: {
         async resolveProject(id: string) {
             const ref = parseProjectId(id);
             if (!ref) return null;
-            // One brand per server for now; a project id naming another is a
-            // 404 rather than a silent read of someone else's film.
-            if (ref.brandId !== config.brandId) return null;
+            // A project id naming a brand other than this request's is a 404
+            // rather than a silent read of someone else's film.
+            //
+            // This is defence in depth, not the access check. The authority
+            // is the Go guard, which `getDesign` below goes through under the
+            // caller's own token: a caller who forged a project id for a
+            // brand they may not see gets a 403 from Go even if this passes.
+            if (ref.brandId !== api.brandId()) return null;
 
             const design = await api.getDesign(ref.designId);
             if (!design) return null;
