@@ -1,0 +1,26 @@
+{
+  "name": "@trendly/studio-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HyperFrames studio-server for Trendly: createStudioApi over an adapter that reads a design ONLY through the Go API.",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/server.js",
+    "test": "node --test dist/**/*.test.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.6",
+    "@hyperframes/studio-server": "0.10.46",
+    "hono": "4.13.16"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.0",
+    "typescript": "5.7.3"
+  }
+}
