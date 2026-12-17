@@ -144,3 +144,43 @@ func TestARevisionWithNoRecordedPrefixFallsBackToItsConventionalOne(t *testing.T
 		t.Fatal("revisionPrefix returned an empty prefix")
 	}
 }
+
+// A project file is written into the response body only when it is text.
+//
+// The rule exists because API Gateway base64-encodes a Lambda's binary
+// response body, so inlining a PNG served its base64 as if it were the image.
+// Everything that is not on the text allowlist must take the redirect.
+func TestIsInlineTextType(t *testing.T) {
+	inline := []string{
+		"index.html", "page.htm", "styles.css", "app.js", "mod.mjs",
+		"manifest.json", "icon.svg", "notes.txt", "README.md",
+		"bundle.js.map", "feed.xml",
+		// The extension decides, not the directory it sits in.
+		"assets/nested/deep/thing.css",
+		// Case is not part of the type.
+		"INDEX.HTML", "Styles.CSS",
+	}
+	for _, rel := range inline {
+		if !isInlineTextType(rel) {
+			t.Errorf("isInlineTextType(%q) = false, want true: a text file must be inlined", rel)
+		}
+	}
+
+	redirected := []string{
+		// Every one of these was materialised as base64 before the fix.
+		"assets/brand-logo.png", ".media/images/image_001.jpg", "photo.jpeg",
+		".media/audio/sfx/sfx_001.mp3", ".media/audio/bgm/bgm_001.wav",
+		"assets/fonts/inter-400.woff2", "old.woff", "out.mp4", "poster.webp",
+		// Unknown and extensionless both redirect: the allowlist is closed,
+		// so a type nobody considered is served correctly rather than
+		// corrupted.
+		"data.bin", "something.weird", "LICENSE", "assets/noext",
+		// A dot in a directory name must not be read as the file's type.
+		"assets/v1.2/logo.png",
+	}
+	for _, rel := range redirected {
+		if isInlineTextType(rel) {
+			t.Errorf("isInlineTextType(%q) = true, want false: a binary file must be redirected", rel)
+		}
+	}
+}

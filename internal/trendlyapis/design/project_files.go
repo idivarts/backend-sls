@@ -146,6 +146,22 @@ func ListDesignProjectFiles(c *gin.Context) {
 	})
 }
 
+// isInlineTextType says whether this file may be written into the response
+// body directly.
+//
+// Only text, and only because API Gateway leaves text alone (see the note in
+// GetDesignProjectFile). Anything else is redirected to its own URL. The list
+// is deliberately an allowlist: a type nobody thought about is redirected,
+// which is correct, rather than inlined and corrupted, which is not.
+func isInlineTextType(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".html", ".htm", ".css", ".js", ".mjs", ".json", ".svg", ".txt", ".md", ".map", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
 // GetDesignProjectFile returns one file from the design's project directory.
 // GET /api/design/brands/:brandId/designs/:designId/project/file?path=index.html
 //
@@ -193,6 +209,39 @@ func GetDesignProjectFile(c *gin.Context) {
 	}
 
 	key := base + "/" + rel
+
+	// ── Binary files are redirected, never inlined ────────────────────────
+	//
+	// This endpoint is served by a Lambda behind API Gateway, and API Gateway
+	// base64-encodes a Lambda's response body unless the response's content
+	// type is listed in the API's `binaryMediaTypes`. Ours lists none, so a
+	// PNG handed to c.Data came back out as the ASCII of its base64 — 4/3 the
+	// size, and garbage to anything that opened it.
+	//
+	// It was invisible for a while because the only thing being read was
+	// index.html, which is text and so passes through untouched. The first
+	// binary to escape it was a 5.3 MB .wav, and only because it tripped the
+	// size fallback below and went to the CDN instead. Everything smaller —
+	// every image, font, voiceover and sound effect in every project — was
+	// materialised as base64 text. Renders from such a project fail at the
+	// audio mix with `invalid_media`, and the studio's preview silently shows
+	// no imagery.
+	//
+	// Redirecting is the fix rather than widening binaryMediaTypes: that
+	// setting is API-wide and would change how every other route encodes its
+	// responses. These URLs are public already, are what the player itself
+	// loads, and the decision about who may ask stays here, behind the same
+	// session check. It is also simply better — the bytes come from the CDN
+	// instead of through a Lambda, with no 4 MiB ceiling.
+	if !isInlineTextType(rel) {
+		if url, uerr := mediastore.PublicURL(mediastore.TargetAttachment, key); uerr == nil && url != "" {
+			c.Redirect(http.StatusFound, url)
+			return
+		}
+		// No public URL for it: fall through and inline it anyway. Base64 is
+		// wrong, but it is less wrong than refusing a file that exists.
+	}
+
 	raw, gerr := mediastore.Get(ctx, mediastore.TargetAttachment, key)
 	if gerr != nil {
 		// ── Too big to inline is not the same as missing ──────────────────
