@@ -17,10 +17,11 @@
  */
 import { stat } from "node:fs/promises";
 
-import { createRenderJob, executeRenderJob, type RenderJob } from "@hyperframes/producer";
+import { createRenderJob, executeRenderJob, resolveConfig, type RenderJob } from "@hyperframes/producer";
 import { parseFps } from "@hyperframes/core";
 
 import { findElements } from "./html-edit";
+import { resolvePlaywrightChromium } from "./hyperframes";
 
 /** Trendly's quality words, which are the CLI's. */
 export type RenderQuality = "draft" | "looks" | "delivery";
@@ -84,6 +85,35 @@ export function resolveFps(html: string | undefined): string {
     return String(DEFAULT_FPS);
 }
 
+
+/**
+ * The engine config for a render, with the browser pinned.
+ *
+ * ── Why this is not optional ──────────────────────────────────────────────
+ * The CLI found a browser because `hyperframesEnv` handed one to the child
+ * process in HYPERFRAMES_BROWSER_PATH. Nothing does that for code running IN
+ * this process, and the engine's own discovery fails on our image: it wants a
+ * chrome-headless-shell from chrome-for-testing, which publishes no
+ * linux-arm64 build, and our worker is Graviton. The first producer render on
+ * dev died exactly there — "[BrowserManager] No verified browser to render
+ * with" — after compiling and processing audio successfully.
+ *
+ * `resolveHeadlessShellPath` checks `config.chromePath` before anything else,
+ * so naming it here settles it. The path comes from the same
+ * `resolvePlaywrightChromium` the CLI path uses, so both engines render with
+ * one browser.
+ *
+ * Everything else still comes from the environment: `resolveConfig` reads it
+ * and these overrides are laid on top, rather than a hand-built config that
+ * would silently drop every other PRODUCER_* setting the image sets.
+ */
+function engineConfig(): ReturnType<typeof resolveConfig> | undefined {
+    const chromePath = resolvePlaywrightChromium();
+    // No override when it cannot be resolved: the engine's own discovery is a
+    // better answer than a path we know is wrong, and it reports clearly.
+    return chromePath ? resolveConfig({ chromePath }) : undefined;
+}
+
 export interface ProducerRenderOptions {
     quality?: RenderQuality;
     /** The entry document's source, read for its declared frame rate. */
@@ -131,6 +161,10 @@ export async function renderProjectWithProducer(
         fps: parsed.value,
         quality: alias.quality,
         ...(alias.crf !== undefined ? { crf: alias.crf } : {}),
+        ...((): { producerConfig?: ReturnType<typeof resolveConfig> } => {
+            const cfg = engineConfig();
+            return cfg ? { producerConfig: cfg } : {};
+        })(),
         maxRenderMs: opts.timeoutMs ?? DEFAULT_RENDER_TIMEOUT_MS,
     });
 

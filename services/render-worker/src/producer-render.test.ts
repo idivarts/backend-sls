@@ -68,3 +68,35 @@ test("a declared rate that cannot be parsed falls back rather than throwing", ()
 test("a rational rate is carried through, not rounded", () => {
     assert.equal(resolveFps(ROOT('data-composition-id="main" data-fps="30000/1001"')), "30000/1001");
 });
+
+// ── The browser the engine renders with ──────────────────────────────────
+//
+// The first producer render on dev failed with "[BrowserManager] No verified
+// browser to render with": the engine's own discovery wants a
+// chrome-headless-shell from chrome-for-testing, which has no linux-arm64
+// build, and the worker is Graviton. resolveHeadlessShellPath consults
+// config.chromePath before anything else, so the config must carry it.
+
+test("a named chrome path survives resolveConfig and reaches the engine", async () => {
+    const { resolveConfig } = await import("@hyperframes/producer");
+    const cfg = resolveConfig({ chromePath: "/ms-playwright/chromium-1234/chrome-linux/chrome" });
+    assert.equal(cfg.chromePath, "/ms-playwright/chromium-1234/chrome-linux/chrome");
+});
+
+test("resolveConfig still fills the rest of the config from the environment", async () => {
+    const { resolveConfig } = await import("@hyperframes/producer");
+    const cfg = resolveConfig({ chromePath: "/somewhere/chrome" });
+    // The override must not be a hand-built config that drops everything else.
+    assert.equal(typeof cfg.quality, "string");
+    assert.ok(cfg.fps, "fps is still populated");
+    assert.equal(typeof cfg.browserTimeout, "number");
+});
+
+test("the worker resolves one browser for both engines", async () => {
+    // Same function the CLI path uses, so the two cannot diverge. On a machine
+    // with no Playwright Chromium it returns undefined, which is a valid
+    // answer: the engine is then left to its own discovery.
+    const { resolvePlaywrightChromium } = await import("./hyperframes");
+    const p = resolvePlaywrightChromium();
+    assert.ok(p === undefined || (typeof p === "string" && p.length > 0));
+});
