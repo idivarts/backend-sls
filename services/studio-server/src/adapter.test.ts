@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 
-import { createTrendlyAdapter } from "./adapter.js";
+import { createTrendlyAdapter, stripPlayerRuntime } from "./adapter.js";
 import type { StudioServerConfig } from "./config.js";
 import { ProjectStore } from "./project-store.js";
 import { TrendlyApi } from "./trendly-api.js";
@@ -310,4 +310,37 @@ test("an edit made after a write-back is still carried back", async () => {
     }
 
     assert.equal(committed.at(-1), INDEX_HTML.replace("Hello", "three"));
+});
+
+// ── The preview runtime ─────────────────────────────────────────────────
+
+test("the app's player runtime is taken out of a preview bundle", async () => {
+    // The exact tag `pkg/hfproject` writes. Pinned here because the same
+    // expression lives in the render worker, and a drift between the two is
+    // how a preview ends up with two runtimes fighting over one page.
+    const tag =
+        '    <script src="https://d1u20zdoqkyuuq.cloudfront.net/design-player/0.9.39/runtime.js"></script>\n';
+    const doc = `<html><head>\n${tag}</head><body></body></html>`;
+
+    assert.equal(stripPlayerRuntime(doc), "<html><head>\n</head><body></body></html>");
+});
+
+test("stripping leaves GSAP and the film alone", async () => {
+    const doc =
+        '<html><head>\n' +
+        '    <script src="https://d1u20zdoqkyuuq.cloudfront.net/design-player/0.9.39/runtime.js"></script>\n' +
+        '    <script src="https://d1u20zdoqkyuuq.cloudfront.net/design-player/0.9.39/gsap-3.15.0.min.js"></script>\n' +
+        "</head><body><div data-composition-id=\"main\"></div></body></html>";
+    const out = stripPlayerRuntime(doc);
+
+    // The composition's own script calls gsap.timeline(), so the global has
+    // to survive — only the runtime is upstream's to provide.
+    assert.ok(out.includes("gsap-3.15.0.min.js"), "GSAP was removed");
+    assert.ok(out.includes('data-composition-id="main"'), "the film was removed");
+    assert.ok(!out.includes("design-player/0.9.39/runtime.js"), "the runtime survived");
+});
+
+test("a document with no player runtime is unchanged", async () => {
+    const doc = '<html><head></head><body><div data-composition-id="main"></div></body></html>';
+    assert.equal(stripPlayerRuntime(doc), doc);
 });
