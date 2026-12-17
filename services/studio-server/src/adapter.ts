@@ -25,6 +25,30 @@ import type { TrendlyApi } from "./trendly-api.js";
  * come to disagree with HyperFrames' own, so there should be as little of it
  * as possible.
  */
+/**
+ * The app's own player runtime tag, as `pkg/hfproject` writes it into every
+ * stored index.html.
+ *
+ * It has to stay in storage: the native app plays the film by loading that
+ * document directly, and the v3 studio stays on native. But it must not
+ * reach a studio preview, because upstream injects ITS OWN runtime there —
+ * two runtimes on one page is a second global clobbering the first, which is
+ * the blank-player bug `player.go` is mostly about.
+ *
+ * The same expression lives in `services/render-worker/src/hyperframes.ts`,
+ * which strips it before a render for the same reason. Duplicated rather
+ * than shared because that service is CommonJS and this one is ESM with its
+ * own dependency tree; the duplication is held honest by a test that pins
+ * the exact tag form, not by this comment.
+ */
+const PLAYER_RUNTIME_TAG =
+    /[ \t]*<script[^>]+src=["'][^"']*\/design-player\/[^"']*runtime\.js["'][^>]*>\s*<\/script>\s*\n?/gi;
+
+/** Take the app's player runtime out of a document bound for a preview. */
+export function stripPlayerRuntime(html: string): string {
+    return html.replace(PLAYER_RUNTIME_TAG, "");
+}
+
 export function createTrendlyAdapter(opts: {
     api: TrendlyApi;
     store: ProjectStore;
@@ -137,10 +161,15 @@ export function createTrendlyAdapter(opts: {
 
         async bundle(projectDir: string, options?: Parameters<typeof bundleToSingleHtml>[1]) {
             try {
-                return await bundleToSingleHtml(projectDir, {
+                const html = await bundleToSingleHtml(projectDir, {
                     ...PREVIEW_BUNDLE_OPTIONS,
                     ...(options ?? {}),
                 });
+                // Upstream injects its own runtime into the preview, so the
+                // app's has to come out or they fight. GSAP is left alone:
+                // the composition's script needs the global, the tag
+                // resolves, and upstream carries a fallback loader anyway.
+                return html === null ? null : stripPlayerRuntime(html);
             } catch {
                 // The route treats null as "no bundle", which is the right
                 // answer for a project that has nothing in it yet — a real

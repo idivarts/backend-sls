@@ -49,6 +49,6 @@ export function loadConfig(): StudioServerConfig {
         token: required("TRENDLY_TOKEN"),
         workRoot: process.env.STUDIO_WORK_ROOT ?? "/tmp/trendly-studio",
         port: Number(process.env.PORT ?? 7781),
-        runtimeUrl: process.env.STUDIO_RUNTIME_URL ?? "/__hyperframes/runtime.js",
+        runtimeUrl: process.env.STUDIO_RUNTIME_URL ?? "/api/__hyperframes/runtime.js",
     };
 }
