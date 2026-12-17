@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AUTH_HEADER, BRAND_HEADER, callerFromHeaders, studioErrorResponse } from "./server.js";
+import { AUTH_HEADER, BRAND_HEADER, callerFromHeaders, isUrlAuthorizedRoute, studioErrorResponse } from "./server.js";
 import { callerFingerprint, currentCaller, withCaller } from "./request-context.js";
 import { TrendlyApi, TrendlyApiError } from "./trendly-api.js";
 
@@ -154,4 +154,42 @@ test("anything unrecognised is ours to own, as a 502", () => {
     assert.equal(studioErrorResponse(new Error("boom")).status, 502);
     assert.equal(studioErrorResponse(new TrendlyApiError(500, "/x", "")).status, 502);
     assert.equal(studioErrorResponse(undefined).status, 502);
+});
+
+// ── Routes the browser reaches without a header ───────────────────────────
+
+const RUNTIME = "/api/__hyperframes/runtime.js";
+
+test("the preview runtime and sealed frame are not gated on a header", () => {
+    // Neither is a fetch: a <script src> and an iframe src carry no
+    // Authorization header, and upstream authorizes them by the frame-token
+    // in the path instead.
+    assert.equal(isUrlAuthorizedRoute(RUNTIME, RUNTIME), true);
+    assert.equal(isUrlAuthorizedRoute("/api/projects/b__d/preview/~tok", RUNTIME), true);
+    assert.equal(isUrlAuthorizedRoute("/api/projects/b__d/preview/.media/audio/bgm_001.wav", RUNTIME), true);
+    assert.equal(isUrlAuthorizedRoute("/api/projects/b__d/preview", RUNTIME), true);
+});
+
+test("every other route still needs a caller", () => {
+    // The exemption must not become a hole: anything that reads or writes a
+    // project through the API is gated.
+    for (const p of [
+        "/api/projects",
+        "/api/fonts",
+        "/api/projects/b__d",
+        "/api/projects/b__d/frame-token",
+        "/api/projects/b__d/file?path=index.html",
+        "/api/projects/b__d/selection",
+        "/api/projects/b__d/previewing",
+    ]) {
+        assert.equal(isUrlAuthorizedRoute(p, RUNTIME), false, `${p} must stay gated`);
+    }
+});
+
+test("the exemption cannot be reached by dressing a path up as a preview", () => {
+    // `preview` has to be the segment after the project id, not anywhere.
+    assert.equal(isUrlAuthorizedRoute("/api/preview/b__d", RUNTIME), false);
+    assert.equal(isUrlAuthorizedRoute("/api/projects/preview", RUNTIME), false);
+    assert.equal(isUrlAuthorizedRoute("/api/projects/b__d/document/preview", RUNTIME), false);
+    assert.equal(isUrlAuthorizedRoute("/api/projects/b__d/previewer", RUNTIME), false);
 });

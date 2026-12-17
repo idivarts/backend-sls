@@ -140,6 +140,31 @@ export function studioErrorResponse(err: unknown): { status: number; body: { err
     }
 }
 
+/**
+ * Requests whose authorization is in the URL, not in a header.
+ *
+ * The sealed preview frame is loaded as an iframe `src` and pulls its
+ * runtime with a `<script src>`. Neither is a fetch, so NEITHER CARRIES AN
+ * `Authorization` HEADER — browsers only send one where code sets it. That
+ * is exactly why upstream mints a frame-token and puts it in the path: for
+ * those requests the token in the URL is the credential, and upstream spends
+ * it itself.
+ *
+ * Gating them behind a bearer header answers 401 to the whole preview
+ * mechanism while every other route keeps working — measured, not guessed:
+ * before this exemption, `runtime.js` and `preview/~<token>` both returned
+ * 401 on a server with no env fallback. It is the same shape as the Phase 4
+ * mount bug, and it would present the same way, as a preview that never
+ * loads and a server whose own checks all pass.
+ */
+export function isUrlAuthorizedRoute(pathname: string, runtimeUrl: string): boolean {
+    // The player runtime is a public, version-pinned static asset — the same
+    // bytes for every caller, and nothing of anyone's in it.
+    if (pathname === runtimeRoute(runtimeUrl)) return true;
+    // Everything the sealed frame loads: the document and its assets.
+    return /^\/api\/projects\/[^/]+\/preview(\/|$)/.test(pathname);
+}
+
 export function buildServer() {
     const config = loadConfig();
     const api = new TrendlyApi(config.apiBase, config.brandId, config.token);
@@ -175,7 +200,11 @@ export function buildServer() {
         //
         // `hasFallbackCredential` is what keeps a laptop run working, where
         // there is no signed-in user and the env credential stands in.
-        if (!caller && !hasFallbackCredential) {
+        if (
+            !caller &&
+            !hasFallbackCredential &&
+            !isUrlAuthorizedRoute(new URL(c.req.raw.url).pathname, config.runtimeUrl)
+        ) {
             return c.json({ error: "unauthenticated" }, 401);
         }
 
@@ -183,8 +212,8 @@ export function buildServer() {
         return withCaller(caller, next);
     });
 
-    // Upstream throws our `TrendlyApiError` straight back out of its own
-    // handlers, so without this every auth failure surfaces as a 500.
+    // Covers this host's own routes. Upstream's it mostly does NOT: see the
+    // measured limit on `studioErrorResponse`.
     app.onError((err, c) => {
         const { status, body } = studioErrorResponse(err);
         if (status >= 500) console.error("[studio-server]", err);
