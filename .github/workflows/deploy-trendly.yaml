@@ -257,6 +257,13 @@ jobs:
           SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
           HUBSPOT_API_KEY: ${{ secrets.HUBSPOT_API_KEY }}
           FIREBASE_SERVICE_ACCOUNT_BASE64: ${{ secrets.TRENDLY_SERVICE_ACCOUNT }}
+          # The Firebase *web* key, not a secret: it ships inside the brand
+          # app's own bundle and is designed to be public. A variable, like the
+          # other public client ids above. The desktop sign-in page needs it to
+          # run the Firebase Web SDK; without it /oauth/authorize answers 503
+          # with the reason on the page rather than failing like a broken
+          # account.
+          FIREBASE_WEB_API_KEY: ${{ vars.FIREBASE_WEB_API_KEY }}
           TRENDLY_KEY_SECRETS_BASE64: ${{ env.STAGE == 'dev' && secrets.TRENDLY_DEV_KEY_SECRETS || secrets.TRENDLY_PROD_KEY_SECRETS }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

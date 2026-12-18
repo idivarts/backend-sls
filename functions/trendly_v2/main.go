@@ -29,6 +29,11 @@ func main() {
 }
 func handleManagerAPIs() {
 	managerApisV1 := apihandler.GinEngine.Group("/api/v2", middlewares.ValidateSessionMiddleware(), middlewares.TrendlyMiddleware("managers"))
+	// Which brands this manager can work in. The brand app reads this from
+	// Firestore directly; the desktop app has no Firebase client, so it needs
+	// the same answer over HTTP.
+	managerApisV1.GET("/managers/me/brands", trendlyapis.ListMyBrands)
+
 	managerApisV1.POST("/brands/members", trendlyapis.CreateBrandMember)
 	managerApisV1.POST("/brands/create", trendlyapis.CreateBrand)
 
