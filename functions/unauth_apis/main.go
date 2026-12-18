@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/idivarts/backend-sls/internal/trendlyapis/social_connect"
+	"github.com/idivarts/backend-sls/internal/trendlyapis/studio_oauth"
 	trendlyunauth "github.com/idivarts/backend-sls/internal/trendlyapis/unauth_apis"
 	apihandler "github.com/idivarts/backend-sls/pkg/api_handler"
 )
@@ -59,6 +60,21 @@ func main() {
 	// Page-picker support (public, guarded by the random session id):
 	connectCallback.GET("/linkedin_page/session", social_connect.LinkedInPageSessionInfo)
 	connectCallback.POST("/linkedin_page/select", social_connect.LinkedInPageSelect)
+
+	// ── Trendly Studio sign-in (OAuth 2.0 for a native app) ──────────────────
+	// Unauthenticated by definition: this is where a session comes from. The
+	// desktop app opens /oauth/authorize in the system browser, PKCE binds the
+	// code to the client, and /oauth/token returns a Firebase session — so
+	// every other API and TrendlyMiddleware keep working unchanged.
+	oauthApi := apihandler.GinEngine.Group("/oauth")
+	oauthApi.GET("/authorize", studio_oauth.Authorize)
+	oauthApi.POST("/complete", studio_oauth.Complete)
+	oauthApi.POST("/token", studio_oauth.Token)
+	oauthApi.POST("/revoke", studio_oauth.Revoke)
+	// Device flow (RFC 8628), for the CLI and anything without a browser.
+	oauthApi.POST("/device/code", studio_oauth.DeviceAuthorization)
+	oauthApi.GET("/device", studio_oauth.DeviceVerify)
+	oauthApi.GET("/device/done", studio_oauth.DeviceDone)
 
 	apihandler.StartLambda()
 }
