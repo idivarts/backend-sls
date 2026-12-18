@@ -536,6 +536,37 @@ export interface CheckFinding {
     severity: string;
     message: string;
     sourceFile?: string;
+    /** The CLI's machine-readable code, e.g. "contrast_aa_failure". */
+    code?: string;
+}
+
+/**
+ * Error codes that are advice about the film, not a reason to refuse it.
+ *
+ * The contrast pass measures WCAG ratios at a handful of instants chosen by
+ * dividing the duration — five of them, for an eight-second film. Any text
+ * that fades in over video is semi-transparent for part of its life, and a
+ * sample that lands inside the fade measures the text against whatever is
+ * behind it rather than against its own backing.
+ *
+ * That is not a hypothetical. The film that prompted this reported
+ * "Contrast is 1.53:1" for a lower third whose settled colours are
+ * #FF6D2D on #054463 — 3.71:1, comfortably over the 3:1 bar for large
+ * text. Two of the five samples fell inside its 0.6s fade-in and 0.5s
+ * fade-out. Re-running the SAME project with --at-transitions, which only
+ * changes which instants are sampled, produced no contrast finding at all.
+ *
+ * A verdict that flips on sampling luck must not decide whether somebody
+ * may see their film. So these are reported — they still reach the user as
+ * warnings, and still reach the model that rewrites the film — but they no
+ * longer block the render. Codes that mean the film cannot be drawn
+ * (missing media, a broken composition, a runtime failure) are untouched.
+ */
+export const ADVISORY_CHECK_CODES: ReadonlySet<string> = new Set(["contrast_aa_failure"]);
+
+/** True when an error is advice about the film rather than a reason to refuse it. */
+export function isAdvisoryFinding(f: CheckFinding): boolean {
+    return f.code !== undefined && ADVISORY_CHECK_CODES.has(f.code);
 }
 
 export interface CheckOutcome {
@@ -585,10 +616,47 @@ function collectFindings(node: unknown, out: CheckFinding[]): void {
                 severity: obj.severity,
                 message: obj.message,
                 sourceFile: typeof obj.sourceFile === "string" ? obj.sourceFile : undefined,
+                code: typeof obj.code === "string" ? obj.code : undefined,
             });
         }
         for (const value of Object.values(obj)) collectFindings(value, out);
     }
+}
+
+/**
+ * Turn the gate's findings into a verdict. Pure, so it can be tested without
+ * a browser; `checkProject` is the only caller.
+ */
+export function decideGate(all: CheckFinding[], reportOk: boolean): CheckOutcome {
+    const raised = all.filter((f) => f.severity === "error");
+    const errors = raised.filter((f) => !isAdvisoryFinding(f));
+    const advisory = raised.filter(isAdvisoryFinding);
+    // Advisory errors are carried as warnings rather than discarded, so the
+    // finding survives the demotion and anything that reads warnings can act
+    // on it.
+    //
+    // ⚠️ Today nothing much does. On a SUCCESSFUL render or preview the
+    // warnings are only console.logged (render.ts) — `previewFindings` is
+    // written on the failure paths alone. So a demoted contrast finding
+    // reaches CloudWatch and not the user. That is a gap this change opens
+    // and does not close: surfacing warnings on a successful render needs a
+    // field on the design and somewhere in the studio to show it.
+    const warnings = [...all.filter((f) => f.severity === "warning"), ...advisory];
+
+    // The CLI's own `ok` is false whenever it raised ANY error, advisory
+    // included, so taking it at face value would undo the demotion. It is
+    // overridden only when every error it raised is accounted for as
+    // advisory — never when the report says "not ok" for a reason that
+    // produced no finding we can see, which is the case this guard exists
+    // for: a gate that passes because a key moved is worse than no gate.
+    const ok = errors.length === 0 && (reportOk || advisory.length > 0);
+
+    return {
+        ok,
+        errors,
+        warnings,
+        problem: ok ? undefined : errors[0]?.message ?? "This design has a problem that would stop it rendering.",
+    };
 }
 
 /**
@@ -625,16 +693,7 @@ export async function checkProject(projectDir: string): Promise<CheckOutcome> {
     // longer exists on a machine the model has never seen is at best noise and
     // at worst something for it to go looking for.
     for (const f of all) f.sourceFile = relativeToProject(f.sourceFile, projectDir);
-    const errors = all.filter((f) => f.severity === "error");
-    const warnings = all.filter((f) => f.severity === "warning");
-    const ok = (parsed as Record<string, unknown>).ok === true && errors.length === 0;
-
-    return {
-        ok,
-        errors,
-        warnings,
-        problem: ok ? undefined : errors[0]?.message ?? "This design has a problem that would stop it rendering.",
-    };
+    return decideGate(all, (parsed as Record<string, unknown>).ok === true);
 }
 
 /**

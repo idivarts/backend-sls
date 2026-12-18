@@ -14,6 +14,8 @@ import {
     restorePlayerShape,
     stripPlayerRuntime,
     vendorGsap,
+    decideGate,
+    isAdvisoryFinding,
 } from "./hyperframes";
 
 async function project(indexHtml: string): Promise<string> {
@@ -524,4 +526,82 @@ test("a caller that names no gpuMode leaves the CLI to probe, as renders do", ()
         undefined,
         "render_image and media.ts must keep the GPU they would have chosen"
     );
+});
+
+// --- the gate's verdict -----------------------------------------------------
+//
+// A contrast ratio is measured at a handful of instants chosen by dividing the
+// duration. Text that fades in over video is semi-transparent for part of its
+// life, so a sample landing inside the fade measures it against whatever is
+// behind it. The film that prompted these tests reported 1.53:1 for a lower
+// third whose settled colours are 3.71:1, and re-running the SAME project with
+// --at-transitions — which only moves the sample times — reported nothing at
+// all. So contrast advises; it does not refuse.
+
+const contrastError = {
+    severity: "error",
+    message: "Contrast is 1.53:1; WCAG AA requires 3:1.",
+    code: "contrast_aa_failure",
+    sourceFile: "index.html",
+};
+const realError = {
+    severity: "error",
+    message: "<audio id=\"bgm\"> has src but no data-start",
+    code: "audio_missing_start",
+    sourceFile: "index.html",
+};
+
+test("a contrast failure no longer refuses the render", () => {
+    const out = decideGate([contrastError], false);
+    assert.equal(out.ok, true);
+    assert.equal(out.errors.length, 0);
+    assert.equal(out.problem, undefined);
+});
+
+test("a demoted contrast failure is carried as a warning, not discarded", () => {
+    const out = decideGate([contrastError], false);
+    assert.equal(out.warnings.length, 1);
+    assert.match(out.warnings[0].message, /Contrast is 1\.53:1/);
+});
+
+test("an error that stops the film being drawn still refuses it", () => {
+    const out = decideGate([realError], false);
+    assert.equal(out.ok, false);
+    assert.equal(out.errors.length, 1);
+    assert.match(out.problem ?? "", /has src but no data-start/);
+});
+
+test("one real error alongside a contrast one still refuses, and names the real one", () => {
+    const out = decideGate([contrastError, realError], false);
+    assert.equal(out.ok, false);
+    assert.equal(out.errors.length, 1);
+    assert.match(out.problem ?? "", /has src but no data-start/);
+    assert.equal(out.warnings.length, 1);
+});
+
+test("a report that is not ok with NO finding we can see still refuses", () => {
+    // The guard against a gate that passes because a key moved: nothing was
+    // demoted, so there is nothing to account for the CLI's own verdict.
+    const out = decideGate([], false);
+    assert.equal(out.ok, false);
+});
+
+test("a clean report passes", () => {
+    const out = decideGate([{ severity: "warning", message: "a style note" }], true);
+    assert.equal(out.ok, true);
+    assert.equal(out.warnings.length, 1);
+});
+
+test("an error with no code is never treated as advisory", () => {
+    // Codes are what distinguish advice from a blocker. A finding that
+    // arrives without one is a blocker, so a renamed key fails closed.
+    const out = decideGate([{ severity: "error", message: "Contrast is 1.53:1; WCAG AA requires 3:1." }], false);
+    assert.equal(out.ok, false);
+    assert.equal(out.errors.length, 1);
+});
+
+test("isAdvisoryFinding keys off the code, not the wording", () => {
+    assert.equal(isAdvisoryFinding(contrastError), true);
+    assert.equal(isAdvisoryFinding(realError), false);
+    assert.equal(isAdvisoryFinding({ severity: "error", message: "contrast is bad" }), false);
 });
