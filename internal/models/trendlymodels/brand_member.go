@@ -192,3 +192,63 @@ func GetMyFirstBrand(managerId string) (*Brand, error) {
 	}
 	return &brand, nil
 }
+
+// MyBrand is one row of "which brands can this manager work in" — the id, a
+// name to show, an image to show it with, and the org that carries the plan.
+type MyBrand struct {
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	Image          *string `json:"image,omitempty"`
+	OrganizationID string  `json:"organizationId,omitempty"`
+}
+
+// ListMyBrands returns the brands a manager belongs to, newest membership
+// first is not promised — the caller sorts.
+//
+// Deliberately not GetMyBrands. That one passes the id list straight into a
+// `DocumentID in` query, which Firestore rejects on an empty slice and caps at
+// thirty values — so a manager with no brands gets an error instead of an
+// empty list, and a manager with more than thirty gets a short one. Both are
+// silent. This reads the documents by id instead: no query, so no index, no
+// cap, and an empty list is simply empty.
+func ListMyBrands(ctx context.Context, managerID string) ([]MyBrand, error) {
+	brandIDs, err := GetMyBrandIds(managerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MyBrand, 0, len(brandIDs))
+	if len(brandIDs) == 0 {
+		return out, nil
+	}
+
+	refs := make([]*firestore.DocumentRef, 0, len(brandIDs))
+	for _, id := range brandIDs {
+		refs = append(refs, firestoredb.Client.Collection("brands").Doc(id))
+	}
+	snaps, err := firestoredb.Client.GetAll(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, snap := range snaps {
+		if snap == nil || !snap.Exists() {
+			// A membership can outlive its brand. Skipping is right: the
+			// person cannot open what is not there, and an error would hide
+			// every other brand they do have.
+			continue
+		}
+		var brand Brand
+		if err := snap.DataTo(&brand); err != nil {
+			return nil, err
+		}
+		if brand.DeletedAt != nil {
+			continue
+		}
+		row := MyBrand{ID: snap.Ref.ID, Name: brand.Name, Image: brand.Image}
+		if brand.OrganizationID != nil {
+			row.OrganizationID = *brand.OrganizationID
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
