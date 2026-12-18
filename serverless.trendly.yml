@@ -714,6 +714,18 @@ functions:
   insta_apis:
     handler: functions/unauth_apis/main.go
     environment:
+      # Trendly Studio's OAuth sign-in (/oauth/*). The desktop app never holds
+      # this; the backend uses it to trade an Admin-SDK custom token for a real
+      # Firebase session, so the app talks only to us.
+      #
+      # Public in the sense that it identifies the project rather than
+      # authorising anything — it is in every shipped web bundle — but it is
+      # still configuration, so it is injected rather than committed.
+      #
+      # ⚠️ Empty ⇒ /oauth/authorize answers 503 with the reason. Sign-in is
+      # then dead in a way that looks like a broken account, which is exactly
+      # why it says so on the page instead of failing quietly.
+      FIREBASE_WEB_API_KEY: ${env:FIREBASE_WEB_API_KEY, ''}
       # Social Connect (/connect/*) runs here. On a successful brand connect it
       # enqueues warm-up jobs (inbox DMs + media + analytics) onto the shared
       # social-sync queue so those caches fill in the background immediately —
@@ -764,6 +776,9 @@ functions:
       # Social Connect V2 portal routes
       - http: ANY /connect
       - http: ANY /connect/{proxy+}
+      # Trendly Studio sign-in — browser-facing, so unauthenticated by design
+      - http: ANY /oauth
+      - http: ANY /oauth/{proxy+}
   t_websocket:
     handler: functions/websocket/main.go
     environment:

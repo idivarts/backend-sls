@@ -79,6 +79,26 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ── Trendly Studio sign-in (OAuth 2.0 for the desktop app) ───────────
+    // Three transient collections, written only by the backend through the
+    // Admin SDK, which bypasses these rules.
+    //
+    // Denied to every client, and that is load-bearing rather than tidy: a
+    // client that could read oauthCodes could lift an authorization code out
+    // of a sign-in in flight, and one that could read oauthRequests could
+    // learn the PKCE challenge. The top-level default already denies both,
+    // but it is written out here so the intent survives a future rule that
+    // opens something broader.
+    match /oauthRequests/{requestId} {
+      allow read, write: if false;
+    }
+    match /oauthCodes/{code} {
+      allow read, write: if false;
+    }
+    match /oauthDeviceCodes/{deviceCode} {
+      allow read, write: if false;
+    }
+
     // ── Music library (shared soundtrack catalog) ─────────────────────────
     // musicLibrary/{trackId}. Curated, commercially-licensed tracks generated
     // via the seed script (Admin SDK). Readable by any authenticated user for
