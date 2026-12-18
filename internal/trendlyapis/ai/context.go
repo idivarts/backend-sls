@@ -144,6 +144,11 @@ func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID st
 	}
 
 	sb.WriteString("\nAnswer concisely. Match the brand voice. If a question is ambiguous, ask one clarifying question.")
+	// The content screen plans a post; it does not make one. Said here because
+	// the model cannot infer it from its tools — see contentInstructions.
+	if module == moduleContent {
+		sb.WriteString(contentInstructions)
+	}
 	sb.WriteString(controlsInstructions)
 	sb.WriteString(virality)
 	if moduleHasImageGen(module) {

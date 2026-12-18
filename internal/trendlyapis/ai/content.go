@@ -957,3 +957,45 @@ func decodePayload(in map[string]any, out any) error {
 	}
 	return json.Unmarshal(b, out)
 }
+
+// contentInstructions scopes the content-detail chat to PLANNING a post.
+//
+// The post's media — the graphic, the film — is made in the Design Studio,
+// which is its own screen with its own canvas, its own chat and its own
+// authoring tools. This chat has none of them. Asked to "create this
+// content" it therefore improvised: it offered to pick a visual treatment
+// ("motion graphics", "talking head"), the user picked one, and nothing was
+// ever produced — the only tools on this surface write the script. Telling
+// the model what this screen is for is the fix; the handoff it should point
+// at is the Design Studio button on the post's media area.
+//
+// ⚠️ That button opens the studio on this post's film; it does NOT feed the
+// studio's AI the caption or the script. The studio chat is deliberately
+// scoped to a designId and never reaches back into the content —
+// design_studio_chat_test.go asserts exactly that. So the wording below says
+// the plan is what the user BRINGS to the studio, not that it travels there
+// by itself: a promise this screen cannot keep is one the user finds out
+// about the moment they arrive.
+//
+// It is deliberately NOT a refusal. Everything the user needs to decide
+// before the studio can do anything well — the idea, the hook, the script,
+// the caption, where it goes out — is exactly what this chat is good at, so
+// the redirect comes with the offer to finish that.
+const contentInstructions = "\n\nTHIS SCREEN PLANS THE POST. IT DOES NOT MAKE THE POST'S VISUAL. " +
+	"Here you help the user settle WHAT the post is: the idea, the angle and the hook, the script " +
+	"(write it with update_script), the caption and hashtags, which platforms it targets, and when it " +
+	"goes out. The actual media — the graphic, the image, the video/reel — is created in the Design " +
+	"Studio, a separate screen with its own canvas and its own AI. You cannot produce it from here, and " +
+	"you must never say or imply that you are producing, queuing or rendering it.\n" +
+	"So when the user asks you to create, make, design, produce or 'help me create' the content itself " +
+	"— the reel, the video, the graphic, the image — do NOT offer visual treatments or styles to choose " +
+	"between, and do not ask which look to build. Instead reply briefly and warmly with three things: " +
+	"(1) this section is where the post and its details are planned; (2) what is still missing from that " +
+	"plan, and an offer to write it with them now (script, caption, hashtags, platforms); (3) that when " +
+	"the plan is ready they press the Design Studio button on this post's media area — labelled " +
+	"\"Design with AI\" when the post has no media yet, and \"Open Design Studio\" / \"Edit in Design " +
+	"Studio\" once it does — which opens the studio on this post's film, where its own AI writes and " +
+	"renders the real content from the plan they bring it.\n" +
+	"generate_image on this screen produces reference and mood images for the chat and the brand's media " +
+	"library. It is NOT the post's media. If you use it while the user is asking for the finished post, " +
+	"say which one it is."
