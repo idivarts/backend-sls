@@ -56,7 +56,23 @@ func ExecuteDesignPrepareJob(ctx context.Context, msg studiojobs.Message) error 
 	}
 
 	orgID, _ := trendlymodels.OrgIDForBrand(brandID)
-	return markAndPrepare(ctx, brandID, designID, MediaCreditCeilingPerAttempt(orgID, 1))
+	if err := markAndPrepare(ctx, brandID, designID, MediaCreditCeilingPerAttempt(orgID, 1)); err != nil {
+		return err
+	}
+
+	// ── Then listen to it ───────────────────────────────────────────────
+	// The preparation runs in the render worker and resolves the film's
+	// media; the sound only exists to be measured once it has. So this
+	// waits for the worker to report and then runs the `audio` verb — see
+	// audio_gate.go for why it runs here rather than in the worker, and why
+	// what it finds is a warning rather than a refusal.
+	//
+	// Never fatal: the work the user was waiting for has already finished
+	// and written its own result, and returning an error here would have
+	// SQS redrive the whole job and re-prepare a prepared film in order to
+	// retry a warning.
+	gateAudioAfterPreparation(ctx, brandID, designID)
+	return nil
 }
 
 // ⚠️ NOT called from PreviewDesign, the HTTP route behind "Try again".
