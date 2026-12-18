@@ -190,7 +190,10 @@ func renderDevicePrompt(c *gin.Context) {
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	c.Header("Cache-Control", "no-store, max-age=0")
 	c.Status(http.StatusOK)
-	_, _ = c.Writer.WriteString(devicePromptHTML)
+	// The form's action must carry the stage prefix. Root-relative, it posts
+	// to the prod stage from a page served by dev — the same way the sign-in
+	// page's fetch did, which is how this was found.
+	_, _ = c.Writer.WriteString(strings.ReplaceAll(devicePromptHTML, "__BASE__", StagePathPrefix()))
 }
 
 const devicePromptHTML = `<!doctype html>
@@ -201,7 +204,7 @@ const devicePromptHTML = `<!doctype html>
   <div class="mark">` + markSVG + `</div>
   <h1>Connect a device</h1>
   <p class="sub">Enter the code shown on your other device.</p>
-  <form method="GET" action="/oauth/device">
+  <form method="GET" action="__BASE__/oauth/device">
     <input name="user_code" placeholder="XXXX-XXXX" autocapitalize="characters"
            autocomplete="off" spellcheck="false" required>
     <button class="primary" type="submit">Continue</button>

@@ -33,6 +33,13 @@ func authDomain() string {
 func projectID() string { return firebaseapp.ProjectID }
 
 type signInView struct {
+	// BasePath is the stage prefix the browser must keep when calling back.
+	//
+	// A root-relative fetch drops it: served at /dev/oauth/authorize, a
+	// fetch("/oauth/complete") resolves to the *prod* stage, which answers 403
+	// "Missing Authentication Token" with no error_description — so the page
+	// showed its generic fallback and nothing ever reached the dev lambda.
+	BasePath  string
 	RequestID string
 	// DeviceCode is set instead of RequestID when this page is approving a
 	// device flow. The page posts whichever one it was given.
@@ -48,6 +55,10 @@ type signInView struct {
 var signInTmpl = template.Must(template.New("signin").Parse(signInHTML))
 
 func renderSignIn(c *gin.Context, v signInView) {
+	// Centrally, not at each call site: a page added later must not be able
+	// to forget it and silently post to the wrong stage.
+	v.BasePath = StagePathPrefix()
+
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	// This page carries a sign-in in flight; a cache anywhere would be a copy
 	// of it. Framing is refused for the usual clickjacking reason.
@@ -160,6 +171,7 @@ import {
   signInWithEmailAndPassword, setPersistence, browserSessionPersistence,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 
+const BASE = {{.BasePath}};
 const REQUEST_ID = {{.RequestID}};
 const DEVICE_CODE = {{.DeviceCode}};
 const HINT = {{.Provider}};
@@ -204,7 +216,7 @@ const FRIENDLY = {
 async function finish(user) {
   working();
   const idToken = await user.getIdToken();
-  const res = await fetch("/oauth/complete", {
+  const res = await fetch(BASE + "/oauth/complete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ request_id: REQUEST_ID, device_code: DEVICE_CODE, id_token: idToken }),
@@ -251,8 +263,14 @@ async function social(providerName, { gesture }) {
 }
 
 // Coming back from a redirect sign-in, before anything else draws.
+// Read once, into a constant. The block below consumed the flag and then the
+// auto-trigger at the foot of this module re-read it, found it gone, and
+// started another redirect — a loop that only shows up against a real
+// provider, as three identical /oauth/authorize hits 8 seconds apart.
+const RETURNING = !!sessionStorage.getItem("hf-redirecting");
+
 try {
-  if (sessionStorage.getItem("hf-redirecting")) {
+  if (RETURNING) {
     sessionStorage.removeItem("hf-redirecting");
     working();
     const result = await getRedirectResult(auth);
@@ -292,7 +310,7 @@ el("email-form").addEventListener("submit", async (ev) => {
 // The desktop app says which button the person pressed, so the browser opens
 // straight into that provider rather than asking twice. No gesture here, so
 // this goes by redirect rather than popup.
-if (!sessionStorage.getItem("hf-redirecting")) {
+if (!RETURNING) {
   if (HINT === "google" || HINT === "apple") social(HINT, { gesture: false });
   else if (HINT === "email") el("email-toggle").click();
 }

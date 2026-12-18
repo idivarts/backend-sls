@@ -183,3 +183,51 @@ func TestStagePathPrefixMatchesWhatTheProxyStrips(t *testing.T) {
 		t.Fatalf("expected no prefix on prod, got %q", StagePathPrefix())
 	}
 }
+
+// The browser must keep the stage prefix on every call back to us.
+//
+// This is the failure that reaches production-shaped environments and not
+// local ones: served at /dev/oauth/authorize, a root-relative
+// fetch("/oauth/complete") resolves to the *prod* stage, which answers
+// 403 "Missing Authentication Token" with no error_description — so the page
+// falls back to its generic message and nothing ever arrives in the dev
+// lambda's logs. It cost a sign-in that looked broken for no visible reason.
+func TestSignInPageKeepsTheStagePrefixOnItsCallback(t *testing.T) {
+	t.Setenv("STAGE", "dev")
+	if got := StagePathPrefix(); got != "/dev" {
+		t.Fatalf("StagePathPrefix() = %q on the dev stage, want /dev", got)
+	}
+	if strings.Contains(signInHTML, `fetch("/oauth/complete"`) {
+		t.Error("the sign-in page fetches a root-relative /oauth/complete, which drops the stage prefix")
+	}
+	if !strings.Contains(signInHTML, `fetch(BASE + "/oauth/complete"`) {
+		t.Error("the sign-in page should call BASE + /oauth/complete so the stage prefix survives")
+	}
+	if !strings.Contains(signInHTML, "const BASE =") {
+		t.Error("BASE is used but never declared in the page")
+	}
+	if strings.Contains(devicePromptHTML, `action="/oauth/device"`) {
+		t.Error("the device form posts to a root-relative path, which drops the stage prefix")
+	}
+	if !strings.Contains(devicePromptHTML, "__BASE__/oauth/device") {
+		t.Error("the device form should carry the stage prefix placeholder")
+	}
+}
+
+// Coming back from a provider must not start another round trip.
+//
+// The flag that marks the return was read twice: the handler consumed it, and
+// then the auto-start at the foot of the module read it again, found it gone,
+// and redirected afresh. Against a real provider that is an endless loop —
+// seen as three identical /oauth/authorize hits, same state, 8 seconds apart.
+func TestReturningFromARedirectDoesNotStartAnother(t *testing.T) {
+	if !strings.Contains(signInHTML, "const RETURNING =") {
+		t.Fatal("the page should latch the redirect-return flag once, into a constant")
+	}
+	if strings.Contains(signInHTML, `if (!sessionStorage.getItem("hf-redirecting"))`) {
+		t.Error("the auto-start re-reads a flag the handler above already consumed, so it loops")
+	}
+	if !strings.Contains(signInHTML, "if (!RETURNING) {") {
+		t.Error("the auto-start should be guarded by the latched constant")
+	}
+}
