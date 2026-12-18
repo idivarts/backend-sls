@@ -101,22 +101,4 @@ func RegisterRoutes(engine *gin.Engine) {
 	// the Phase 9a path. One resolver, one ledger, one credit limit.
 	g.GET(base+"/:designId/assets", ListDesignAssets)
 	g.POST(base+"/:designId/media", PlaceDesignMedia)
-
-	// The project directory itself — the manifest, and one file at a time.
-	//
-	// For the studio-server adapter, which is a Node service holding no
-	// Firestore client and no bucket credentials: everything it knows about
-	// a brand's film it learns here, under the same manager session and the
-	// same calendar privilege as every other read in this group. See
-	// project_files.go.
-	//
-	// Not covered by /assets, which answers the media panel and so lists
-	// only files with an assetKind — never the HTML the film is made of.
-	g.GET(base+"/:designId/project", ListDesignProjectFiles)
-	g.GET(base+"/:designId/project/file", GetDesignProjectFile)
-
-	// The write half: an edited composition becomes the next revision,
-	// through the same commit helper the inspector and the AI edit use.
-	// EDITOR privilege, where the two reads above are VIEW.
-	g.PUT(base+"/:designId/project/document", PutDesignProjectDocument)
 }
