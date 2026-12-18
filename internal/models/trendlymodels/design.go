@@ -325,6 +325,28 @@ type Design struct {
 	PreviewFrames   []PreviewFrame `json:"previewFrames,omitempty" firestore:"previewFrames,omitempty"`
 	PreviewedAt     int64          `json:"previewedAt,omitempty" firestore:"previewedAt,omitempty"`
 
+	// CheckWarnings is what Hyperframes' gate said about a film it did NOT
+	// refuse, and CheckedPrefix is the revision those sentences describe.
+	//
+	// The gate raises errors and warnings. An error stops the render and is
+	// written as RenderError, so the user reads it. The warnings were only
+	// ever logged — so "the avatar clip is 4.08s in a 6s slot", which means
+	// the last two seconds of a talking head are a frozen frame, reached
+	// CloudWatch and not the person who would have fixed it.
+	//
+	// ⚠️ CheckedPrefix is load-bearing, not provenance. These sentences
+	// describe ONE revision, every edit allocates a new one (design_revision.go),
+	// and the gate has not run on it yet — so the app shows them only while
+	// this equals ProjectPrefix. It also separates "checked, nothing to say"
+	// (equal, no warnings) from "never checked" (empty, or another revision's),
+	// which a timestamp could not tell apart across an edit.
+	//
+	// Written by the render worker on BOTH success paths: the preview runs the
+	// same gate on the same revision, and its warnings arrive before the user
+	// has paid for anything.
+	CheckWarnings []string `json:"checkWarnings,omitempty" firestore:"checkWarnings,omitempty"`
+	CheckedPrefix string   `json:"checkedPrefix,omitempty" firestore:"checkedPrefix,omitempty"`
+
 	// Score is the judged quality of the film, as the shared rubric produces
 	// it. Written by the scorer, read by the app; opaque here on purpose, so
 	// this package does not depend on the AI package that owns the shape.

@@ -298,6 +298,50 @@ export async function markDesignV3Failed(brandId: string, designId: string, reas
     );
 }
 
+/**
+ * What the gate said about a film it did NOT refuse.
+ *
+ * ── Why this is written at all ─────────────────────────────────────────────
+ * Hyperframes' `check` raises errors and warnings. The errors stop the render
+ * and are written as `renderError`, so the user reads them. The warnings were
+ * only ever console.logged — so "the avatar clip is 4.08s in a 6s slot", which
+ * means the last two seconds of a talking head are a frozen frame, reached
+ * CloudWatch and not the person who would have fixed it.
+ *
+ * A render that passed the gate is still a render somebody has to look at.
+ *
+ * ── Why the prefix is stored beside them ───────────────────────────────────
+ * These sentences describe ONE revision of the project. Every edit allocates a
+ * new revision with a new prefix (design_revision.go), and the gate has not
+ * run on it yet — so without recording which revision was checked, the app
+ * would show advice about a film that has since been rewritten, with no way to
+ * tell that from advice about the film on screen.
+ *
+ * It also distinguishes the two answers that matter: "checked, nothing to say"
+ * (prefix matches, no warnings) from "never checked" (no prefix, or another
+ * revision's). A timestamp could not tell those apart across an edit.
+ *
+ * An empty list DELETES the field rather than storing `[]`, so a film that was
+ * cleaned up stops carrying the last run's notes.
+ */
+export async function setDesignV3CheckWarnings(
+    brandId: string,
+    designId: string,
+    projectPrefix: string,
+    warnings: string[]
+): Promise<void> {
+    // A revision we cannot name is one the app cannot check for staleness, so
+    // writing the warnings without it would be worse than not writing them.
+    if (!projectPrefix) return;
+    await designRef(brandId, designId).set(
+        {
+            checkedPrefix: projectPrefix,
+            checkWarnings: warnings.length > 0 ? warnings : FieldValue.delete(),
+        },
+        { merge: true }
+    );
+}
+
 export async function setDesignV3Result(
     brandId: string,
     designId: string,
