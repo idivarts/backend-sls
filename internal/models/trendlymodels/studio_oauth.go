@@ -29,6 +29,12 @@ const (
 	oauthRequestsCollection = "oauthRequests"
 	oauthCodesCollection    = "oauthCodes"
 	oauthDeviceCollection   = "oauthDeviceCodes"
+	// Separate from the device codes themselves. Sharing one collection made
+	// a pointer reachable through every API that takes a device code — never
+	// exploitable, since a pointer carries no approvedUid the real flow
+	// reads, but one id space addressable through another's API is not a
+	// thing to leave in auth code.
+	oauthUserCodeCollection = "oauthUserCodes"
 )
 
 // ErrOAuthNotFound is returned instead of the raw Firestore error so callers
@@ -220,7 +226,7 @@ func GetOAuthDeviceCode(ctx context.Context, deviceCode string) (*OAuthDeviceCod
 // again so that no query — and so no index — is needed. The pointer expires
 // with the device code it names.
 func FindOAuthDeviceCodeByUserCode(ctx context.Context, userCode string) (string, error) {
-	snap, err := firestoredb.Client.Collection(oauthDeviceCollection).Doc("usercode_" + userCode).Get(ctx)
+	snap, err := firestoredb.Client.Collection(oauthUserCodeCollection).Doc(userCode).Get(ctx)
 	if err != nil {
 		if notFound(err) {
 			return "", ErrOAuthNotFound
@@ -235,7 +241,7 @@ func FindOAuthDeviceCodeByUserCode(ctx context.Context, userCode string) (string
 }
 
 func InsertOAuthUserCodePointer(ctx context.Context, userCode, deviceCode string, expiresAt int64) error {
-	_, err := firestoredb.Client.Collection(oauthDeviceCollection).Doc("usercode_"+userCode).Set(ctx, map[string]interface{}{
+	_, err := firestoredb.Client.Collection(oauthUserCodeCollection).Doc(userCode).Set(ctx, map[string]interface{}{
 		"deviceCode": deviceCode,
 		"expiresAt":  expiresAt,
 	})

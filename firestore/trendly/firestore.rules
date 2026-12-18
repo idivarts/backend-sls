@@ -98,6 +98,9 @@ service cloud.firestore {
     match /oauthDeviceCodes/{deviceCode} {
       allow read, write: if false;
     }
+    match /oauthUserCodes/{userCode} {
+      allow read, write: if false;
+    }
 
     // ── Music library (shared soundtrack catalog) ─────────────────────────
     // musicLibrary/{trackId}. Curated, commercially-licensed tracks generated

@@ -155,7 +155,8 @@ const signInHTML = `<!doctype html>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import {
-  getAuth, signInWithPopup, GoogleAuthProvider, OAuthProvider,
+  getAuth, signInWithPopup, signInWithRedirect, getRedirectResult,
+  GoogleAuthProvider, OAuthProvider,
   signInWithEmailAndPassword, setPersistence, browserSessionPersistence,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 
@@ -221,13 +222,27 @@ async function finish(user) {
   window.location.replace(body.redirect_to);
 }
 
-async function social(providerName) {
+function providerFor(name) {
+  const provider = name === "google" ? new GoogleAuthProvider() : new OAuthProvider("apple.com");
+  if (name === "google") provider.setCustomParameters({ prompt: "select_account" });
+  return provider;
+}
+
+// A popup needs a user gesture behind it or the browser blocks it. A click on
+// one of the buttons below is one; the automatic start from a provider hint is
+// not — and that is the common path, since the desktop app sends a hint for
+// whichever of its three buttons was pressed. So the hint navigates instead.
+async function social(providerName, { gesture }) {
   try {
     working();
-    const provider = providerName === "google"
-      ? new GoogleAuthProvider()
-      : new OAuthProvider("apple.com");
-    if (providerName === "google") provider.setCustomParameters({ prompt: "select_account" });
+    const provider = providerFor(providerName);
+    if (!gesture) {
+      // Session persistence does not survive the round trip to the provider,
+      // so this one case has to keep the result long enough to come back.
+      sessionStorage.setItem("hf-redirecting", "1");
+      await signInWithRedirect(auth, provider);
+      return; // the page unloads here
+    }
     const cred = await signInWithPopup(auth, provider);
     await finish(cred.user);
   } catch (e) {
@@ -235,8 +250,24 @@ async function social(providerName) {
   }
 }
 
-el("google").addEventListener("click", () => social("google"));
-el("apple").addEventListener("click", () => social("apple"));
+// Coming back from a redirect sign-in, before anything else draws.
+try {
+  if (sessionStorage.getItem("hf-redirecting")) {
+    sessionStorage.removeItem("hf-redirecting");
+    working();
+    const result = await getRedirectResult(auth);
+    if (result?.user) {
+      await finish(result.user);
+    } else {
+      showErr("That sign-in did not complete. Please try again.");
+    }
+  }
+} catch (e) {
+  showErr(FRIENDLY[e?.code] || e?.message || "Sign-in failed.");
+}
+
+el("google").addEventListener("click", () => social("google", { gesture: true }));
+el("apple").addEventListener("click", () => social("apple", { gesture: true }));
 el("email-toggle").addEventListener("click", () => {
   el("picker").style.display = "none";
   el("email-form").style.display = "";
@@ -259,8 +290,11 @@ el("email-form").addEventListener("submit", async (ev) => {
 });
 
 // The desktop app says which button the person pressed, so the browser opens
-// straight into that provider rather than asking twice.
-if (HINT === "google" || HINT === "apple") social(HINT);
-else if (HINT === "email") el("email-toggle").click();
+// straight into that provider rather than asking twice. No gesture here, so
+// this goes by redirect rather than popup.
+if (!sessionStorage.getItem("hf-redirecting")) {
+  if (HINT === "google" || HINT === "apple") social(HINT, { gesture: false });
+  else if (HINT === "email") el("email-toggle").click();
+}
 </script>
 </body></html>`

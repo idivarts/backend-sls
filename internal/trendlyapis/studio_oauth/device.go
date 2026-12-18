@@ -2,6 +2,8 @@ package studio_oauth
 
 import (
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -144,16 +146,26 @@ func DeviceDone(c *gin.Context) {
 		"You can close this tab and return to the app that showed you the code.")
 }
 
-// publicBaseURL rebuilds the address this request arrived on, so the links the
-// device flow hands out point back at the same stage that issued them.
+// publicBaseURL is the address a browser must use to reach us.
 //
-// Two things make this more than string concatenation. API Gateway terminates
-// TLS, so the request always looks like plain http here and the scheme has to
-// come from the forwarded header. And the dev stage is served under a /dev
+// From configuration first, and only from the request as a fallback. The
+// request's Host is whatever header the caller sent: API Gateway normally
+// pins it, but this function's entire output is a link a person is told to
+// open, so it should not rest on that. SELF_BASE_URL is already a
+// provider-level variable for exactly this.
+//
+// The /dev suffix is not decoration. The dev stage is served under a /dev
 // base path that the proxy strips before Gin sees it (StartLambda's
-// StripBasePath) — so the path Gin knows is not the path a browser must use,
-// and a link built from the request alone would 404 on dev and only on dev.
+// StripBasePath), so the path Gin knows is not the path a browser must use,
+// and a link built from the request alone 404s on dev and only on dev.
 func publicBaseURL(c *gin.Context) string {
+	if base := strings.TrimRight(os.Getenv("SELF_BASE_URL"), "/"); base != "" {
+		return base + StagePathPrefix()
+	}
+
+	// Local development, where SELF_BASE_URL is unset. API Gateway terminates
+	// TLS, so a deployed request always looks like plain http here and the
+	// scheme has to come from the forwarded header.
 	scheme := c.GetHeader("X-Forwarded-Proto")
 	if scheme == "" {
 		if c.Request.TLS != nil {

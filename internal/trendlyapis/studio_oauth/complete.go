@@ -45,7 +45,12 @@ func Complete(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	token, err := fauth.Client.VerifyIDToken(ctx, body.IDToken)
+	// AndCheckRevoked, not the plain verify. This is the one endpoint that
+	// turns a short-lived token into a fresh long-lived session, so a token
+	// minted before the account signed out everywhere must not pass here —
+	// otherwise /oauth/revoke promises a guarantee this path quietly breaks
+	// for the rest of that token's hour. Costs one lookup per sign-in.
+	token, err := fauth.Client.VerifyIDTokenAndCheckRevoked(ctx, body.IDToken)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"error":             "invalid_grant",
