@@ -16,6 +16,8 @@ import {
     vendorGsap,
     decideGate,
     isAdvisoryFinding,
+    surfacedWarnings,
+    MAX_SURFACED_WARNINGS,
 } from "./hyperframes";
 
 async function project(indexHtml: string): Promise<string> {
@@ -604,4 +606,55 @@ test("isAdvisoryFinding keys off the code, not the wording", () => {
     assert.equal(isAdvisoryFinding(contrastError), true);
     assert.equal(isAdvisoryFinding(realError), false);
     assert.equal(isAdvisoryFinding({ severity: "error", message: "contrast is bad" }), false);
+});
+
+// ── surfacedWarnings ──────────────────────────────────────────────────────
+
+test("surfacedWarnings keeps the checker's order", () => {
+    assert.deepEqual(surfacedWarnings(["first", "second", "third"]), [
+        "first",
+        "second",
+        "third",
+    ]);
+});
+
+test("surfacedWarnings collapses the same sentence reported twice", () => {
+    // Two scenes each wanting a subcomposition produce one sentence twice,
+    // with nothing in it to tell them apart.
+    assert.deepEqual(
+        surfacedWarnings([
+            "This structure needs a subcomposition.",
+            "This structure needs a subcomposition.",
+        ]),
+        ["This structure needs a subcomposition."]
+    );
+});
+
+test("surfacedWarnings keeps two readings that differ, however slightly", () => {
+    assert.equal(
+        surfacedWarnings([
+            "Contrast is 2.94:1; WCAG AA requires 3:1.",
+            "Contrast is 1.33:1; WCAG AA requires 3:1.",
+        ]).length,
+        2
+    );
+});
+
+test("surfacedWarnings drops blank lines rather than rendering an empty row", () => {
+    assert.deepEqual(surfacedWarnings(["", "   ", "real"]), ["real"]);
+});
+
+test("surfacedWarnings trims, so one sentence spaced two ways is one line", () => {
+    assert.deepEqual(surfacedWarnings(["  same  ", "same"]), ["same"]);
+});
+
+test("surfacedWarnings caps the list, so one bad film cannot bloat every poll", () => {
+    const many = Array.from({ length: 40 }, (_, i) => `warning ${i}`);
+    const out = surfacedWarnings(many);
+    assert.equal(out.length, MAX_SURFACED_WARNINGS);
+    assert.equal(out[0], "warning 0");
+});
+
+test("surfacedWarnings says nothing about a film with nothing wrong with it", () => {
+    assert.deepEqual(surfacedWarnings([]), []);
 });

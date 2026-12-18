@@ -32,6 +32,7 @@ import {
     markDesignV3Started,
     markDesignV3PreviewFailed,
     markDesignV3PreviewIncomplete,
+    setDesignV3CheckWarnings,
     setDesignV3PreviewFrames,
     setDesignV3PreviewProgress,
     setDesignV3Progress,
@@ -43,7 +44,7 @@ import {
 import { renderFailed, renderSucceeded } from "./metrics";
 import { makeThumbnail } from "./thumbnail";
 import { previewDesignV3, renderDesignV3 } from "./design-v3";
-import { describeFinding } from "./hyperframes";
+import { describeFinding, surfacedWarnings } from "./hyperframes";
 import type { RenderJob, RenderTarget } from "./types";
 import { compositionFromDesign, measureComposition } from "../../../shared-libs/design/composition-runtime";
 import {
@@ -288,6 +289,16 @@ async function runHyperframesDesignJob(job: RenderJob): Promise<void> {
             designId
         );
 
+        // Before the result, so the film never appears finished with its
+        // notes still missing. `renderUrl` is what the app reads as "there is
+        // a film to look at", and the moment it lands the user is looking.
+        await setDesignV3CheckWarnings(
+            job.brandId,
+            designId,
+            design.projectPrefix,
+            surfacedWarnings(result.warnings)
+        );
+
         // The content id comes off the DESIGN, never off the job: a job is a
         // request to render, and the link between a design and a post can
         // change between queuing one and running it.
@@ -383,6 +394,16 @@ async function runHyperframesPreviewJob(job: RenderJob): Promise<void> {
                 }
             ),
             designId
+        );
+
+        // The preview runs the SAME gate as the render, on the same revision,
+        // so its warnings are the same warnings — and they arrive before the
+        // user has paid for anything, which is when they are worth most.
+        await setDesignV3CheckWarnings(
+            job.brandId,
+            designId,
+            design.projectPrefix,
+            surfacedWarnings(result.warnings)
         );
 
         await setDesignV3PreviewFrames(job.brandId, designId, result.frames);

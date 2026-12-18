@@ -624,6 +624,48 @@ function collectFindings(node: unknown, out: CheckFinding[]): void {
 }
 
 /**
+ * How many warning lines are worth putting on the design document.
+ *
+ * A film with thirty notes about it is a film nobody reads the notes on, and
+ * the document is read by the app on every poll — an unbounded list would grow
+ * the payload of a screen that refetches every five seconds.
+ */
+export const MAX_SURFACED_WARNINGS = 12;
+
+/**
+ * The gate's warnings, as they should reach a person.
+ *
+ * ── Why identical lines are collapsed ──────────────────────────────────────
+ * The checker reports per occurrence, so a film with two scenes that each want
+ * a subcomposition produces the SAME sentence twice. Shown twice it reads as a
+ * rendering bug rather than as two findings, and the sentence carries nothing
+ * that tells them apart — no selector, no time — so there is no second line to
+ * write. Findings that differ in any way, two contrast readings at different
+ * ratios among them, keep their own line.
+ *
+ * Order is the checker's own. It ranks them, and re-sorting here would put a
+ * note about a font above a voiceover that will not play.
+ *
+ * It takes the sentences rather than the findings, because the list that
+ * reaches a person is the gate's warnings MERGED with the worker's own (a
+ * project file that could not be read, say) — and a duplicate is as unhelpful
+ * whichever of the two produced it.
+ */
+export function surfacedWarnings(messages: string[]): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of messages) {
+        const message = raw?.trim();
+        if (!message) continue;
+        if (seen.has(message)) continue;
+        seen.add(message);
+        out.push(message);
+        if (out.length === MAX_SURFACED_WARNINGS) break;
+    }
+    return out;
+}
+
+/**
  * Turn the gate's findings into a verdict. Pure, so it can be tested without
  * a browser; `checkProject` is the only caller.
  */
