@@ -10,6 +10,7 @@ import (
 	"github.com/idivarts/backend-sls/internal/trendlyapis/publishing"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/sharing"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/social_connect"
+	"github.com/idivarts/backend-sls/internal/trendlyapis/studio_oauth"
 	apihandler "github.com/idivarts/backend-sls/pkg/api_handler"
 )
 
@@ -33,6 +34,7 @@ func handleManagerAPIs() {
 	// Firestore directly; the desktop app has no Firebase client, so it needs
 	// the same answer over HTTP.
 	managerApisV1.GET("/managers/me/brands", trendlyapis.ListMyBrands)
+	managerApisV1.POST("/managers/me/web-session", studio_oauth.WebSession)
 
 	managerApisV1.POST("/brands/members", trendlyapis.CreateBrandMember)
 	managerApisV1.POST("/brands/create", trendlyapis.CreateBrand)
