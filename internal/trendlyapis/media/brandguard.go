@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/idivarts/backend-sls/internal/middlewares"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 )
 
@@ -24,7 +25,7 @@ import (
 // question the ai package asks, through the model that owns that collection.
 func guardBrand(c *gin.Context) (brandID string, ok bool) {
 	brandID = c.Param("brandId")
-	managerID := c.GetString("firebaseUID")
+	managerID, _ := middlewares.GetUserId(c)
 	if brandID == "" || managerID == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthenticated"})
 		return "", false
