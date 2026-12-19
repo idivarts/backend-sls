@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 	"github.com/idivarts/backend-sls/pkg/openrouter"
@@ -142,6 +143,30 @@ func handleStudioTurnWS(req WSRequest) {
 		return
 	}
 
+	// ── Persisting the thread ───────────────────────────────────────────────
+	//
+	// Only on the first step of a turn, and only the final reply at the end.
+	// A step that comes back with tool calls is the middle of one exchange,
+	// not a message anybody should read later.
+	//
+	// This has to happen HERE even though the renderer drives the loop:
+	// Firestore's rules make ai_conversations unwritable from a client
+	// (`write: if false`), which is what lets the brand app and the desktop
+	// trust the same thread. Without it the chat works for exactly one
+	// exchange and then has no memory — the panel waits for a message that
+	// never arrives, and the next turn sends the model an empty history.
+	firstStep := isFirstStep(in.Messages)
+	if firstStep {
+		if last := lastUserMessage(in.Messages); last != "" {
+			if _, err := openrouter.AppendMessage(ctx, conv.ID, trendlymodels.AIMessage{
+				Role: "user", Content: last, UserID: conv.UserID, BrandID: conv.BrandID,
+				Timestamp: time.Now().UnixMilli(),
+			}); err != nil {
+				log.Printf("ai studio: could not save the user message: %v", err)
+			}
+		}
+	}
+
 	messages := studioMessages(brand, conv, in)
 	tools, err := studioTools(in.Tools)
 	if err != nil {
@@ -185,6 +210,23 @@ func handleStudioTurnWS(req WSRequest) {
 		return
 	}
 
+	// A step with no tool calls is the end of the exchange, so this is the
+	// reply worth keeping. A step WITH tool calls is the middle of one and is
+	// deliberately not written: a thread full of "calling studio_inspect" is
+	// not a conversation anyone wants to reread.
+	if len(calls) == 0 && strings.TrimSpace(text.String()) != "" {
+		if _, err := openrouter.AppendMessage(ctx, conv.ID, trendlymodels.AIMessage{
+			Role: "assistant", Content: text.String(), Model: model,
+			UserID: conv.UserID, BrandID: conv.BrandID,
+			Timestamp: time.Now().UnixMilli(),
+		}); err != nil {
+			log.Printf("ai studio: could not save the reply: %v", err)
+		}
+		if model != conv.CurrentModel {
+			_ = openrouter.UpdateConversationModel(ctx, conv.ID, model)
+		}
+	}
+
 	// One step, answered. `toolCalls` empty means the model is done and the
 	// text is the reply; non-empty means the renderer runs them and sends the
 	// results back as the next step.
@@ -196,6 +238,34 @@ func handleStudioTurnWS(req WSRequest) {
 		"toolCalls":      calls,
 		"usage":          usage,
 	})
+}
+
+// isFirstStep says whether this is the opening step of an exchange.
+//
+// A continuation always ends in a tool result, because that is the only reason
+// the renderer comes back. So the last message being anything else means the
+// user has just typed — which is also true of the very first message in a
+// thread, and that is the case this most needs to get right.
+func isFirstStep(messages []studioMessage) bool {
+	for i := len(messages) - 1; i >= 0; i-- {
+		switch strings.ToLower(strings.TrimSpace(messages[i].Role)) {
+		case "tool", "assistant":
+			return false
+		case "user":
+			return true
+		}
+	}
+	return true
+}
+
+// lastUserMessage is the text the user actually typed this turn.
+func lastUserMessage(messages []studioMessage) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if strings.EqualFold(strings.TrimSpace(messages[i].Role), "user") {
+			return messages[i].Content
+		}
+	}
+	return ""
 }
 
 // studioMessages assembles what the model sees.

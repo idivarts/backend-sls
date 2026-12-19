@@ -117,3 +117,82 @@ func TestStudioMessagesPreservesToolWiring(t *testing.T) {
 		t.Errorf("tool_call_id = %q, want call_7 — the model cannot match the answer to its request without it", msgs[1].ToolCallID)
 	}
 }
+
+// ── What this protects ──────────────────────────────────────────────────────
+// The renderer drives the loop, so the backend sees a turn as a series of
+// steps and has to tell the FIRST one — the user has just typed — from a
+// continuation, which is the renderer coming back with tool results.
+//
+// Getting it wrong is expensive in both directions. Treating every step as
+// first writes the user's message once per tool round, so one question appears
+// four times in the thread. Treating none as first writes nothing at all,
+// which is the bug this whole change exists to fix: the chat works for exactly
+// one exchange and then has no memory.
+func TestIsFirstStep(t *testing.T) {
+	cases := []struct {
+		name string
+		msgs []studioMessage
+		want bool
+	}{
+		{
+			"the very first message in a thread",
+			[]studioMessage{{Role: "user", Content: "make the title bigger"}},
+			true,
+		},
+		{
+			"a new question later in a thread",
+			[]studioMessage{
+				{Role: "user", Content: "first"},
+				{Role: "assistant", Content: "done"},
+				{Role: "user", Content: "now the colour"},
+			},
+			true,
+		},
+		{
+			"the renderer coming back with a tool result",
+			[]studioMessage{
+				{Role: "user", Content: "make the title bigger"},
+				{Role: "assistant", ToolCalls: nil},
+				{Role: "tool", ToolCallID: "call_1", Content: `{"ok":true}`},
+			},
+			false,
+		},
+		{
+			"a step after the model answered without tools",
+			[]studioMessage{
+				{Role: "user", Content: "hi"},
+				{Role: "assistant", Content: "hello"},
+			},
+			false,
+		},
+		{
+			"a client's own system message does not hide the user turn",
+			[]studioMessage{
+				{Role: "system", Content: "local context"},
+				{Role: "user", Content: "make it shorter"},
+			},
+			true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isFirstStep(tc.msgs); got != tc.want {
+				t.Errorf("isFirstStep = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLastUserMessageIsWhatWasJustTyped(t *testing.T) {
+	msgs := []studioMessage{
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "an answer"},
+		{Role: "user", Content: "second question"},
+	}
+	if got := lastUserMessage(msgs); got != "second question" {
+		t.Errorf("lastUserMessage = %q, want the most recent one", got)
+	}
+	if got := lastUserMessage(nil); got != "" {
+		t.Errorf("lastUserMessage(nil) = %q, want empty", got)
+	}
+}
