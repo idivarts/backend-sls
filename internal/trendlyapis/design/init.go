@@ -39,6 +39,13 @@ func RegisterRoutes(engine *gin.Engine) {
 	g.GET(base, ListDesigns)
 	g.GET(base+"/:designId", GetDesign)
 
+	// The brand's Design System, which until now only the backend read.
+	// The brand app edits the Firestore document straight from the client;
+	// Trendly Studio has no Firestore client, so without these it could not
+	// show a Design System at all.
+	g.GET("/brands/:brandId/system", GetBrandDesignSystem)
+	g.PUT("/brands/:brandId/system", PutBrandDesignSystem)
+
 	// Renaming. A PATCH on the design itself, and the ONLY route that
 	// writes a field a person typed — everything else here is written by
 	// the pipeline. Without it every film in the list stayed "Untitled
