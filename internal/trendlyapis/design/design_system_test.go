@@ -122,3 +122,26 @@ func TestTheDesignSystemRoutesAreRegistered(t *testing.T) {
 		}
 	}
 }
+
+// The save goes through the transactional model function, not a read
+// followed by a separate write.
+//
+// A read, a comparison and then a Set passes review and works in testing,
+// because the window between them is small — and it is exactly the window
+// two editors on one document will eventually land in, with no 409 and
+// nothing on screen to show that someone's edits were discarded. This is
+// checked as source rather than behaviour because reproducing the race
+// needs two live Firestore clients.
+func TestTheSaveIsTransactional(t *testing.T) {
+	src, err := os.ReadFile("design_system.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "SaveDesignSystemIfUnchanged") {
+		t.Error("PutBrandDesignSystem no longer uses the transactional save")
+	}
+	if strings.Contains(string(src), "UpsertDesignSystem") {
+		t.Error("PutBrandDesignSystem writes through UpsertDesignSystem, which does not " +
+			"check updatedAt — the conflict guard can be stepped over")
+	}
+}

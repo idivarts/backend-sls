@@ -2,6 +2,7 @@ package trendlymodels
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"cloud.google.com/go/firestore"
@@ -197,6 +198,75 @@ func UpsertDesignSystem(ctx context.Context, brandID string, ds *BrandDesignSyst
 	_, err := designSystemDoc(brandID).Set(ctx, ds)
 	return err
 }
+
+// SaveDesignSystemIfUnchanged replaces the document only while its stored
+// updatedAt still equals base, and does the check and the write in one
+// transaction.
+//
+// Doing it as a read, a comparison and then a Set leaves a window: two saves
+// that both read the same updatedAt both pass the comparison, and the later
+// write silently discards the earlier one — which is the exact outcome the
+// comparison exists to prevent. There are two editors on this document now
+// (the brand app and Trendly Studio), so that window is reachable.
+//
+// Returns the stored document and false when base no longer matches; nil and
+// true when the write went through.
+func SaveDesignSystemIfUnchanged(
+	ctx context.Context, brandID string, ds *BrandDesignSystem, base int64,
+) (*BrandDesignSystem, bool, error) {
+	if brandID == "" || ds == nil {
+		return nil, false, fmt.Errorf("brandID and design system are required")
+	}
+
+	doc := designSystemDoc(brandID)
+	var conflict *BrandDesignSystem
+
+	err := firestoredb.Client.RunTransaction(ctx, func(
+		ctx context.Context, tx *firestore.Transaction,
+	) error {
+		conflict = nil
+
+		var stored int64
+		snap, err := tx.Get(doc)
+		if err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		if err == nil && snap.Exists() {
+			var current BrandDesignSystem
+			if err := snap.DataTo(&current); err != nil {
+				return err
+			}
+			current.ID = snap.Ref.ID
+			stored = current.UpdatedAt
+			if stored != base {
+				conflict = &current
+				return nil
+			}
+		} else if base != 0 {
+			// No document, but the caller thinks it was editing one — it was
+			// deleted underneath them. Same answer as any other mismatch.
+			conflict = nil
+			return errStaleDesignSystem
+		}
+
+		return tx.Set(doc, ds)
+	})
+
+	if errors.Is(err, errStaleDesignSystem) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if conflict != nil {
+		return conflict, false, nil
+	}
+	return nil, true, nil
+}
+
+// errStaleDesignSystem aborts the transaction when the document the caller
+// was editing is gone. It never reaches a caller — it only stops the write.
+var errStaleDesignSystem = errors.New("design system changed")
 
 // UpdateDesignSystemFields applies a partial update to a brand's Design System
 // document. Callers build the []firestore.Update (supports nested FieldPath

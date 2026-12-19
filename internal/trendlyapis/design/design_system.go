@@ -84,25 +84,6 @@ func PutBrandDesignSystem(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
-	current, err := trendlymodels.GetDesignSystem(ctx, brandID)
-	if err != nil {
-		log.Printf("design system read-before-write failed for %s: %v", brandID, err)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design system"})
-		return
-	}
-	var currentUpdatedAt int64
-	if current != nil {
-		currentUpdatedAt = current.UpdatedAt
-	}
-	if currentUpdatedAt != body.BaseUpdatedAt {
-		c.JSON(http.StatusConflict, gin.H{
-			"error":        "the design system changed since you opened it",
-			"designSystem": current,
-		})
-		return
-	}
-
 	ds := body.DesignSystem
 	// The id is the document's name and is always "main"; it is not content,
 	// and writing it back would store it as a field.
@@ -112,9 +93,23 @@ func PutBrandDesignSystem(c *gin.Context) {
 		ds.UpdatedBy = uid
 	}
 
-	if err := trendlymodels.UpsertDesignSystem(ctx, brandID, ds); err != nil {
+	// The check and the write are one transaction. Split into a read, a
+	// comparison and then a write, two saves that interleave both pass the
+	// comparison and the later one silently discards the earlier — the very
+	// thing the comparison is here to stop.
+	conflict, ok, err := trendlymodels.SaveDesignSystemIfUnchanged(
+		c.Request.Context(), brandID, ds, body.BaseUpdatedAt,
+	)
+	if err != nil {
 		log.Printf("design system write failed for %s: %v", brandID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not save the design system"})
+		return
+	}
+	if !ok {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":        "the design system changed since you opened it",
+			"designSystem": conflict,
+		})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"designSystem": ds})
