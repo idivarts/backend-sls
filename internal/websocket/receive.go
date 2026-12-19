@@ -30,6 +30,10 @@ type Envelope struct {
 	Prompt         string                  `json:"prompt,omitempty"`
 	Task           string                  `json:"task,omitempty"`
 	Payload        map[string]any          `json:"payload,omitempty"`
+	// StudioTurn carries one desktop-studio model step: the renderer's
+	// messages and tool schemas. Raw, because it is handed to the AI package
+	// and parsed once there rather than round-tripped through a map.
+	StudioTurn json.RawMessage `json:"studioTurn,omitempty"`
 }
 
 func messageHandler(_ context.Context, event events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
@@ -42,7 +46,7 @@ func messageHandler(_ context.Context, event events.APIGatewayWebsocketProxyRequ
 	}
 
 	switch env.Type {
-	case "message", "stop", "quick_edit", "content_gen", "push_to_calendar":
+	case "message", "stop", "quick_edit", "content_gen", "push_to_calendar", "studio_turn":
 		userID, ok := lookupUserID(connectionID)
 		if !ok {
 			sendError(connectionID, "unauthenticated")

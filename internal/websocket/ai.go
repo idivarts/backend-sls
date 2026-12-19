@@ -23,6 +23,7 @@ func dispatchAI(connectionID, userID string, env Envelope) {
 		Prompt:         env.Prompt,
 		Task:           env.Task,
 		Payload:        env.Payload,
+		StudioTurn:     env.StudioTurn,
 	}
 	ai.HandleWS(req)
 }

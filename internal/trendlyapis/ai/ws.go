@@ -28,6 +28,7 @@ type WSRequest struct {
 	Prompt         string
 	Task           string
 	Payload        map[string]any
+	StudioTurn     json.RawMessage
 }
 
 func HandleWS(req WSRequest) {
@@ -49,6 +50,8 @@ func HandleWS(req WSRequest) {
 		handleContentGenWS(req)
 	case "push_to_calendar":
 		handlePushToCalendarWS(req)
+	case "studio_turn":
+		handleStudioTurnWS(req)
 	default:
 		wsErrorTo(req.ConnectionID, "unknown type: "+req.Type)
 	}

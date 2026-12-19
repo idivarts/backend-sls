@@ -87,7 +87,7 @@ func Finish(ctx context.Context, brandID string, asset *trendlymodels.Asset) err
 // falls back to its compiled-in default, so an unseeded registry transcribes
 // exactly as it did before the registry existed.
 func transcribe(ctx context.Context, url string) ([]trendlymodels.TranscriptWord, string, error) {
-	t, err := elevenlabs.TranscribeURL(url, trendlymodels.EnabledModelID(ctx, "stt"))
+	t, err := elevenlabs.TranscribeURL(url, trendlymodels.EnabledModelIDFor(ctx, "stt", "elevenlabs"))
 	if err != nil {
 		return nil, "", err
 	}

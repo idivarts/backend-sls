@@ -2,11 +2,22 @@
 // the backend itself has to read. The API key comes from HEYGEN_API_KEY and
 // never leaves the backend.
 //
-// Generation (talking photos, lipsync, images, music) is NOT here: it runs in
+// VIDEO generation (talking photos, lipsync, images) is NOT here: it runs in
 // the render worker through Hyperframes' own `media-use`, which keeps the job
-// ledger and enforces the project's credit limit. This package is for the
-// read-only questions the planner and the chat need answered — today, "which
-// voice should this person speak in".
+// ledger and enforces the project's credit limit.
+//
+// SPEECH generation IS here, as of Dec 2026 (tts.go), and so is catalogue
+// search for music and sound effects (sounds.go). Both are here rather than in
+// the render worker for the same reason: they answer a request the app makes
+// directly, metered on the org wallet, where the worker's path is metered on a
+// per-design credit ceiling instead. Keeping them apart is deliberate — the
+// two meters draw on the SAME HeyGen workspace credits and cannot see each
+// other, so putting a user-facing voiceover behind the worker's ceiling would
+// let one film's renders exhaust another's narration.
+//
+// The rest of this package stays what it was: the read-only questions the
+// planner and the chat need answered — "which voice should this person speak
+// in".
 package heygen
 
 import (
