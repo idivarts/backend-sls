@@ -147,6 +147,8 @@ const signInHTML = `<!doctype html>
 
   <div class="err" id="err"></div>
 
+  <p class="sub" id="hint-note" style="display:none">One more step — continue below to finish signing in.</p>
+
   <div id="picker">
     <button id="google" type="button">Continue with Google</button>
     <button id="apple" type="button">Continue with Apple</button>
@@ -240,33 +242,40 @@ function providerFor(name) {
   return provider;
 }
 
-// A popup needs a user gesture behind it or the browser blocks it. A click on
-// one of the buttons below is one; the automatic start from a provider hint is
-// not — and that is the common path, since the desktop app sends a hint for
-// whichever of its three buttons was pressed. So the hint navigates instead.
-async function social(providerName, { gesture }) {
+// Always a popup, always from a click.
+//
+// The hint used to start a redirect automatically, because a popup with no
+// user gesture behind it is blocked. That redirect cannot work here: this page
+// is on be.trendly.now and the Firebase authDomain is
+// trendly-9ab99.firebaseapp.com, and since Chrome partitioned third-party
+// storage, getRedirectResult on a cross-domain return comes back empty. The
+// log showed it exactly — sign in at Google, land back here, "that sign-in did
+// not complete", then click the button and the popup completes in one go.
+//
+// So the hint no longer fires anything. It leads the eye to one button and the
+// person clicks it, which is the gesture the popup needs. One click, and it
+// works, rather than no click and it does not.
+async function social(providerName) {
   try {
     working();
-    const provider = providerFor(providerName);
-    if (!gesture) {
-      // Session persistence does not survive the round trip to the provider,
-      // so this one case has to keep the result long enough to come back.
-      sessionStorage.setItem("hf-redirecting", "1");
-      await signInWithRedirect(auth, provider);
-      return; // the page unloads here
-    }
-    const cred = await signInWithPopup(auth, provider);
+    const cred = await signInWithPopup(auth, providerFor(providerName));
     await finish(cred.user);
   } catch (e) {
+    if (e?.code === "auth/popup-blocked") {
+      // Last resort. It may still fail on the way back for the reason above,
+      // and the message below says what to do when it does.
+      sessionStorage.setItem("hf-redirecting", "1");
+      await signInWithRedirect(auth, providerFor(providerName));
+      return;
+    }
     showErr(FRIENDLY[e?.code] || e?.message || "Sign-in failed.");
   }
 }
 
-// Coming back from a redirect sign-in, before anything else draws.
-// Read once, into a constant. The block below consumed the flag and then the
-// auto-trigger at the foot of this module re-read it, found it gone, and
-// started another redirect — a loop that only shows up against a real
-// provider, as three identical /oauth/authorize hits 8 seconds apart.
+// Coming back from the blocked-popup fallback above. Read once, into a
+// constant: the handler below consumes the flag, and an auto-start that
+// re-read it found it gone and redirected afresh — an endless loop, seen as
+// identical /oauth/authorize hits 8 seconds apart.
 const RETURNING = !!sessionStorage.getItem("hf-redirecting");
 
 try {
@@ -277,15 +286,17 @@ try {
     if (result?.user) {
       await finish(result.user);
     } else {
-      showErr("That sign-in did not complete. Please try again.");
+      // Not "try again": trying the same way again fails the same way. The
+      // button below uses a popup, which does work from this domain.
+      showErr("That sign-in did not finish. Allow pop-ups for this site, then use a button below.");
     }
   }
 } catch (e) {
   showErr(FRIENDLY[e?.code] || e?.message || "Sign-in failed.");
 }
 
-el("google").addEventListener("click", () => social("google", { gesture: true }));
-el("apple").addEventListener("click", () => social("apple", { gesture: true }));
+el("google").addEventListener("click", () => social("google"));
+el("apple").addEventListener("click", () => social("apple"));
 el("email-toggle").addEventListener("click", () => {
   el("picker").style.display = "none";
   el("email-form").style.display = "";
@@ -310,9 +321,19 @@ el("email-form").addEventListener("submit", async (ev) => {
 // The desktop app says which button the person pressed, so the browser opens
 // straight into that provider rather than asking twice. No gesture here, so
 // this goes by redirect rather than popup.
+// The hint leads, it does not act. Opening the email form needs no gesture,
+// so that one still happens by itself; a provider button is moved to the top
+// and made primary, and waits for the click that lets its popup open.
 if (!RETURNING) {
-  if (HINT === "google" || HINT === "apple") social(HINT, { gesture: false });
-  else if (HINT === "email") el("email-toggle").click();
+  if (HINT === "email") {
+    el("email-toggle").click();
+  } else if (HINT === "google" || HINT === "apple") {
+    const button = el(HINT);
+    button.classList.add("primary");
+    el("picker").prepend(button);
+    el("hint-note").style.display = "";
+    button.focus();
+  }
 }
 </script>
 </body></html>`
