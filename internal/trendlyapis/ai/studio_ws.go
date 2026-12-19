@@ -39,8 +39,16 @@ import (
 // seconds. Response streaming needs a Function URL or an ALB and there is
 // neither in front of this. An HTTP proxy could not stream, so the desktop's
 // replies would land in one block where the brand app's arrive word by word.
-// This socket already streams, and `$connect` already authenticates with the
-// Firebase ID token the desktop already holds.
+// This socket already streams, and it already knows who is connected:
+// `$connect` verifies the `?token=` Firebase ID token and records the uid.
+//
+// It does NOT reject on a bad one — the handshake succeeds either way and the
+// connection is simply left with no uid, so the refusal happens at message
+// dispatch, where `lookupUserID` fails and the socket answers
+// `{"type":"error","message":"unauthenticated"}`. Verified against the
+// deployed dev socket. Worth being exact about: reading "$connect
+// authenticates" and concluding an open connection is a trusted one would be
+// the wrong lesson to take from this file.
 
 const (
 	// maxStudioMessages bounds one request's history. API Gateway refuses a
