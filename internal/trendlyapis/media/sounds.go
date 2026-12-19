@@ -25,6 +25,9 @@ import (
 // operations, which is suggestive and not a statement. Worth re-checking
 // against a credit balance before this carries real traffic.
 func SearchSounds(c *gin.Context) {
+	if _, ok := guardBrand(c); !ok {
+		return
+	}
 	query := strings.TrimSpace(c.Query("query"))
 	if query == "" {
 		// The upstream endpoint 400s without one and there is no "list all"
@@ -61,6 +64,11 @@ type saveSoundReq struct {
 	Query string `json:"query" binding:"required"`
 	Type  string `json:"type"`
 	Title string `json:"title"`
+	// Token is the page the sound was found on, from a search response's
+	// nextToken. Without it the lookup below only ever sees the first page,
+	// so anything the user paged to could never be saved — it would 404 with
+	// advice to "search again", which looks at page one again.
+	Token string `json:"token"`
 }
 
 // SaveSound downloads a catalogue track and files it in the brand's library.
@@ -82,10 +90,23 @@ type saveSoundReq struct {
 // result for an hour would be posting back a dead link; re-searching gets a
 // fresh one.
 func SaveSound(c *gin.Context) {
-	brandID := c.Param("brandId")
+	brandID, ok := guardBrand(c)
+	if !ok {
+		return
+	}
 	var req saveSoundReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Gated like every other write here. Saving is not a generation, but it
+	// does fetch bytes, write an S3 object and create two documents — and
+	// leaving the one unmetered path open means an exhausted wallet blocks the
+	// features we charge for and nothing else.
+	orgID, _ := trendlymodels.OrgIDForBrand(brandID)
+	if trendlymodels.TokensExhausted(orgID) {
+		c.JSON(http.StatusPaymentRequired, gin.H{"error": "upgrade_required", "reason": "tokens_exhausted", "task": "sound_library"})
 		return
 	}
 
@@ -98,7 +119,7 @@ func SaveSound(c *gin.Context) {
 	// id it has already seen, so relevance ranking is not the question here,
 	// and the default 0.7 could easily exclude the very track being saved.
 	res, err := heygen.SearchSounds(c.Request.Context(), heygen.SoundSearch{
-		Query: req.Query, Kind: kind, Limit: 50, MinScore: 0.01,
+		Query: req.Query, Kind: kind, Limit: 50, MinScore: 0.01, Token: req.Token,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not look up sound", "detail": err.Error()})
@@ -145,6 +166,13 @@ func SaveSound(c *gin.Context) {
 	if kind == heygen.SoundKindEffects {
 		audioKind = "sfx"
 	}
+
+	// `duration` is nullable upstream — "when known" — and an unknown one
+	// arrives as 0. Recording 0 asserts a zero-length track, which a timeline
+	// will place as an empty clip. Reported separately so the client can say
+	// "length unknown" instead of showing a track that appears to be silent.
+	durMs := int64(found.DurationS * 1000)
+	durationKnown := found.DurationS > 0
 	id, _ := trendlymodels.CreateGeneratedAudio(&trendlymodels.GeneratedAudio{
 		BrandID:    brandID,
 		Kind:       audioKind,
@@ -152,13 +180,13 @@ func SaveSound(c *gin.Context) {
 		Prompt:     req.Query,
 		Title:      title,
 		URL:        url,
-		DurationMs: int64(found.DurationS * 1000),
+		DurationMs: durMs,
 		Status:     "ready",
 	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"id": id, "mediaId": mediaID, "url": url, "kind": audioKind,
-		"durationMs": int64(found.DurationS * 1000), "title": title,
+		"durationMs": durMs, "durationKnown": durationKnown, "title": title,
 		"peakOffsetMs": int64(found.PeakOffsetS * 1000), "placement": found.Placement,
 	})
 }

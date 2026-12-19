@@ -73,7 +73,10 @@ type voiceoverReq struct {
 // GenerateMusic proxies ElevenLabs Music, stores the bytes, records a
 // generatedAudio doc, and meters the org wallet.
 func GenerateMusic(c *gin.Context) {
-	brandID := c.Param("brandId")
+	brandID, ok := guardBrand(c)
+	if !ok {
+		return
+	}
 	var req musicReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -141,6 +144,11 @@ type voiceResult struct {
 	// it does not. HeyGen reports it; ElevenLabs does not.
 	DurationMs int64
 	CostUSD    float64
+	// LanguageApplied reports whether the requested language was actually
+	// honoured. HeyGen's TTS endpoint documents no language parameter — the
+	// voice carries it — so a language asked for on that path is dropped.
+	// Recording it anyway would file a row labelled Hindi that speaks English.
+	LanguageApplied bool
 }
 
 // generateVoice picks a provider from the registry and synthesises the line.
@@ -181,6 +189,8 @@ func generateVoice(ctx context.Context, req voiceoverReq) (*voiceResult, error) 
 			Model:      modelID,
 			DurationMs: audio.DurationMs,
 			CostUSD:    heygen.TTSCostUSD(ctx, hgReq),
+			// Deliberately false: see the field comment.
+			LanguageApplied: false,
 		}, nil
 	}
 
@@ -194,10 +204,11 @@ func generateVoice(ctx context.Context, req voiceoverReq) (*voiceResult, error) 
 		return nil, err
 	}
 	return &voiceResult{
-		Audio:    audio,
-		Provider: "elevenlabs",
-		Model:    modelID,
-		CostUSD:  elevenlabs.TTSCostUSD(req.Text),
+		Audio:           audio,
+		Provider:        "elevenlabs",
+		Model:           modelID,
+		CostUSD:         elevenlabs.TTSCostUSD(req.Text),
+		LanguageApplied: true,
 	}, nil
 }
 
@@ -229,6 +240,22 @@ func pickVoice(row *trendlymodels.MediaModel, requested string) (provider, model
 	return "elevenlabs", ""
 }
 
+// recordedLanguage is the language to FILE against a generated line, which is
+// not always the one that was asked for.
+//
+// A row's language is read back by everything downstream as a fact about the
+// audio — which voice spoke, which subtitles fit — not as a record of a
+// request. HeyGen's TTS endpoint documents no language parameter (the voice
+// carries it), so a language asked for on that path changes nothing about the
+// bytes. Recording it anyway would file a row labelled Hindi that speaks
+// English, and nothing later could tell the difference.
+func recordedLanguage(requested string, applied bool) string {
+	if !applied {
+		return ""
+	}
+	return requested
+}
+
 // VoiceoverDurationMs is the fallback length of a spoken line.
 //
 // ~15 characters a second, in RUNES not bytes, for the same reason the price
@@ -241,7 +268,10 @@ func VoiceoverDurationMs(text string) int64 {
 // GenerateVoiceover synthesises speech, stores the bytes, records the doc and
 // meters the wallet.
 func GenerateVoiceover(c *gin.Context) {
-	brandID := c.Param("brandId")
+	brandID, ok := guardBrand(c)
+	if !ok {
+		return
+	}
 	var req voiceoverReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -286,7 +316,7 @@ func GenerateVoiceover(c *gin.Context) {
 		Provider:   res.Provider,
 		Prompt:     req.Text,
 		VoiceID:    req.VoiceID,
-		Language:   req.Language,
+		Language:   recordedLanguage(req.Language, res.LanguageApplied),
 		URL:        url,
 		DurationMs: durMs,
 		Status:     "ready",
@@ -297,7 +327,14 @@ func GenerateVoiceover(c *gin.Context) {
 	// `mediaId` is the library row the scene's narration points at. The app has
 	// been reading this key since the studio shipped; it was never sent, so
 	// every narration fell back to the generated-audio id.
-	c.JSON(http.StatusOK, gin.H{"id": id, "mediaId": mediaID, "url": url, "kind": "voiceover", "durationMs": durMs, "provider": res.Provider})
+	// languageApplied is surfaced so the picker can tell the user their
+	// language choice was ignored, rather than leaving them to discover it by
+	// listening to the result.
+	c.JSON(http.StatusOK, gin.H{
+		"id": id, "mediaId": mediaID, "url": url, "kind": "voiceover",
+		"durationMs": durMs, "provider": res.Provider,
+		"languageApplied": req.Language == "" || res.LanguageApplied,
+	})
 }
 
 // ListVoices proxies the ElevenLabs voice catalogue for the picker.
@@ -313,7 +350,10 @@ func ListVoices(c *gin.Context) {
 // ListGeneratedAudio returns a brand's generated audio (optionally filtered by
 // ?kind=music|voiceover) for the audio library.
 func ListGeneratedAudio(c *gin.Context) {
-	brandID := c.Param("brandId")
+	brandID, ok := guardBrand(c)
+	if !ok {
+		return
+	}
 	items, err := trendlymodels.ListGeneratedAudio(brandID, c.Query("kind"), 50)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

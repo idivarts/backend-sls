@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 )
 
 // ── What HeyGen charges, and why this asks rather than assumes ──────────────
@@ -40,6 +41,9 @@ const (
 	// existed. Every use of it is logged, so the logs say how often we are
 	// pricing blind.
 	FallbackTTSUSDPerRune = 0.00022
+
+	// estimateTimeout bounds what pricing may add to a request. See Estimate.
+	estimateTimeout = 3 * time.Second
 )
 
 // CostEstimate is what the estimate endpoint answers.
@@ -93,7 +97,13 @@ func Estimate(ctx context.Context, opType string, body any) (*CostEstimate, erro
 	req.Header.Set("x-api-key", key)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	// Its own short deadline. This call runs AFTER the audio is generated and
+	// downloaded, on the path of a request that has already succeeded — so a
+	// degraded pricing endpoint must cost the user a moment, not the twenty
+	// seconds the shared client would allow before falling back anyway.
+	ctxTimeout, cancel := context.WithTimeout(ctx, estimateTimeout)
+	defer cancel()
+	resp, err := httpClient.Do(req.WithContext(ctxTimeout))
 	if err != nil {
 		return nil, fmt.Errorf("heygen estimate: %w", err)
 	}

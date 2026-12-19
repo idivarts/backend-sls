@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Audio is generated speech, already downloaded.
@@ -30,6 +31,9 @@ const (
 	TTSTurboFree  = "heygen-voice-1-turbo-free"
 	maxTTSRunes   = 10000
 	maxAudioBytes = 64 << 20 // 64 MiB: far above any plausible voiceover
+
+	// ttsTimeout covers synthesis of a full-length script. See ttsHTTPClient.
+	ttsTimeout = 120 * time.Second
 )
 
 // TTSRequest is one line of speech.
@@ -41,6 +45,18 @@ type TTSRequest struct {
 	// Speed is 0.5..1.5; 0 means leave it alone.
 	Speed float64
 }
+
+// ttsHTTPClient is the generation client, and it is deliberately NOT the
+// package's shared one.
+//
+// httpClient allows 20 seconds, which suits the catalogue reads it was written
+// for. This endpoint is different: it SYNTHESISES before it replies, and it
+// accepts up to 10,000 characters. A long script can take longer than twenty
+// seconds, and the failure is expensive in both directions — the user sees
+// "generation failed" and retries, while HeyGen has already done and billed the
+// work. Retrying repeats the charge and fails identically, so long scripts
+// would be permanently unusable rather than merely slow.
+var ttsHTTPClient = &http.Client{Timeout: ttsTimeout}
 
 type ttsResponse struct {
 	Data struct {
@@ -101,7 +117,7 @@ func GenerateVoiceover(ctx context.Context, req TTSRequest) (*Audio, error) {
 	httpReq.Header.Set("x-api-key", key)
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(httpReq)
+	resp, err := ttsHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("heygen tts: %w", err)
 	}

@@ -32,11 +32,12 @@ func ttsServer(t *testing.T, audio []byte, contentType string, duration float64)
 	tr := audioClient.Transport.(*http.Transport)
 	oldTLS := tr.TLSClientConfig
 	tr.TLSClientConfig = testTLS
-	oldClient := httpClient
+	oldClient, oldTTS := httpClient, ttsHTTPClient
 	httpClient = srv.Client()
+	ttsHTTPClient = srv.Client()
 	t.Cleanup(func() {
 		tr.TLSClientConfig = oldTLS
-		httpClient = oldClient
+		httpClient, ttsHTTPClient = oldClient, oldTTS
 	})
 
 	mux.HandleFunc("/v3/models/audio/tts", func(w http.ResponseWriter, r *http.Request) {
