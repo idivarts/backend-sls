@@ -423,6 +423,11 @@ functions:
   trendly_v2_apis:
     handler: functions/trendly_v2/main.go
     environment:
+      # Needed by /api/v2/managers/me/web-session, which mints the custom
+      # token that signs the desktop app's embedded brand-app pages in.
+      # Per-function, not provider-wide: setting it on insta_apis alone
+      # left this function without it, and the endpoint would 503.
+      FIREBASE_WEB_API_KEY: ${env:FIREBASE_WEB_API_KEY, ''}
       # Scheduled content publishing — drives the delayed-publish state machine.
       DELAY_STATE_FUNCTION:
         Fn::GetAtt:
