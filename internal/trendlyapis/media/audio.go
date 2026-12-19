@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 	"github.com/idivarts/backend-sls/pkg/elevenlabs"
+	"github.com/idivarts/backend-sls/pkg/heygen"
 	"github.com/idivarts/backend-sls/pkg/mediastore"
 )
 
@@ -85,11 +86,15 @@ func GenerateMusic(c *gin.Context) {
 	}
 
 	lengthMs := ClampMusicMs(req.LengthMs)
+	// Read ONCE. The registry is cached with a one-minute TTL, so reading it
+	// again for the origin stamp could cross a refresh and file the track
+	// against a different model than the one that actually made it.
+	musicModel := trendlymodels.EnabledModelIDFor(c.Request.Context(), "music", "elevenlabs")
 	audio, err := elevenlabs.GenerateMusic(elevenlabs.MusicRequest{
 		Prompt:            req.Prompt,
 		LengthMs:          lengthMs,
 		ForceInstrumental: req.Instrumental,
-		ModelID:           trendlymodels.EnabledModelID(c.Request.Context(), "music"),
+		ModelID:           musicModel,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "audio generation failed", "detail": err.Error()})
@@ -99,7 +104,7 @@ func GenerateMusic(c *gin.Context) {
 	mediaID, url, err := UploadAudioMedia(c.Request.Context(), audio, brandID, &trendlymodels.AssetOrigin{
 		Kind:     trendlymodels.AssetOriginGenerated,
 		Provider: "elevenlabs",
-		Model:    trendlymodels.EnabledModelID(c.Request.Context(), "music"),
+		Model:    musicModel,
 		Prompt:   req.Prompt,
 	})
 	if err != nil {
@@ -127,8 +132,114 @@ func GenerateMusic(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"id": id, "mediaId": mediaID, "url": url, "kind": "music", "durationMs": lengthMs, "title": strings.TrimSpace(req.Title)})
 }
 
-// GenerateVoiceover proxies ElevenLabs TTS, stores the bytes, records the doc
-// and meters the wallet.
+// voiceResult is one generated line, whoever produced it.
+type voiceResult struct {
+	Audio    *elevenlabs.Audio
+	Provider string
+	Model    string
+	// DurationMs is the real length when the provider reports one, and 0 when
+	// it does not. HeyGen reports it; ElevenLabs does not.
+	DurationMs int64
+	CostUSD    float64
+}
+
+// generateVoice picks a provider from the registry and synthesises the line.
+//
+// ── How the provider is chosen, and why there is no env flag ────────────────
+// The enabled `voice` row in the mediaModels registry decides. That row is the
+// flag: flipping a brand's voice provider is a Firestore write, takes effect on
+// the next cache read, and needs no deploy — which is the property we wanted
+// from a flag in the first place. An env var would have needed a release to
+// turn off a provider that had started failing.
+//
+// A row whose provider we do not speak falls through to ElevenLabs rather than
+// failing, because an unrecognised provider is a configuration mistake and a
+// silent voiceover is a worse answer to it than a working one.
+func generateVoice(ctx context.Context, req voiceoverReq) (*voiceResult, error) {
+	row := trendlymodels.EnabledModel(ctx, "voice")
+	provider, modelID := pickVoice(row, req.Model)
+
+	if provider == "heygen" {
+		hgReq := heygen.TTSRequest{
+			VoiceID: req.VoiceID,
+			Text:    req.Text,
+			ModelID: modelID,
+		}
+		audio, err := heygen.GenerateVoiceover(ctx, hgReq)
+		if err != nil {
+			return nil, err
+		}
+		return &voiceResult{
+			// Wrapped in an elevenlabs.Audio, which reads oddly: these are
+			// HeyGen's bytes. UploadAudioMedia takes that type and it is
+			// really just {bytes, content-type, extension} — a provider-neutral
+			// shape with a provider's name on it. Changing its signature would
+			// touch every caller, so the type is reused and the provenance is
+			// carried by Provider below, which is what gets stamped.
+			Audio:      &elevenlabs.Audio{Data: audio.Data, ContentType: audio.ContentType, Ext: audio.Ext},
+			Provider:   "heygen",
+			Model:      modelID,
+			DurationMs: audio.DurationMs,
+			CostUSD:    heygen.TTSCostUSD(ctx, hgReq),
+		}, nil
+	}
+
+	audio, err := elevenlabs.GenerateVoiceover(elevenlabs.TTSRequest{
+		VoiceID:  req.VoiceID,
+		Text:     req.Text,
+		ModelID:  modelID,
+		Language: req.Language,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &voiceResult{
+		Audio:    audio,
+		Provider: "elevenlabs",
+		Model:    modelID,
+		CostUSD:  elevenlabs.TTSCostUSD(req.Text),
+	}, nil
+}
+
+// pickVoice decides which provider speaks the line, and with which model.
+//
+// Pure, and separated from the generation it drives, because this is the part
+// that is easy to get quietly wrong: every branch returns two valid-looking
+// strings, and pairing the wrong two sends one provider's model id to the
+// other's client. The provider it returns is also what gets STAMPED on the
+// stored asset, so a wrong answer here mislabels the brand's library too.
+//
+// An empty model id means "let that provider use its own default", which is
+// how an unseeded registry keeps working.
+func pickVoice(row *trendlymodels.MediaModel, requested string) (provider, modelID string) {
+	// "flash" names an ElevenLabs model specifically. A caller asking for it
+	// is asking for that client, whatever the registry currently prefers.
+	if requested == "flash" {
+		return "elevenlabs", elevenlabs.TTSFlashV2_5
+	}
+	if row != nil && row.Provider == "heygen" {
+		return "heygen", row.ID
+	}
+	// Everything else is ElevenLabs — including a row naming a provider we do
+	// not speak, which is a configuration mistake. Falling back beats failing:
+	// a misconfigured registry should not silence a brand's voiceovers.
+	if row != nil && (row.Provider == "" || row.Provider == "elevenlabs") {
+		return "elevenlabs", row.ID
+	}
+	return "elevenlabs", ""
+}
+
+// VoiceoverDurationMs is the fallback length of a spoken line.
+//
+// ~15 characters a second, in RUNES not bytes, for the same reason the price
+// is: a Devanagari line measured in bytes would read as three times its length
+// and produce a clip the timeline thinks is a minute long.
+func VoiceoverDurationMs(text string) int64 {
+	return int64(float64(len([]rune(text))) / 15.0 * 1000)
+}
+
+// GenerateVoiceover synthesises speech, stores the bytes, records the doc and
+// meters the wallet.
 func GenerateVoiceover(c *gin.Context) {
 	brandID := c.Param("brandId")
 	var req voiceoverReq
@@ -142,19 +253,7 @@ func GenerateVoiceover(c *gin.Context) {
 		return
 	}
 
-	// "flash" is a caller's explicit request for the fast model and wins over
-	// everything; otherwise the registry's enabled voice model, and failing
-	// that the client's own default.
-	model := trendlymodels.EnabledModelID(c.Request.Context(), "voice")
-	if req.Model == "flash" {
-		model = elevenlabs.TTSFlashV2_5
-	}
-	audio, err := elevenlabs.GenerateVoiceover(elevenlabs.TTSRequest{
-		VoiceID:  req.VoiceID,
-		Text:     req.Text,
-		ModelID:  model,
-		Language: req.Language,
-	})
+	res, err := generateVoice(c.Request.Context(), req)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "voiceover generation failed", "detail": err.Error()})
 		return
@@ -163,10 +262,10 @@ func GenerateVoiceover(c *gin.Context) {
 	// The library row carries the line and the voice, so a voiceover the brand
 	// paid for can be reused in another scene instead of regenerated — which is
 	// the whole reason generated media is filed at all.
-	mediaID, url, err := UploadAudioMedia(c.Request.Context(), audio, brandID, &trendlymodels.AssetOrigin{
+	mediaID, url, err := UploadAudioMedia(c.Request.Context(), res.Audio, brandID, &trendlymodels.AssetOrigin{
 		Kind:     trendlymodels.AssetOriginGenerated,
-		Provider: "elevenlabs",
-		Model:    model,
+		Provider: res.Provider,
+		Model:    res.Model,
 		Prompt:   req.Text,
 	})
 	if err != nil {
@@ -174,12 +273,17 @@ func GenerateVoiceover(c *gin.Context) {
 		return
 	}
 
-	// ~15 chars/sec speaking rate → estimated duration.
-	durMs := int64(float64(len([]rune(req.Text))) / 15.0 * 1000)
+	// Prefer the provider's own measurement. The 15-chars-a-second estimate is
+	// a guess that gets the timeline wrong for a slow or a fast voice, and
+	// HeyGen hands us the real figure for nothing.
+	durMs := res.DurationMs
+	if durMs <= 0 {
+		durMs = VoiceoverDurationMs(req.Text)
+	}
 	id, _ := trendlymodels.CreateGeneratedAudio(&trendlymodels.GeneratedAudio{
 		BrandID:    brandID,
 		Kind:       "voiceover",
-		Provider:   "elevenlabs",
+		Provider:   res.Provider,
 		Prompt:     req.Text,
 		VoiceID:    req.VoiceID,
 		Language:   req.Language,
@@ -188,12 +292,12 @@ func GenerateVoiceover(c *gin.Context) {
 		Status:     "ready",
 	})
 
-	trendlymodels.MeterUSD(orgID, TTSCostUSD(req.Text))
+	trendlymodels.MeterUSD(orgID, res.CostUSD)
 
 	// `mediaId` is the library row the scene's narration points at. The app has
 	// been reading this key since the studio shipped; it was never sent, so
 	// every narration fell back to the generated-audio id.
-	c.JSON(http.StatusOK, gin.H{"id": id, "mediaId": mediaID, "url": url, "kind": "voiceover", "durationMs": durMs})
+	c.JSON(http.StatusOK, gin.H{"id": id, "mediaId": mediaID, "url": url, "kind": "voiceover", "durationMs": durMs, "provider": res.Provider})
 }
 
 // ListVoices proxies the ElevenLabs voice catalogue for the picker.
