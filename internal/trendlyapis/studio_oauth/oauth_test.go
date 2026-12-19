@@ -231,3 +231,29 @@ func TestReturningFromARedirectDoesNotStartAnother(t *testing.T) {
 		t.Error("the auto-start should be guarded by the latched constant")
 	}
 }
+
+// A provider hint must not start a redirect by itself.
+//
+// This page is served from be.trendly.now while the Firebase authDomain is a
+// firebaseapp.com subdomain. Since Chrome partitioned third-party storage,
+// getRedirectResult on a cross-domain return comes back empty, so the
+// automatic redirect could never finish: sign in at Google, land back here,
+// "that sign-in did not complete". A click opens a popup, and the popup works.
+// The dev log caught both in one session — the same person failing on the
+// automatic path at 15:05 and completing on the button at 15:07.
+func TestTheProviderHintLeadsButDoesNotSignIn(t *testing.T) {
+	if strings.Contains(signInHTML, "social(HINT") {
+		t.Error("the hint still starts sign-in itself; it must only lead the eye to a button")
+	}
+	if !strings.Contains(signInHTML, "signInWithPopup(auth, providerFor(providerName))") {
+		t.Error("provider sign-in should go through a popup, which a click can open")
+	}
+	if !strings.Contains(signInHTML, `e?.code === "auth/popup-blocked"`) {
+		t.Error("a blocked popup should still have a fallback")
+	}
+	// The old dead end was "Please try again", which sends the person around
+	// the same failing path. A message should say what to do differently.
+	if strings.Contains(signInHTML, "That sign-in did not complete. Please try again.") {
+		t.Error("the failure message should not tell the person to repeat what just failed")
+	}
+}
