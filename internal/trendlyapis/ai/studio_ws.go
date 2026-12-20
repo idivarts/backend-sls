@@ -85,6 +85,14 @@ type studioMessage struct {
 	// ToolCalls echoes back an assistant turn that asked for tools, so the
 	// model can see what it previously requested.
 	ToolCalls []openrouter.ToolCall `json:"tool_calls,omitempty"`
+	// Images are URLs the user attached to this message, for a user role.
+	//
+	// They must be URLs the MODEL can fetch, which is why the desktop uploads
+	// through /s3/v1/images rather than inlining the bytes: the websocket
+	// frame caps at 128 KiB and a photo does not fit. They are carried per
+	// message, not per request, so a reply three turns later still sees the
+	// picture the question was about.
+	Images []string `json:"images,omitempty"`
 }
 
 // handleStudioTurnWS runs one model step for the desktop studio.
@@ -165,9 +173,10 @@ func handleStudioTurnWS(req WSRequest) {
 	// never arrives, and the next turn sends the model an empty history.
 	firstStep := isFirstStep(in.Messages)
 	if firstStep {
-		if last := lastUserMessage(in.Messages); last != "" {
+		if last := lastUserTurn(in.Messages); last != nil && (last.Content != "" || len(last.Images) > 0) {
 			if _, err := openrouter.AppendMessage(ctx, conv.ID, trendlymodels.AIMessage{
-				Role: "user", Content: last, UserID: conv.UserID, BrandID: conv.BrandID,
+				Role: "user", Content: last.Content, Images: last.Images,
+				UserID: conv.UserID, BrandID: conv.BrandID,
 				Timestamp: time.Now().UnixMilli(),
 			}); err != nil {
 				log.Printf("ai studio: could not save the user message: %v", err)
@@ -268,12 +277,21 @@ func isFirstStep(messages []studioMessage) bool {
 
 // lastUserMessage is the text the user actually typed this turn.
 func lastUserMessage(messages []studioMessage) string {
+	m := lastUserTurn(messages)
+	if m == nil {
+		return ""
+	}
+	return m.Content
+}
+
+// lastUserTurn is the newest user message, images included, or nil.
+func lastUserTurn(messages []studioMessage) *studioMessage {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if strings.EqualFold(strings.TrimSpace(messages[i].Role), "user") {
-			return messages[i].Content
+			return &messages[i]
 		}
 	}
-	return ""
+	return nil
 }
 
 // studioMessages assembles what the model sees.
@@ -316,6 +334,14 @@ func studioHistory(in []studioMessage) []openrouter.Message {
 		case "user", "assistant", "tool", "system":
 		default:
 			log.Printf("ai studio: dropping message with role %q", m.Role)
+			continue
+		}
+		// A user turn carrying pictures becomes a multi-part message, which
+		// is the only shape OpenRouter reads an image in. Any other role is
+		// left alone: an image part on a tool result is not a thing, and the
+		// whole request is rejected if one slips through.
+		if role == "user" && len(m.Images) > 0 {
+			out = append(out, openrouter.UserMessageWithImages(m.Content, m.Images))
 			continue
 		}
 		out = append(out, openrouter.Message{

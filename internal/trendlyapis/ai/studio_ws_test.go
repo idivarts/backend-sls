@@ -196,3 +196,62 @@ func TestLastUserMessageIsWhatWasJustTyped(t *testing.T) {
 		t.Errorf("lastUserMessage(nil) = %q, want empty", got)
 	}
 }
+
+// ── attachments ────────────────────────────────────────────────────────────
+
+func TestStudioHistoryUserImagesBecomeParts(t *testing.T) {
+	out := studioHistory([]studioMessage{
+		{Role: "user", Content: "match this palette", Images: []string{"https://cdn/x.jpg"}},
+	})
+	if len(out) != 1 {
+		t.Fatalf("want 1 message, got %d", len(out))
+	}
+	if len(out[0].ContentParts) != 2 {
+		t.Fatalf("want text + image parts, got %+v", out[0].ContentParts)
+	}
+	if out[0].ContentParts[1].Type != "image_url" ||
+		out[0].ContentParts[1].ImageURL == nil ||
+		out[0].ContentParts[1].ImageURL.URL != "https://cdn/x.jpg" {
+		t.Fatalf("image part wrong: %+v", out[0].ContentParts[1])
+	}
+	// The plain string stays filled: a model that ignores parts still reads it.
+	if out[0].Content != "match this palette" {
+		t.Fatalf("content lost: %q", out[0].Content)
+	}
+}
+
+// An image part on anything but a user turn makes OpenRouter reject the WHOLE
+// request, so one stray tool result would kill the turn rather than itself.
+func TestStudioHistoryImagesIgnoredOffUserTurns(t *testing.T) {
+	for _, role := range []string{"assistant", "tool", "system"} {
+		out := studioHistory([]studioMessage{
+			{Role: role, Content: "x", ToolCallID: "c1", Images: []string{"https://cdn/x.jpg"}},
+		})
+		if len(out) != 1 {
+			t.Fatalf("%s: want 1 message, got %d", role, len(out))
+		}
+		if out[0].ContentParts != nil {
+			t.Fatalf("%s: images must not become parts: %+v", role, out[0].ContentParts)
+		}
+	}
+}
+
+func TestStudioHistoryUserWithoutImagesIsPlain(t *testing.T) {
+	out := studioHistory([]studioMessage{{Role: "user", Content: "hello"}})
+	if out[0].ContentParts != nil {
+		t.Fatalf("a plain ask must stay plain: %+v", out[0].ContentParts)
+	}
+}
+
+// A picture with no words is a real ask ("what's wrong with this?"), and the
+// empty-content check used to drop it before it was ever saved.
+func TestLastUserTurnKeepsAnImageOnlyMessage(t *testing.T) {
+	m := lastUserTurn([]studioMessage{
+		{Role: "user", Content: "first"},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Content: "", Images: []string{"https://cdn/a.png"}},
+	})
+	if m == nil || len(m.Images) != 1 || m.Content != "" {
+		t.Fatalf("wrong turn: %+v", m)
+	}
+}
