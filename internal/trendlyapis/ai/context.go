@@ -167,7 +167,15 @@ func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID st
 			sb.WriteString(css)
 		}
 		sb.WriteString(designCraftInstructions)
-		sb.WriteString(designStudioInstructions)
+		// The craft standards are the same wherever the film is authored. How
+		// you actually change one is not: the web studio writes a document and
+		// runs authoring jobs, the desktop edits a directory on the user's own
+		// machine with a different set of tools.
+		if module == moduleDesignDesktop {
+			sb.WriteString(studioDesktopInstructions)
+		} else {
+			sb.WriteString(designStudioInstructions)
+		}
 	}
 	return sb.String()
 }

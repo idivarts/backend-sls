@@ -314,7 +314,10 @@ func studioMessages(brand *trendlymodels.Brand, conv *trendlymodels.AIConversati
 	}
 	out := []openrouter.Message{{
 		Role:    "system",
-		Content: buildSystemPrompt(brand, conv.Module, conv.BrandID, contextID),
+		// moduleDesignDesktop, NOT conv.Module. The conversation is stored as
+		// "design" so the brand app and the desktop share one thread; the
+		// prompt has to say which of the two is actually driving it.
+		Content: buildSystemPrompt(brand, moduleDesignDesktop, conv.BrandID, contextID),
 	}}
 	return append(out, studioHistory(in.Messages)...)
 }
