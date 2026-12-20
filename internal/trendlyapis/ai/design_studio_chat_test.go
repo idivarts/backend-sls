@@ -403,3 +403,58 @@ func TestNoPromptCarriesALiteralVoiceID(t *testing.T) {
 		}
 	}
 }
+
+// TestDesktopPromptDoesNotCarryWebTools guards the fix for the desktop studio
+// doing nothing when asked for an edit or for media.
+//
+// The desktop ran on the WEB studio's instructions, which name three things it
+// has not got — start_design_authoring, prepare_design, and declaring media as
+// data-media attributes. A model told to use tools that do not exist either
+// tries them and gives up, or describes a change it never made.
+func TestDesktopPromptDoesNotCarryWebTools(t *testing.T) {
+	got := buildSystemPrompt(nil, moduleDesignDesktop, "", "")
+	for _, banned := range []string{
+		"start_design_authoring",
+		"prepare_design",
+		"data-media-intent",
+	} {
+		if strings.Contains(got, banned) {
+			t.Fatalf("the desktop prompt names %q, which does not exist on the desktop", banned)
+		}
+	}
+	for _, needed := range []string{
+		"write_project_file",
+		"hf_run",
+		"media-use resolve",
+		"studio_look",
+		"changed\": false",
+	} {
+		if !strings.Contains(got, needed) {
+			t.Fatalf("the desktop prompt never mentions %q", needed)
+		}
+	}
+}
+
+// TestWebPromptIsUnchanged makes sure the desktop's tail did not displace the
+// web studio's own — the two surfaces share a module and a thread, and only
+// the instructions differ.
+func TestWebPromptIsUnchanged(t *testing.T) {
+	got := buildSystemPrompt(nil, moduleDesign, "", "")
+	if !strings.Contains(got, "start_design_authoring") {
+		t.Fatal("the web studio lost its own authoring instructions")
+	}
+	if strings.Contains(got, "write_project_file") {
+		t.Fatal("the web studio was given the desktop's file tools")
+	}
+}
+
+// TestDesktopIsStillTheDesignStudio keeps the craft standards and the brand
+// kit on the desktop: it is authoring the same kind of thing.
+func TestDesktopIsStillTheDesignStudio(t *testing.T) {
+	if !moduleIsDesignStudio(moduleDesignDesktop) {
+		t.Fatal("the desktop stopped counting as the design studio")
+	}
+	if !strings.Contains(buildSystemPrompt(nil, moduleDesignDesktop, "", ""), "DESIGN STANDARDS") {
+		t.Fatal("the desktop lost the craft standards")
+	}
+}
