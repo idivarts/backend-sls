@@ -55,7 +55,20 @@ const (
 	// frame over 128 KiB, and a renderer that grows its history without limit
 	// would hit that as a flat "message too large" with no clue why. Trimming
 	// is the renderer's job; this is the backstop that names the problem.
-	maxStudioMessages = 120
+	//
+	// BYTES are the real constraint, and count is a poor stand-in for them: a
+	// film built through the media tools runs to dozens of steps, each adding
+	// a frame plus one message per tool it called, and most of those messages
+	// are tiny. At 120 a legitimate talking-photo workflow — resolve a voice,
+	// generate it, generate the avatar, check, place, inspect — was refused
+	// outright partway through, while a handful of large `studio_look`
+	// results could sit comfortably under the same number and still blow the
+	// frame limit.
+	//
+	// So this is set where it still catches a flood and no longer catches
+	// work. The renderer trims to 360 and to 96 KiB before sending, which is
+	// what actually keeps us inside API Gateway's limit.
+	maxStudioMessages = 400
 	// maxStudioTools bounds the tool schemas. The studio registers twelve;
 	// anything near this is a bug or an attempt to flood the context.
 	maxStudioTools = 64
@@ -313,7 +326,7 @@ func studioMessages(brand *trendlymodels.Brand, conv *trendlymodels.AIConversati
 		contextID = in.DesignID
 	}
 	out := []openrouter.Message{{
-		Role:    "system",
+		Role: "system",
 		// moduleDesignDesktop, NOT conv.Module. The conversation is stored as
 		// "design" so the brand app and the desktop share one thread; the
 		// prompt has to say which of the two is actually driving it.
