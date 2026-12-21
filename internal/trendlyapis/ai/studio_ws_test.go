@@ -255,3 +255,18 @@ func TestLastUserTurnKeepsAnImageOnlyMessage(t *testing.T) {
 		t.Fatalf("wrong turn: %+v", m)
 	}
 }
+
+func TestTheMessageCapLeavesRoomForARealMediaTurn(t *testing.T) {
+	// The renderer trims to 360 before sending. If this ever drops to or
+	// below that, a turn the renderer considers well-formed is refused by
+	// the server, and the failure arrives as "too many messages" in the
+	// middle of a film the user is watching being built.
+	//
+	// The two numbers live in different repositories, which is the whole
+	// reason to assert the relationship rather than trust it.
+	const rendererTrimsTo = 360
+	if maxStudioMessages <= rendererTrimsTo {
+		t.Fatalf("maxStudioMessages = %d, but the renderer sends up to %d",
+			maxStudioMessages, rendererTrimsTo)
+	}
+}
