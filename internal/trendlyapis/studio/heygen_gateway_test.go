@@ -258,3 +258,37 @@ func TestKeyAsBearerDoesNotOverwriteARealAuthorization(t *testing.T) {
 		t.Errorf("Authorization = %q, want the caller's own left alone", seen)
 	}
 }
+
+func TestTheURLTheRealCLIProducesIsRouted(t *testing.T) {
+	// Not a hypothetical path. This is the request captured from the actual
+	// Hyperframes CLI, run with the environment the desktop builds:
+	//
+	//   HEYGEN_API_BASE=.../studio/heygen/brand-abc
+	//   HEYGEN_API_KEY=<a Trendly session token>
+	//   $ hyperframes media-use resolve --type bgm --intent "calm piano"
+	//
+	// Pinned here because the two ends are in different repositories and
+	// nothing else would notice them drifting apart: change the route and
+	// media stops working, with the CLI reporting only that no provider
+	// could resolve the request.
+	got, done := upstream(t, 200, `{"data":[]}`)
+	defer done()
+	withStubs(t)
+
+	w := call("GET",
+		"/studio/heygen/brand-abc/v3/audio/sounds?query=calm+piano&type=music&limit=5", "",
+		map[string]string{"x-api-key": "eyJ-TRENDLY-SESSION-TOKEN"})
+
+	if w.Code != 200 {
+		t.Fatalf("status = %d — the route did not match the CLI's URL", w.Code)
+	}
+	if got.path != "/v3/audio/sounds" {
+		t.Errorf("upstream path = %q, want the brand prefix stripped", got.path)
+	}
+	if got.query != "query=calm+piano&type=music&limit=5" {
+		t.Errorf("query = %q, want it carried through intact", got.query)
+	}
+	if got.apiKey != "REAL-HEYGEN-KEY" {
+		t.Errorf("upstream key = %q — the Trendly token reached HeyGen", got.apiKey)
+	}
+}
