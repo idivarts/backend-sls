@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -290,5 +291,20 @@ func TestTheURLTheRealCLIProducesIsRouted(t *testing.T) {
 	}
 	if got.apiKey != "REAL-HEYGEN-KEY" {
 		t.Errorf("upstream key = %q — the Trendly token reached HeyGen", got.apiKey)
+	}
+}
+
+func TestTheGatewayIsMountedWhereAPIGatewayCanReachIt(t *testing.T) {
+	// The first deploy of this route failed exactly here. It was registered
+	// at /studio/heygen, the function is mapped as "ANY /api/v2/{proxy+}",
+	// and the result was not a 404: API Gateway answered 403 "Missing
+	// Authentication Token" — the same reply a bogus credential gets, and the
+	// same reply a path that was never deployed gets, so the live check read
+	// as an auth problem rather than a routing one.
+	//
+	// Cheap to assert, and it fails at the one moment someone moves the
+	// prefix without touching serverless.trendly.yml.
+	if !strings.HasPrefix(GatewayPrefix, "/api/v2/") {
+		t.Fatalf("GatewayPrefix = %q — API Gateway only forwards /api/v2/* to this function", GatewayPrefix)
 	}
 }
