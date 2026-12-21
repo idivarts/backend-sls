@@ -10,6 +10,7 @@ import (
 	"github.com/idivarts/backend-sls/internal/trendlyapis/publishing"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/sharing"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/social_connect"
+	"github.com/idivarts/backend-sls/internal/trendlyapis/studio"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/studio_oauth"
 	apihandler "github.com/idivarts/backend-sls/pkg/api_handler"
 )
@@ -35,6 +36,19 @@ func handleManagerAPIs() {
 	// the same answer over HTTP.
 	managerApisV1.GET("/managers/me/brands", trendlyapis.ListMyBrands)
 	managerApisV1.POST("/managers/me/web-session", studio_oauth.WebSession)
+
+	// ── The HeyGen gateway for Trendly Studio ─────────────────────────────
+	// The desktop runs the Hyperframes CLI, whose `media-use` calls HeyGen
+	// directly. Rather than ship the HeyGen key to a laptop, the app points
+	// the CLI's HEYGEN_API_BASE here and gives it a Trendly session token;
+	// this forwards each call with the real key and meters it against the
+	// brand's org. See internal/trendlyapis/studio/heygen_gateway.go.
+	//
+	// KeyAsBearer runs on the group BEFORE the session middleware because the
+	// CLI authenticates with x-api-key and the middleware reads Authorization.
+	heygenGW := apihandler.GinEngine.Group("/studio/heygen",
+		studio.KeyAsBearer(), middlewares.ValidateSessionMiddleware(), middlewares.TrendlyMiddleware("managers"))
+	heygenGW.Any("/:brandId/*path", studio.HeyGenProxy)
 
 	managerApisV1.POST("/brands/members", trendlyapis.CreateBrandMember)
 	managerApisV1.POST("/brands/create", trendlyapis.CreateBrand)
