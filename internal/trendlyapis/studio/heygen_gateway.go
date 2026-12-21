@@ -89,14 +89,34 @@ func defaultPrice(c *gin.Context, opType string, payload any) (float64, error) {
 	return usd, nil
 }
 
+// GatewayPrefix is where the gateway is mounted, and it MUST stay under
+// /api/v2.
+//
+// That is the only path API Gateway maps to this function ("ANY
+// /api/v2/{proxy+}" in serverless.trendly.yml). A route registered outside it
+// deploys green and then answers 403 "Missing Authentication Token" — API
+// Gateway's reply for a path it has never heard of, indistinguishable from a
+// broken credential, which is the wrong place to go looking.
+const GatewayPrefix = "/api/v2/studio/heygen"
+
 // heygenUpstream is the real HeyGen API. Overridable so a test can point it at
 // a local server; never read from the request.
 var heygenUpstream = "https://api.heygen.com"
 
-// gatewayClient is deliberately not the default client: generation calls are
-// slow, and an unbounded timeout in a Lambda is how a function hits its own
-// wall with no useful error.
-var gatewayClient = &http.Client{Timeout: 120 * time.Second}
+// gatewayClient's timeout sits just UNDER API Gateway's own.
+//
+// REST API Gateway cuts an integration at 29 seconds, whatever the Lambda's
+// timeout says. If HeyGen were still being waited on at that point this
+// handler would be killed where it stands — after the wallet was charged and
+// before anything could hand the tokens back. So we give up first, at 25s,
+// which turns a hang into a refunded 502 instead of a silent charge for a
+// result nobody ever saw.
+//
+// It follows that anything genuinely long-running has to be a job HeyGen
+// accepts quickly and we poll, not a call we hold open. That is how its
+// generation endpoints work; a future one that does not would need its own
+// route off this function.
+var gatewayClient = &http.Client{Timeout: 25 * time.Second}
 
 // hopByHop headers must not be copied through a proxy (RFC 7230 §6.1).
 var hopByHop = map[string]bool{

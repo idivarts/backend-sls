@@ -46,7 +46,11 @@ func handleManagerAPIs() {
 	//
 	// KeyAsBearer runs on the group BEFORE the session middleware because the
 	// CLI authenticates with x-api-key and the middleware reads Authorization.
-	heygenGW := apihandler.GinEngine.Group("/studio/heygen",
+	// Under /api/v2 because that is the only path API Gateway maps to this
+	// function ("ANY /api/v2/{proxy+}" in serverless.trendly.yml). A route
+	// outside it is not a 404 you notice — API Gateway answers 403 "Missing
+	// Authentication Token", identical to a path that was never deployed.
+	heygenGW := apihandler.GinEngine.Group(studio.GatewayPrefix,
 		studio.KeyAsBearer(), middlewares.ValidateSessionMiddleware(), middlewares.TrendlyMiddleware("managers"))
 	heygenGW.Any("/:brandId/*path", studio.HeyGenProxy)
 
