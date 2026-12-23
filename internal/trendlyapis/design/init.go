@@ -76,6 +76,16 @@ func RegisterRoutes(engine *gin.Engine) {
 	// reports on the design document, which the app already watches.
 	g.POST(base+"/:designId/author", AuthorDesign)
 
+	// ── Design sync: the design on someone's own computer ────────────────
+	// Checking out takes the design onto one machine and answers with a
+	// manifest of its files; pushing makes what came back the next
+	// revision; checking in gives the web its editor back. The files
+	// themselves never pass through here — the manifest names public URLs,
+	// because a project is mostly media and a Lambda is a poor CDN.
+	g.POST(base+"/:designId/checkout", CheckOutDesign)
+	g.POST(base+"/:designId/push", PushDesign)
+	g.POST(base+"/:designId/checkin", CheckInDesign)
+
 	// Going back to a revision. A POST because it changes which bytes the
 	// renderer, the preview and the player all read — and the list it acts
 	// on needs no GET of its own, because revisions ride on the design

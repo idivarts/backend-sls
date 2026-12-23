@@ -74,6 +74,10 @@ func AuthorDesign(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
 		return
 	}
+	// The project belongs to a computer right now; the web may not write it.
+	if refuseIfCheckedOut(c, d) {
+		return
+	}
 	if d.AuthorStatus == trendlymodels.DesignAuthorQueued ||
 		d.AuthorStatus == trendlymodels.DesignAuthorWriting {
 		c.JSON(http.StatusOK, gin.H{"status": d.AuthorStatus, "message": "This is already being written."})

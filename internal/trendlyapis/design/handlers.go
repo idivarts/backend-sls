@@ -247,6 +247,25 @@ func RenderDesign(c *gin.Context) {
 		return
 	}
 
+	/*
+	 * Starting one of these while the design is on someone's computer
+	 * would overwrite their work.
+	 *
+	 * Not because of the status it writes — the desktop never touches
+	 * that — but because MEDIA RESOLUTION REWRITES index.html IN THE
+	 * WORKER (see hfproject/player.go). The job lands minutes later in a
+	 * Lambda that knows nothing of the laptop and replaces the very file
+	 * it pulled.
+	 *
+	 * STARTING is refused; FINISHING is not. The stuck-render sweep
+	 * closes a job through the model, not through this handler, so a
+	 * render queued before a checkout can still be marked failed and
+	 * does not strand the design as "rendering" until the laptop opens.
+	 */
+	if refuseIfCheckedOut(c, d) {
+		return
+	}
+
 	// Nothing to render yet. This is the state a design sits in between being
 	// created and the director writing its project, and it is a user-visible
 	// no-op rather than an error — so it says so, and does not charge.
@@ -433,6 +452,25 @@ func PreviewDesign(c *gin.Context) {
 	}
 	if d == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
+		return
+	}
+
+	/*
+	 * Starting one of these while the design is on someone's computer
+	 * would overwrite their work.
+	 *
+	 * Not because of the status it writes — the desktop never touches
+	 * that — but because MEDIA RESOLUTION REWRITES index.html IN THE
+	 * WORKER (see hfproject/player.go). The job lands minutes later in a
+	 * Lambda that knows nothing of the laptop and replaces the very file
+	 * it pulled.
+	 *
+	 * STARTING is refused; FINISHING is not. The stuck-render sweep
+	 * closes a job through the model, not through this handler, so a
+	 * render queued before a checkout can still be marked failed and
+	 * does not strand the design as "rendering" until the laptop opens.
+	 */
+	if refuseIfCheckedOut(c, d) {
 		return
 	}
 

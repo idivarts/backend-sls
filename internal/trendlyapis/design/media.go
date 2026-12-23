@@ -251,6 +251,10 @@ func PlaceDesignMedia(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
 		return
 	}
+	// The project belongs to a computer right now; the web may not write it.
+	if refuseIfCheckedOut(c, d) {
+		return
+	}
 	if d.ProjectPrefix == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "This design has nothing in it yet."})
 		return

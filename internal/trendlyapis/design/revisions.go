@@ -43,6 +43,23 @@ func RestoreDesignRevision(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
+	// Restoring is a write to the project like any other — it moves the
+	// pointer the desktop pulled from, so a restore while a design is
+	// checked out would have the next push land on top of a film the user
+	// never saw.
+	d, derr := trendlymodels.GetDesign(ctx, brandID, designID)
+	if derr != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
+		return
+	}
+	if d == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
+		return
+	}
+	if refuseIfCheckedOut(c, d) {
+		return
+	}
+
 	restored, pruned, rerr := trendlymodels.RestoreDesignRevision(ctx, brandID, designID, n)
 	if rerr != nil {
 		// A revision that is not there is the user's mistake, not ours:
