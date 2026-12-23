@@ -35,10 +35,21 @@ func TestTheLockCoversTheProjectAndNotTheRenderLifecycle(t *testing.T) {
 		"AuthorDesign":            true,
 		"RestoreDesignRevision":   true,
 
-		// Writes the render lifecycle, or nothing at all. These must stay
-		// open while a design is on someone's computer.
-		"RenderDesign":     false,
-		"PreviewDesign":    false,
+		// STARTS a worker that rewrites index.html when it resolves media,
+		// which makes it a project write like any other — and a far worse
+		// one, because it lands minutes later with no idea a laptop now
+		// holds the film.
+		"RenderDesign":  true,
+		"PreviewDesign": true,
+
+		// Reads the film and writes only its own verdict, or nothing at
+		// all. These stay open while a design is on someone's computer.
+		//
+		// So does the stuck-render sweep, which is the half of the render
+		// lifecycle that must never be locked: it closes a job through the
+		// MODEL and not through any handler here, so a render queued
+		// before a checkout can still be marked failed instead of reading
+		// as "rendering" until the laptop opens again.
 		"ScoreDesign":      false,
 		"ListDesigns":      false,
 		"GetDesign":        false,

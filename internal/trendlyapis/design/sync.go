@@ -117,7 +117,19 @@ func CheckOutDesign(c *gin.Context) {
 	}
 
 	who, name := managerOf(c)
-	if cerr := trendlymodels.CheckOutDesign(ctx, brandID, designID, who, name, strings.TrimSpace(req.Device)); cerr != nil {
+	device := strings.TrimSpace(req.Device)
+	/*
+	 * Was it already ours before this call?
+	 *
+	 * A checkout from the same manager and device is allowed to repeat —
+	 * that is how a desktop that crashed carries on, and how it refreshes
+	 * its manifest. Which means the rollback below must know the
+	 * difference: releasing a lock we merely RENEWED would hand the web an
+	 * editor over a film whose newest copy is sitting unsaved on a laptop,
+	 * and the first web edit would write a revision over it.
+	 */
+	wasOurs := d.EditsLocked() && d.CheckedOutBy == who && d.CheckedOutDevice == device
+	if cerr := trendlymodels.CheckOutDesign(ctx, brandID, designID, who, name, device); cerr != nil {
 		var busy *trendlymodels.ErrDesignBusy
 		if errors.As(cerr, &busy) {
 			c.JSON(http.StatusConflict, gin.H{
@@ -149,8 +161,11 @@ func CheckOutDesign(c *gin.Context) {
 	files, merr := projectManifest(c, d)
 	if merr != nil {
 		// The lock is taken and the manifest is not. Give it back rather
-		// than leave a design locked to a computer that never got the files.
-		_ = trendlymodels.CheckInDesign(ctx, brandID, designID, who, true)
+		// than leave a design locked to a computer that never got the
+		// files — but only if this call is what took it. See wasOurs.
+		if !wasOurs {
+			_ = trendlymodels.CheckInDesign(ctx, brandID, designID, who, true)
+		}
 		mysentry.Capture(merr, map[string]string{"op": "design.checkout.manifest", "designId": designID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not list the design's files"})
 		return
