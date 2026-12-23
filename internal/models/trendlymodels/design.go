@@ -116,6 +116,74 @@ const (
 	DesignPreviewFailed  = "failed"
 )
 
+// Where a design is edited. See Design.Locality.
+const (
+	DesignLocalityWeb     = "web"
+	DesignLocalityDesktop = "desktop"
+)
+
+// EditsLocked says whether the web may still change this design's PROJECT.
+//
+// The one test every project-mutating endpoint makes, in one place because
+// the answer has to be the same in all of them: an edit the inspector
+// refuses but the AI allows would let the two sides write the same film from
+// opposite ends, and the loser's work would vanish into a revision nobody
+// asked for.
+//
+// Deliberately NOT a test of who is asking. The person at the desktop is
+// usually the same person at the browser, and letting them edit from both
+// would not make the two copies agree — it is the SIDE that is locked, not
+// the user. They take it back with a check-in, which is one click and says
+// what it does.
+func (d *Design) EditsLocked() bool {
+	return d != nil && d.Locality == DesignLocalityDesktop
+}
+
+// BusyWith names the job that is still going and would rewrite this
+// design's project, or returns empty when none is.
+//
+// ── Why a checkout waits for it ──────────────────────────────────────────
+// These jobs do not only write status. MEDIA RESOLUTION REWRITES index.html
+// IN THE WORKER — see hfproject/player.go, where that fact already caused
+// one bug — so a preview or render that was queued before a checkout lands
+// minutes later, in a Lambda with no idea a laptop now holds the film, and
+// overwrites the very file the desktop pulled. The user would see their
+// edits disappear with nothing to tell them why.
+//
+// The lock cannot fix this after the fact: the job is already running and
+// nothing cancels it. So the checkout waits, and says what for.
+func (d *Design) BusyWith() string {
+	if d == nil {
+		return ""
+	}
+	switch {
+	case d.AuthorStatus == DesignAuthorQueued || d.AuthorStatus == DesignAuthorWriting:
+		return "being written with AI"
+	case d.PreviewStatus == DesignPreviewQueued || d.PreviewStatus == DesignPreviewRunning:
+		return "being prepared"
+	case d.RenderStatus == DesignRenderQueued || d.RenderStatus == DesignRenderRendering:
+		return "rendering"
+	}
+	return ""
+}
+
+// CheckedOutLabel is the sentence the other side shows, or empty when the
+// design is not checked out.
+func (d *Design) CheckedOutLabel() string {
+	if d == nil || !d.EditsLocked() {
+		return ""
+	}
+	who := d.CheckedOutName
+	if who == "" {
+		who = "Someone"
+	}
+	where := d.CheckedOutDevice
+	if where == "" {
+		return who + " is editing this in Trendly Studio"
+	}
+	return who + " is editing this in Trendly Studio on " + where
+}
+
 // DesignScene is one clip of the film: a mounted composition with a place on
 // the timeline. Mirrors hfproject.Scene, which parses it.
 type DesignScene struct {
@@ -392,6 +460,37 @@ type Design struct {
 	// v2 is gone, the collection id is v3's alone, and ListStuckDesignRenders
 	// below is the sweep that answers for these documents.
 	RenderStartedAt int64 `json:"renderStartedAt,omitempty" firestore:"renderStartedAt,omitempty"`
+
+	// ── Where this design is edited right now ────────────────────────────
+	//
+	// Locality says which side may WRITE the project. Empty or
+	// DesignLocalityWeb is the default and what every design made before
+	// design sync is: the web and mobile apps own it. DesignLocalityDesktop
+	// means someone has checked it out onto their own computer, where the
+	// files are edited directly and the web copy is a snapshot of the last
+	// push.
+	//
+	// ⚠️ It governs the PROJECT, not the render lifecycle. A checked-out
+	// design still renders, still scores, and is still swept by
+	// ListStuckDesignRenders — those read and write render state, which the
+	// desktop never touches. Locking them too would mean a render queued
+	// before a checkout could never be marked failed, and the design would
+	// read as "rendering" for as long as the laptop stayed shut. See
+	// EditsLocked, which is the test every project-mutating endpoint makes.
+	Locality string `json:"locality,omitempty" firestore:"locality,omitempty"`
+
+	// CheckedOutBy is the manager who holds it, CheckedOutName what to call
+	// them on the other side, and CheckedOutAt when they took it.
+	//
+	// The name is stored rather than looked up because the sentence the web
+	// shows — "Rahul is editing this on their computer" — has to render from
+	// the design document alone, which is all the studio subscribes to.
+	// Reading a second document to draw a banner would make every design
+	// screen wait on a lookup that is almost always for themselves.
+	CheckedOutBy     string `json:"checkedOutBy,omitempty" firestore:"checkedOutBy,omitempty"`
+	CheckedOutName   string `json:"checkedOutName,omitempty" firestore:"checkedOutName,omitempty"`
+	CheckedOutDevice string `json:"checkedOutDevice,omitempty" firestore:"checkedOutDevice,omitempty"`
+	CheckedOutAt     int64  `json:"checkedOutAt,omitempty" firestore:"checkedOutAt,omitempty"`
 
 	CreatedAt int64 `json:"createdAt,omitempty" firestore:"createdAt,omitempty"`
 	UpdatedAt int64 `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`

@@ -428,6 +428,20 @@ service cloud.firestore {
       // to write renderStatus or projectPrefix could mark an unrendered design
       // done, or point it at another brand's files. Every mutation goes
       // through the backend (Admin SDK bypasses these rules).
+      //
+      // Design sync needs nothing here, and that is worth stating. A design
+      // checked out to Trendly Studio carries `locality` and the
+      // `checkedOut*` fields, and the lock they describe is enforced in the
+      // API — every handler that writes the project refuses while they are
+      // set. These rules already say the app may not write this document at
+      // all, so there is no client-side lock to add: a rule repeating the
+      // check would be a second answer to one question, and the day the two
+      // disagreed the stricter one would lock out a user with no sentence
+      // explaining why.
+      //
+      // Read stays open to brand members because the WEB needs these fields
+      // — they are what the studio draws its read-only banner from, and the
+      // banner has to appear live when another device takes the design.
       match /designs/{designId} {
         allow read:  if isAuthenticated() && isBrandMember(brandId);
         allow write: if false;

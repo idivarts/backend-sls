@@ -91,6 +91,79 @@ func commitEditedDocument(
 	return &editOutcome{Revision: rev, PreviewURL: previewURL, DurationMs: project.DurationMs}, "", false, nil
 }
 
+// commitProject makes a WHOLE project — every source file of it — the
+// design's next revision.
+//
+// The sibling of commitEditedDocument, which exists for the three web
+// endpoints that change one document. A desktop push is different in one
+// way that matters: it sends the compositions as well as index.html, so the
+// copy-forward has to skip every file it is about to write. Copying first
+// and uploading second would still end with the right bytes, but a reader
+// between the two — the preview the user left open — would see a revision
+// whose index mentions a composition the revision does not yet hold.
+//
+// What it does NOT do is delete. A file the desktop removed stays in the
+// new revision, because the alternative is that a push which failed to list
+// something destroys it with no way back. Media the film no longer mentions
+// costs storage; media the film still mentions and the push forgot costs
+// the film.
+func commitProject(
+	ctx context.Context,
+	brandID, designID string,
+	from *trendlymodels.Design,
+	files []hfproject.File,
+	by, note string,
+) (*editOutcome, string, bool, error) {
+	project, berr := hfproject.Build(files)
+	if berr != nil {
+		return nil, berr.Error(), true, nil
+	}
+
+	rev, rerr := trendlymodels.AllocateDesignRevision(ctx, brandID, designID)
+	if rerr != nil {
+		return nil, "could not save the change", false, rerr
+	}
+	prefix := hfproject.RevisionPrefix(brandID, designID, rev)
+
+	// Everything this push is not sending — the media — carried forward, so
+	// the revision is complete on its own.
+	skip := make([]string, 0, len(project.Files)+2)
+	for _, f := range project.Files {
+		skip = append(skip, f.Path)
+	}
+	skip = append(skip, "player.html", "preview.html")
+	if _, cerr := mediastore.CopyPrefix(ctx, mediastore.TargetAttachment, from.ProjectPrefix, prefix, skip...); cerr != nil {
+		mysentry.Capture(cerr, map[string]string{"op": "design.push.copy", "designId": designID})
+		return nil, "could not save the change", false, cerr
+	}
+	if _, uerr := hfproject.Upload(ctx, brandID, designID, rev, project); uerr != nil {
+		mysentry.Capture(uerr, map[string]string{"op": "design.push.upload", "designId": designID})
+		return nil, "could not save the change", false, uerr
+	}
+	previewURL, perr := hfproject.UploadPlayer(ctx, brandID, designID, rev, project)
+	if perr != nil {
+		mysentry.Capture(perr, map[string]string{"op": "design.push.player", "designId": designID})
+	}
+
+	pruned, comerr := trendlymodels.CommitDesignRevision(ctx, brandID, designID, trendlymodels.DesignRevision{
+		N:          rev,
+		Prefix:     prefix,
+		PreviewURL: previewURL,
+		By:         by,
+		Note:       note,
+		DurationMs: project.DurationMs,
+		Scenes:     scenesOf(project),
+		Clips:      clipsOf(project),
+	})
+	if comerr != nil {
+		mysentry.Capture(comerr, map[string]string{"op": "design.push.commit", "designId": designID})
+		return nil, "could not save the change", false, comerr
+	}
+	dropRevisionFiles(ctx, pruned)
+
+	return &editOutcome{Revision: rev, PreviewURL: previewURL, DurationMs: project.DurationMs}, "", false, nil
+}
+
 // readCurrentDocument reads the design's current index.html.
 func readCurrentDocument(ctx context.Context, d *trendlymodels.Design) (string, error) {
 	if d.ProjectPrefix == "" {
