@@ -27,6 +27,10 @@ func main() {
 	commonV1.DELETE("/users/deactivate", trendlyapis.DeativateUser)
 	commonV1.DELETE("/users/delete", trendlyapis.DeleteUser)
 
+	// Outside every group above on purpose: the ticket IS the credential here,
+	// so a session middleware would reject the one caller this route is for.
+	apihandler.GinEngine.POST("/api/v2/web-session/redeem", studio_oauth.RedeemWebSession)
+
 	apihandler.StartLambda()
 }
 func handleManagerAPIs() {
@@ -36,6 +40,11 @@ func handleManagerAPIs() {
 	// the same answer over HTTP.
 	managerApisV1.GET("/managers/me/brands", trendlyapis.ListMyBrands)
 	managerApisV1.POST("/managers/me/web-session", studio_oauth.WebSession)
+	// Hand-off tickets: the desktop asks for one, and the brand-app page it
+	// embeds redeems it for the session. Minting needs the manager's session;
+	// redeeming cannot have one, because a page with no session is the case it
+	// exists to solve — see internal/trendlyapis/studio_oauth/web_session_ticket.go.
+	managerApisV1.POST("/managers/me/web-session/ticket", studio_oauth.WebSessionTicket)
 
 	// ── The HeyGen gateway for Trendly Studio ─────────────────────────────
 	// The desktop runs the Hyperframes CLI, whose `media-use` calls HeyGen
