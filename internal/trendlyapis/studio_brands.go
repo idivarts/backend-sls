@@ -43,5 +43,22 @@ func ListMyBrands(c *gin.Context) {
 	// A stable order, so the picker does not reshuffle between launches.
 	sort.Slice(brands, func(i, j int) bool { return brands[i].Name < brands[j].Name })
 
-	c.JSON(http.StatusOK, gin.H{"brands": brands})
+	// The manager's own theme, so the desktop can match the brand app instead
+	// of framing a light page in a dark window.
+	//
+	// It rides this call rather than getting a route of its own because this is
+	// the one request the window already makes at boot and again after
+	// onboarding — so the theme is there before the first paint, instead of
+	// arriving a frame later and repainting the whole shell in front of the
+	// person. A manager that cannot be read is not an error here: the window
+	// falls back to the system scheme, which is what it did before any of this.
+	var theme string
+	manager := &trendlymodels.Manager{}
+	if err := manager.Get(uid); err != nil {
+		log.Printf("studio: reading manager %s for theme failed: %v", uid, err)
+	} else if manager.Settings != nil {
+		theme = manager.Settings.Theme
+	}
+
+	c.JSON(http.StatusOK, gin.H{"brands": brands, "theme": theme})
 }
