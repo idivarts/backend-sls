@@ -114,10 +114,26 @@ func CheckOutDesign(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no such design"})
 		return
 	}
-	if d.ProjectPrefix == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "This design has nothing in it yet."})
-		return
-	}
+	/*
+	 * A design with nothing in it is checked out like any other.
+	 *
+	 * It used to be refused here, which made sense while the web was the
+	 * only editor: on the web a design stays empty until the chat has
+	 * written it a film, so "nothing in it yet" meant "come back later".
+	 * Trendly Studio does not work that way. There, a design IS a project
+	 * directory, and the desktop scaffolds an empty HyperFrames project
+	 * the moment it pulls one — so for it, nothing in the design is a
+	 * perfectly good starting point, and the refusal was the thing in the
+	 * way: every design opened from a content screen before its first film
+	 * bounced off this 400 and fell back to the web view.
+	 *
+	 * What the empty case needs instead is for the two places that reach
+	 * into the bucket by prefix to know there is no prefix yet — the
+	 * manifest below, and the copy-forward in commitProject. Both of the
+	 * mediastore helpers reject "" rather than treating it as the whole
+	 * bucket, so an unguarded call is an error, not a disaster; it still
+	 * has to be guarded for the push to work at all.
+	 */
 
 	who, name := managerOf(c)
 	device := strings.TrimSpace(req.Device)
@@ -187,6 +203,12 @@ func CheckOutDesign(c *gin.Context) {
 
 // projectManifest describes every file of the design's current project.
 func projectManifest(c *gin.Context, d *trendlymodels.Design) ([]manifestFile, error) {
+	// Nothing written yet, so nothing to list. ListPrefixDetailed refuses ""
+	// — it is not a design project — and that refusal would read to the
+	// desktop as a broken checkout rather than as an empty design.
+	if d.ProjectPrefix == "" {
+		return []manifestFile{}, nil
+	}
 	objects, err := mediastore.ListPrefixDetailed(c.Request.Context(), mediastore.TargetAttachment, d.ProjectPrefix)
 	if err != nil {
 		return nil, err
