@@ -85,6 +85,28 @@ func HTTPDesignContext(c *gin.Context) {
 			Body:  t,
 		})
 	}
+	/*
+	 * The brand kit, LAST and for a reader that did not have it.
+	 *
+	 * The web studio's agent has had this all along — buildSystemPrompt
+	 * adds it for every module. The desktop's LOCAL agent never did: it
+	 * gets its whole standing context from this endpoint, so Claude wrote
+	 * films for a brand whose colours, type and voice rules it had never
+	 * been shown, and invented a palette each time. The brand kit was the
+	 * difference between a film that looks like the brand and a film that
+	 * looks like a stock template.
+	 *
+	 * Last because it is the least specific thing here: when the whole
+	 * context is trimmed, the film and the post it is for should be the
+	 * parts that survive.
+	 */
+	if t := strings.TrimSpace(designSystemContextBlock(brandID)); t != "" {
+		blocks = append(blocks, contextBlock{
+			Key:   "designSystem",
+			Title: "Your brand's design system",
+			Body:  t,
+		})
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"designId": designID,
@@ -94,3 +116,27 @@ func HTTPDesignContext(c *gin.Context) {
 	})
 }
 
+/*
+ * designSystemContextBlock is the brand kit as the panel and the local
+ * agent want it.
+ *
+ * The same text the web studio's system prompt carries, with its own
+ * heading line taken off: the block already has a title, and "Your
+ * brand's design system / Brand Design System (…)" reads as a stutter
+ * in a panel someone opened to read. The imperative in that heading is
+ * the part that does the work, so it is kept and said once.
+ *
+ * Falls back to the whole string if the heading ever changes — a block
+ * with one redundant line is a great deal better than no brand kit.
+ */
+func designSystemContextBlock(brandID string) string {
+	out := designSystemPromptBlock(loadDesignSystem(brandID))
+	if out == "" {
+		return ""
+	}
+	const head = "Brand Design System (the brand's declared standard — every piece you create must follow it):\n"
+	if rest, ok := strings.CutPrefix(out, head); ok {
+		return "The brand's declared standard. Every piece you make for it must follow it.\n" + rest
+	}
+	return out
+}
