@@ -86,3 +86,49 @@ func TestFactsStillDescribeTheFilm(t *testing.T) {
 		}
 	}
 }
+
+// The heading this strips is in another file and nothing stops it changing.
+// If it does, the fallback keeps the brand kit and only costs a duplicated
+// line — but the stutter it was written to avoid is back, so this says so.
+func TestBrandKitHeadingStillMatches(t *testing.T) {
+	ds := &trendlymodels.BrandDesignSystem{
+		Identity: &trendlymodels.DSIdentity{Tagline: "Plan, create & schedule posts"},
+	}
+
+	full := designSystemPromptBlock(ds)
+	if full == "" {
+		t.Fatal("a design system with a tagline rendered as nothing")
+	}
+	const head = "Brand Design System (the brand's declared standard — every piece you create must follow it):\n"
+	if !strings.HasPrefix(full, head) {
+		t.Errorf("the heading designSystemContextBlock strips has changed:\n%q", full[:min(len(full), 120)])
+	}
+}
+
+func TestBrandKitBlockDropsTheStutterAndKeepsTheKit(t *testing.T) {
+	ds := &trendlymodels.BrandDesignSystem{
+		Identity: &trendlymodels.DSIdentity{
+			Tagline:  "Plan, create & schedule posts",
+			Audience: "Solo founders",
+		},
+	}
+	full := designSystemPromptBlock(ds)
+
+	// What the endpoint publishes, derived the same way but without the
+	// read, so this stays a unit test.
+	const head = "Brand Design System (the brand's declared standard — every piece you create must follow it):\n"
+	rest, ok := strings.CutPrefix(full, head)
+	if !ok {
+		t.Fatalf("heading changed, so the strip is dead code:\n%q", full)
+	}
+	body := "The brand's declared standard. Every piece you make for it must follow it.\n" + rest
+
+	if strings.Contains(body, "Brand Design System (") {
+		t.Errorf("the heading survived into the body, which reads as a stutter under the block title:\n%s", body)
+	}
+	for _, want := range []string{"Plan, create & schedule posts", "Solo founders", "must follow it"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the brand kit block lost %q:\n%s", want, body)
+		}
+	}
+}
