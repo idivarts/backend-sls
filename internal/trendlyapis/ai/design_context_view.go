@@ -58,14 +58,23 @@ func HTTPDesignContext(c *gin.Context) {
 
 	blocks := make([]contextBlock, 0, 2)
 	/*
-	 * The film block is the brief MINUS the content block, so the two are
-	 * not shown twice. Splitting on the heading rather than rebuilding the
-	 * film half keeps one source: if the brief gains a section tomorrow it
-	 * appears here without anyone remembering to add it.
+	 * FACTS, not the whole brief.
+	 *
+	 * This used to take designStudioBrief and trim the content block off
+	 * the end, which kept one source — and carried the web studio's tool
+	 * instructions along with it. Two readers got them and neither could
+	 * use them: the desktop's LOCAL agent, which edits index.html itself
+	 * and has no start_design_authoring to call (it said so, to the user,
+	 * mid-run, in a run that was otherwise going fine), and the "what the
+	 * assistant knows" panel, where "call prepare_design" is not something
+	 * a person wants to be told.
+	 *
+	 * designFilmFacts is the same builder with the instructions left out,
+	 * so a section added to the film tomorrow still appears here — and it
+	 * ends before the content block, so there is nothing left to trim.
 	 */
-	brief := designStudioBrief(brandID, designID)
+	film := designFilmFacts(brandID, designID)
 	content := designContentBlock(brandID, d.ContentID)
-	film := filmHalf(brief, content)
 	if t := strings.TrimSpace(film); t != "" {
 		blocks = append(blocks, contextBlock{Key: "film", Title: "The film on screen", Body: t})
 	}
@@ -85,20 +94,3 @@ func HTTPDesignContext(c *gin.Context) {
 	})
 }
 
-/*
-filmHalf is the brief with the content block taken off the end.
-
-Pure, and tested, for a failure that is quiet: designStudioBrief appends
-the content block LAST, so trimming it off leaves the film half — but if
-anything is ever appended after it, the trim stops matching and the
-content is shown TWICE in the panel, once under each heading. That reads
-as the assistant having been told the same thing twice, which is the one
-thing a panel built to be trusted must not imply. A test pins the
-assumption so the day it stops holding is a red build.
-*/
-func filmHalf(brief, content string) string {
-	if content == "" {
-		return brief
-	}
-	return strings.TrimSuffix(brief, content)
-}

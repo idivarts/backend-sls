@@ -523,6 +523,41 @@ func isProjectSource(rel string) bool {
 // model then reasons about half a film. The HTML comes from the read tool,
 // when the model actually needs it.
 func designStudioBrief(brandID, designID string) string {
+	return buildDesignBrief(brandID, designID, true)
+}
+
+/*
+ * designFilmFacts is what the film IS, with no instruction about how to
+ * change it.
+ *
+ * ── Why this is a separate thing from the brief ──────────────────────────
+ * designStudioBrief is two kinds of sentence at once: facts about the film
+ * (its name, its frame, what is on its timeline, what is broken) and
+ * instructions for the WEB studio's own tools — start_design_authoring,
+ * write_hyperframes_project, prepare_design, search_voices.
+ *
+ * Those tools exist on the web because the project lives in the cloud and
+ * the model cannot touch it directly. In Trendly Studio the project is a
+ * folder on the user's machine and the local agent edits index.html itself,
+ * so none of those tools are there. Handed the whole brief, the agent was
+ * told to call start_design_authoring, found it missing, and SAID SO to the
+ * user — a reported failure in a run that was going perfectly, in a design
+ * that was empty, which is exactly the run where someone is watching
+ * closely.
+ *
+ * So the context endpoint — which feeds both the local agent and the "what
+ * the assistant knows" panel — asks for the facts alone. Tool instructions
+ * belong to whichever agent actually holds the tools, and an instruction
+ * shown to a user under "what it knows" is noise even when it is true.
+ */
+func designFilmFacts(brandID, designID string) string {
+	return buildDesignBrief(brandID, designID, false)
+}
+
+// buildDesignBrief is both of the above. `tools` is what separates them,
+// and it is a parameter rather than two builders so the two can never
+// fall out of order or out of date with each other.
+func buildDesignBrief(brandID, designID string, tools bool) string {
 	if brandID == "" || designID == "" {
 		return ""
 	}
@@ -530,7 +565,22 @@ func designStudioBrief(brandID, designID string) string {
 	if err != nil || d == nil {
 		return ""
 	}
+	return renderDesignBrief(d, brandID, designID, tools)
+}
 
+/*
+ * renderDesignBrief is the text itself, given the design.
+ *
+ * Split from the read so the `tools` rule can be TESTED. The thing worth
+ * pinning is not that the words are these words — they will change — but
+ * that a facts-only build never names a tool the local agent does not
+ * have. That is a property of the output, and a property needs a test
+ * that can see the output without a Firestore client.
+ *
+ * With tools off it does no I/O at all: the content block is the only
+ * other read and it is gated too.
+ */
+func renderDesignBrief(d *trendlymodels.Design, brandID, designID string, tools bool) string {
 	var sb strings.Builder
 	sb.WriteString("THE FILM ON SCREEN\n")
 	fmt.Fprintf(&sb, "designId: %s\n", designID)
@@ -538,10 +588,12 @@ func designStudioBrief(brandID, designID string) string {
 		fmt.Fprintf(&sb, "name: %s\n", name)
 	}
 	if d.ProjectPrefix == "" {
-		sb.WriteString("This design has NOTHING IN IT YET.\n" +
-			"The user's first message is the brief. Call start_design_authoring " +
-			"with it — not write_hyperframes_project — then say in one sentence " +
-			"that it is being written, and stop.\n")
+		sb.WriteString("This design has NOTHING IN IT YET.\n")
+		if tools {
+			sb.WriteString("The user's first message is the brief. Call start_design_authoring " +
+				"with it — not write_hyperframes_project — then say in one sentence " +
+				"that it is being written, and stop.\n")
+		}
 		/*
 		 * The content matters MOST here, which is why it is repeated on a
 		 * path that returns early.
@@ -551,7 +603,14 @@ func designStudioBrief(brandID, designID string) string {
 		 * the screen they just left. Without this the director writes a
 		 * film from a two-word prompt and the user watches it guess.
 		 */
+		if tools {
+			// Only in the brief. The context endpoint publishes the content as a
+	// block of its own, so a facts-only build that carried it too would
+	// show the user the same thing twice under two headings.
+	if tools {
 		sb.WriteString(designContentBlock(brandID, d.ContentID))
+	}
+		}
 		return sb.String()
 	}
 	if d.DurationMs > 0 {
@@ -586,22 +645,29 @@ func designStudioBrief(brandID, designID string) string {
 	if pending := pendingMedia(d.Clips); pending > 0 {
 		fmt.Fprintf(&sb, "\n⚠️ %d clip(s) above are DECLARED and not fetched: they are "+
 			"on the timeline and the user can see them, but the player has nothing to "+
-			"play. Preparing the film is what fetches them — prepare_design.\n", pending)
+			"play.\n", pending)
+		if tools {
+			sb.WriteString("Preparing the film is what fetches them — prepare_design.\n")
+		}
 	}
 
 	if fault := designFault(d); fault != "" {
 		sb.WriteString(fault)
 	}
 
-	sb.WriteString("\nTo change it: read_hyperframes_project first, then " +
-		"write_hyperframes_project with the WHOLE project, the changed file(s) " +
-		"rewritten and every other file passed back unchanged. Writing saves a " +
-		"revision, so a change the user dislikes is one click back.\n")
+	if tools {
+		sb.WriteString("\nTo change it: read_hyperframes_project first, then " +
+			"write_hyperframes_project with the WHOLE project, the changed file(s) " +
+			"rewritten and every other file passed back unchanged. Writing saves a " +
+			"revision, so a change the user dislikes is one click back.\n")
+	}
 
 	// ── Who speaks ───────────────────────────────────────────────────────
 	// Said on every turn because it is the one attribute whose default is
 	// actively wrong, and because changing it is not enough on its own.
-	sb.WriteString(voiceGuidance)
+	if tools {
+		sb.WriteString(voiceGuidance)
+	}
 
 	// ── What the film is FOR ─────────────────────────────────────────────
 	// A design made from a content screen is one deliverable of a planned
