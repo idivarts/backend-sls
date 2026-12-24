@@ -239,6 +239,7 @@ func PushDesign(c *gin.Context) {
 	ctx := c.Request.Context()
 	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
+		log.Printf("design push %s/%s: reading the design: %v", brandID, designID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
 		return
 	}
@@ -290,6 +291,8 @@ func PushDesign(c *gin.Context) {
 		return
 	}
 	if cerr != nil {
+		log.Printf("design push %s/%s by %q: committing %d files: %v",
+			brandID, designID, who, len(files), cerr)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not save the change"})
 		return
 	}
@@ -331,6 +334,7 @@ func CheckInDesign(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("design checkin %s/%s by %q (force=%v): %v", brandID, designID, who, req.Force, err)
 		mysentry.Capture(err, map[string]string{"op": "design.checkin", "designId": designID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not check the design in"})
 		return
