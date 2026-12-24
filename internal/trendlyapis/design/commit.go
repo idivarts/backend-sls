@@ -132,9 +132,20 @@ func commitProject(
 		skip = append(skip, f.Path)
 	}
 	skip = append(skip, "player.html", "preview.html")
-	if _, cerr := mediastore.CopyPrefix(ctx, mediastore.TargetAttachment, from.ProjectPrefix, prefix, skip...); cerr != nil {
-		mysentry.Capture(cerr, map[string]string{"op": "design.push.copy", "designId": designID})
-		return nil, "could not save the change", false, cerr
+	/*
+	 * Nothing to carry forward from a design that has never been written.
+	 *
+	 * This is the FIRST push for a design the desktop scaffolded from
+	 * empty — see the note in CheckOutDesign. There is no previous
+	 * revision, so there is no media to bring along, and CopyPrefix would
+	 * refuse "" as not being a design project and turn a perfectly good
+	 * first push into "could not save the change".
+	 */
+	if from.ProjectPrefix != "" {
+		if _, cerr := mediastore.CopyPrefix(ctx, mediastore.TargetAttachment, from.ProjectPrefix, prefix, skip...); cerr != nil {
+			mysentry.Capture(cerr, map[string]string{"op": "design.push.copy", "designId": designID})
+			return nil, "could not save the change", false, cerr
+		}
 	}
 	if _, uerr := hfproject.Upload(ctx, brandID, designID, rev, project); uerr != nil {
 		mysentry.Capture(uerr, map[string]string{"op": "design.push.upload", "designId": designID})
