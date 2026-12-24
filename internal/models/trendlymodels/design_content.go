@@ -186,3 +186,67 @@ func mirrorToLinkedContent(
 			brandID, designID, link.ContentID, err)
 	}
 }
+
+// AttachRenderToContent puts a finished film on the post it was made for.
+//
+// This is the Go half of what services/render-worker's setDesignV3Result
+// does in Node, and it has to write the SAME two things, because the publish
+// pipeline reads one of them and the content screen reads the other:
+//
+//	attachments      — what actually publishes. The pipeline knows nothing
+//	                   about designs; a post with no video attachment has
+//	                   nothing to schedule, however finished its film is.
+//	designV3Ref.*    — what the content screen shows, and what says where
+//	                   the video came from.
+//
+// ⚠️ DOTTED PATHS, for the reason at the top of this file: the previewUrl
+// half of designV3Ref belongs to the other writer, and a map value would
+// take it with it — leaving a post that plays the render but cannot be
+// edited back into a film.
+//
+// attachments IS replaced whole, and deliberately: a design's render is the
+// post's video, not one of several. The v2 pipeline writes the same shape,
+// which is why a post rendered in Trendly Studio schedules through exactly
+// the same path as one rendered on the web.
+func AttachRenderToContent(
+	ctx context.Context,
+	brandID, contentID, designID, renderURL string,
+	durationMs, width, height int,
+) error {
+	if brandID == "" || contentID == "" || designID == "" || renderURL == "" {
+		return fmt.Errorf("AttachRenderToContent: brandID, contentID, designID and renderURL are required")
+	}
+	return UpdateContent(ctx, brandID, contentID,
+		attachRenderUpdates(designID, renderURL, durationMs, width, height, nowMs()))
+}
+
+// attachRenderUpdates is that write as data, so the dotted-path rule and the
+// zero rule can be tested without a Firestore. Both fail silently and look
+// like a player bug.
+func attachRenderUpdates(
+	designID, renderURL string,
+	durationMs, width, height int,
+	now int64,
+) []firestore.Update {
+	updates := []firestore.Update{
+		{Path: "attachments", Value: []map[string]any{
+			{"type": "video", "playUrl": renderURL},
+		}},
+		{Path: "designV3Ref.designId", Value: designID},
+		{Path: "designV3Ref.renderUrl", Value: renderURL},
+		{Path: "designV3Ref.renderedAt", Value: now},
+	}
+	// Same rule as the mirror above: zero is "the renderer did not say", not
+	// a duration. A render carries its real length, so when it is there it
+	// is better than the project's — the film on disk is the film.
+	if durationMs > 0 {
+		updates = append(updates, firestore.Update{Path: "designV3Ref.durationMs", Value: durationMs})
+	}
+	if width > 0 && height > 0 {
+		updates = append(updates,
+			firestore.Update{Path: "designV3Ref.width", Value: width},
+			firestore.Update{Path: "designV3Ref.height", Value: height},
+		)
+	}
+	return updates
+}

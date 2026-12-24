@@ -900,15 +900,26 @@ func SetDesignRenderProgress(ctx context.Context, brandID, designID string, frac
 }
 
 // SetDesignRenderResult records a finished render.
+//
+// An empty posterURL writes NOTHING, rather than an empty string. Not every
+// renderer produces a poster — Trendly Studio renders on someone's own
+// machine and has only the film — and `posterUrl: ""` is not "no poster",
+// it is a poster at the empty address: the app reads it as a thumbnail and
+// draws a broken one. Leaving the key alone also keeps a poster an earlier
+// render did produce, which is what the Node worker does with the same
+// field (services/render-worker → setDesignV3Result).
 func SetDesignRenderResult(ctx context.Context, brandID, designID, url, posterURL string) error {
-	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
+	updates := []firestore.Update{
 		{Path: "renderStatus", Value: DesignRenderDone},
 		{Path: "renderProgress", Value: 1},
 		{Path: "renderUrl", Value: url},
-		{Path: "posterUrl", Value: posterURL},
 		{Path: "renderedAt", Value: nowMs()},
 		{Path: "renderError", Value: firestore.Delete},
-	})
+	}
+	if posterURL != "" {
+		updates = append(updates, firestore.Update{Path: "posterUrl", Value: posterURL})
+	}
+	return UpdateDesign(ctx, brandID, designID, updates)
 }
 
 // MarkDesignRenderFailed records a failure with a reason the app can show.

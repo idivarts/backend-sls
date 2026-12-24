@@ -86,6 +86,13 @@ func RegisterRoutes(engine *gin.Engine) {
 	g.POST(base+"/:designId/push", PushDesign)
 	g.POST(base+"/:designId/checkin", CheckInDesign)
 
+	// A render made on someone's own machine, landed where the post can show
+	// it. Two calls because the file is tens of megabytes and goes device →
+	// bucket directly; see studio_render.go for why Studio uploads what it
+	// already rendered instead of paying for a second render in the cloud.
+	g.POST(base+"/:designId/studio-render/upload-url", StudioRenderUploadURL)
+	g.POST(base+"/:designId/studio-render/done", StudioRenderDone)
+
 	// Going back to a revision. A POST because it changes which bytes the
 	// renderer, the preview and the player all read — and the list it acts
 	// on needs no GET of its own, because revisions ride on the design
