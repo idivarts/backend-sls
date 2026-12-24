@@ -21,10 +21,12 @@ func TestOnlyThisDesignsOwnRenderKeyIsAccepted(t *testing.T) {
 		{"another brand entirely", newStudioRenderKey("b2", "d1")},
 		{"the design's own source, not a render",
 			"design-projects/b1/d1/index.html"},
+		{"anything at all inside the project prefix",
+			"design-projects/b1/d1/studio-renders/1-a.mp4"},
 		{"a sibling design whose id starts the same way",
-			"design-projects/b1/d1x/studio-renders/1-a.mp4"},
+			"design-renders/b1/d1x/1-a.mp4"},
 		{"a traversal out of the prefix",
-			"design-projects/b1/d1/studio-renders/../../../secrets.mp4"},
+			"design-renders/b1/d1/../../../secrets.mp4"},
 		{"nothing at all", ""},
 	} {
 		if ownsStudioRenderKey("b1", "d1", tc.key) {
@@ -66,5 +68,28 @@ func TestTwoRendersOfOneDesignDoNotShareAKey(t *testing.T) {
 		if !strings.HasSuffix(k, ".mp4") {
 			t.Errorf("a render key does not name an mp4: %s", k)
 		}
+	}
+}
+
+/*
+ * Renders must NOT live under design-projects/.
+ *
+ * Two things go wrong when they do, and neither shows up in a unit test of
+ * the handler — which is why the rule is pinned on the path itself:
+ *
+ *   - every push copies the project prefix forward to build the next
+ *     revision, so an 8MB film would be duplicated into each one;
+ *   - the listing helpers refuse a key that is not a design project, so the
+ *     check that the upload landed can never pass.
+ *
+ * The second one shipped. A live run was the only thing that caught it.
+ */
+func TestRendersLiveOutsideTheProjectPrefix(t *testing.T) {
+	key := newStudioRenderKey("b1", "d1")
+	if strings.HasPrefix(key, "design-projects/") {
+		t.Fatalf("a render would be copied into every revision, and could not be checked: %s", key)
+	}
+	if !strings.HasPrefix(key, "design-renders/b1/d1/") {
+		t.Errorf("a render is not where this design's renders belong: %s", key)
 	}
 }

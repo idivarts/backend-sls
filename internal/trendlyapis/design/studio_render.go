@@ -45,19 +45,29 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
-	"github.com/idivarts/backend-sls/pkg/hfproject"
 	"github.com/idivarts/backend-sls/pkg/mediastore"
 )
 
 // studioRenderPrefix is where a design's Studio renders live.
 //
-// Under the design's own project root, so the bucket reads as "everything
-// about this design is in one place" and the render task role — scoped to
-// design-projects/* — needs no widening. Renders sit in their own
-// subdirectory so the copy-forward that builds the next revision, which
-// walks the project prefix, never mistakes a 30MB MP4 for a source file.
+// ⚠️ OUTSIDE design-projects/, and that is the whole point.
+//
+// Putting them under the design's own project root read better — one place
+// for everything about a design — and was wrong twice over:
+//
+//   - Every push copies the current project prefix forward to build the
+//     next revision (commitProject → mediastore.CopyPrefix). Renders
+//     sitting under it would be copied too, so an 8MB film would be
+//     duplicated into every revision, forever, for nothing.
+//   - The listing helpers guard their argument against the design project
+//     pattern, which a renders subdirectory does not match — so the one
+//     call that checked whether the upload landed could never succeed.
+//
+// A sibling prefix has neither problem. The bucket and its distribution
+// serve the whole key space (the render worker's own output lives under
+// uploads/), so nothing about the URL changes.
 func studioRenderPrefix(brandID, designID string) string {
-	return hfproject.Prefix(brandID, designID) + "/studio-renders"
+	return fmt.Sprintf("design-renders/%s/%s", brandID, designID)
 }
 
 // newStudioRenderKey names one render.
@@ -197,21 +207,18 @@ func StudioRenderDone(c *gin.Context) {
 	// Measured, not believed. A client that signed an upload and then
 	// crashed mid-PUT would otherwise have the post claim a film at a URL
 	// that 404s, which looks to the user like a broken player rather than a
-	// failed upload. Listing the object is the cheapest proof it is there.
-	objs, lerr := mediastore.ListPrefixDetailed(ctx, mediastore.TargetAttachment, key)
-	if lerr != nil {
-		log.Printf("studio render done %s/%s: checking %s: %v", brandID, designID, key, lerr)
+	// failed upload.
+	//
+	// Stat, not a prefix listing: this is one object at one key, and the
+	// listing helpers refuse a key that is not a design project — which is
+	// what made every render 502 the first time around.
+	size, found, serr := mediastore.Stat(ctx, mediastore.TargetAttachment, key)
+	if serr != nil {
+		log.Printf("studio render done %s/%s: checking %s: %v", brandID, designID, key, serr)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not check the upload"})
 		return
 	}
-	var size int64
-	for _, o := range objs {
-		if o.Path == key {
-			size = o.Size
-			break
-		}
-	}
-	if size <= 0 {
+	if !found || size <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "that render has not finished uploading"})
 		return
 	}
