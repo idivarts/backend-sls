@@ -112,6 +112,11 @@ func RecordAsset(c *gin.Context) {
 		return
 	}
 
+	// From the middleware's accessor. The raw "userId" key this used to
+	// read is set by nothing in this repo — see managerOf in
+	// internal/trendlyapis/design/sync.go.
+	createdBy, _ := middlewares.GetUserId(c)
+
 	id, created, err := trendlymodels.RecordAsset(c.Request.Context(), brandID, &trendlymodels.Asset{
 		Kind:            req.Kind,
 		Source:          source,
@@ -125,7 +130,7 @@ func RecordAsset(c *gin.Context) {
 		Alt:             req.Alt,
 		Title:           req.Title,
 		OriginContentID: req.OriginContentID,
-		CreatedBy:       c.GetString("userId"),
+		CreatedBy:       createdBy,
 	})
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not record the asset"})

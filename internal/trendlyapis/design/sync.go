@@ -18,10 +18,12 @@ package design
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/idivarts/backend-sls/internal/middlewares"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 	"github.com/idivarts/backend-sls/pkg/hfproject"
 	"github.com/idivarts/backend-sls/pkg/mediastore"
@@ -104,6 +106,7 @@ func CheckOutDesign(c *gin.Context) {
 	ctx := c.Request.Context()
 	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
+		log.Printf("design checkout %s/%s: reading the design: %v", brandID, designID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
 		return
 	}
@@ -153,6 +156,7 @@ func CheckOutDesign(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("design checkout %s/%s by %q: %v", brandID, designID, who, cerr)
 		mysentry.Capture(cerr, map[string]string{"op": "design.checkout", "designId": designID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not check the design out"})
 		return
@@ -166,6 +170,7 @@ func CheckOutDesign(c *gin.Context) {
 		if !wasOurs {
 			_ = trendlymodels.CheckInDesign(ctx, brandID, designID, who, true)
 		}
+		log.Printf("design checkout %s/%s: listing %q: %v", brandID, designID, d.ProjectPrefix, merr)
 		mysentry.Capture(merr, map[string]string{"op": "design.checkout.manifest", "designId": designID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "could not list the design's files"})
 		return
@@ -339,8 +344,19 @@ func CheckInDesign(c *gin.Context) {
 // this in Trendly Studio" — so an empty one is not an error; the label falls
 // back to "Someone" rather than refusing the checkout over a missing
 // display name.
+//
+// ⚠️ THE ID COMES FROM THE MIDDLEWARE'S OWN ACCESSOR, never a raw context
+// key. This read used to take a "userId" key off the context — a key NOTHING
+// in this repo sets, because ValidateSessionMiddleware stores the uid under
+// "firebaseUID". So `id` was always "", and CheckOutDesign refused its own
+// precondition (`by == ""`) for every caller: checkout answered 502 "could
+// not check the design out" with nothing in the log, and a design "on the
+// web" could never be opened in Trendly Studio at all.
+//
+// The same dead key cost a day on studio_brands.go a week earlier — see
+// uid_key_test.go, which now refuses it repo-wide.
 func managerOf(c *gin.Context) (id, name string) {
-	id = c.GetString("userId")
+	id, _ = middlewares.GetUserId(c)
 	if raw, ok := c.Get("manager"); ok {
 		if m, ok := raw.(map[string]any); ok {
 			if n, ok := m["name"].(string); ok {
