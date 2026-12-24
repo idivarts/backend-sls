@@ -105,17 +105,7 @@ func handleMessageWS(req WSRequest) {
 	// The content chat edits the script. The design brief that used to sit
 	// beside this — a reference to the content's own HTML revision — went with
 	// v2; a film has its own surface and its own context, below.
-	if conv.Module == moduleContent && conv.ContextID != "" {
-		systemPrompt = systemPrompt + "\n\n" + scriptEditBrief
-	}
-	// The studio chat's context IS a film: its shape, its timeline and how to
-	// change it. A reference only — the HTML comes from read_hyperframes_project
-	// when the model needs it, rather than being inlined.
-	if moduleIsDesignStudio(conv.Module) && conv.ContextID != "" {
-		if film := designStudioBrief(conv.BrandID, conv.ContextID); film != "" {
-			systemPrompt = systemPrompt + "\n\n" + film
-		}
-	}
+	systemPrompt = withConversationBrief(systemPrompt, conv)
 
 	msgs := make([]openrouter.Message, 0, len(history)+2)
 	msgs = append(msgs, openrouter.Message{Role: "system", Content: systemPrompt})
@@ -547,7 +537,19 @@ func HTTPMessage(c *gin.Context) {
 	}
 
 	history, _ := openrouter.LoadHistory(ctx, conv.ID)
-	systemPrompt := buildSystemPrompt(brand, conv.Module, conv.BrandID, conv.ContextID)
+	/*
+	 * The same brief the websocket turn gets.
+	 *
+	 * It used to be appended only there, so a design conversation answered
+	 * over HTTP — the fallback when the socket is down, which is exactly
+	 * when a user is already having a bad time — ran with no idea what film
+	 * it was looking at. The two paths now share one function, because two
+	 * places assembling one system prompt is how they came to differ.
+	 */
+	systemPrompt := withConversationBrief(
+		buildSystemPrompt(brand, conv.Module, conv.BrandID, conv.ContextID),
+		conv,
+	)
 
 	msgs := []openrouter.Message{{Role: "system", Content: systemPrompt}}
 	msgs = append(msgs, openrouter.ToOpenRouterMessages(history)...)

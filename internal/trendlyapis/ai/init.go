@@ -35,6 +35,12 @@ func RegisterRoutes(engine *gin.Engine) {
 
 	g.GET("/models", ListModels)
 
+	// What the design chat is told about the film and the content it is for,
+	// read from the same functions that build the system prompt. The
+	// assistant shows it so the user can see the context exists and what is
+	// in it; see design_context_view.go for why it is not rebuilt client-side.
+	g.GET("/brands/:brandId/designs/:designId/context", HTTPDesignContext)
+
 	// Strategy → calendar conversion lives under its own prefix (documented
 	// contract), same manager-session middleware.
 	cs := engine.Group("/api/content-strategy",

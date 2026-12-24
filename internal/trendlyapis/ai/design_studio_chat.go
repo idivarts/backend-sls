@@ -542,6 +542,16 @@ func designStudioBrief(brandID, designID string) string {
 			"The user's first message is the brief. Call start_design_authoring " +
 			"with it — not write_hyperframes_project — then say in one sentence " +
 			"that it is being written, and stop.\n")
+		/*
+		 * The content matters MOST here, which is why it is repeated on a
+		 * path that returns early.
+		 *
+		 * An empty design made from a content screen is the case where the
+		 * user types "make it" and nothing else, because the brief is on
+		 * the screen they just left. Without this the director writes a
+		 * film from a two-word prompt and the user watches it guess.
+		 */
+		sb.WriteString(designContentBlock(brandID, d.ContentID))
 		return sb.String()
 	}
 	if d.DurationMs > 0 {
@@ -592,6 +602,55 @@ func designStudioBrief(brandID, designID string) string {
 	// Said on every turn because it is the one attribute whose default is
 	// actively wrong, and because changing it is not enough on its own.
 	sb.WriteString(voiceGuidance)
+
+	// ── What the film is FOR ─────────────────────────────────────────────
+	// A design made from a content screen is one deliverable of a planned
+	// post, and until now the chat beside it knew nothing about that post:
+	// not its title, not its brief, not the script already written for it.
+	// So the first question of every such conversation was some version of
+	// "what is this about?", asked of a user who had answered it on the
+	// screen they came from, and a film written before they answered was
+	// written against nothing.
+	//
+	// Last in the brief, deliberately. Everything above is what the film IS
+	// and how to change it, which a turn about one headline still needs;
+	// this is the standing intent behind it, and it reads as a premise
+	// rather than an instruction when it sits under them.
+	sb.WriteString(designContentBlock(brandID, d.ContentID))
+	return sb.String()
+}
+
+// designContentBlock is the content a film belongs to, for the system prompt.
+//
+// Empty for a design that stands on its own — most of them — so it costs a
+// read only when there is something to read. The text is deliberately the
+// SAME contentBriefText the content and calendar chats are given: three
+// surfaces describing one post three ways is how they come to disagree
+// about what the post says.
+func designContentBlock(brandID, contentID string) string {
+	if brandID == "" || contentID == "" {
+		return ""
+	}
+	ct, err := trendlymodels.GetContent(brandID, contentID)
+	if err != nil || ct == nil {
+		// A deleted content leaves its id behind on the design (deleting a
+		// content CLEARS the link, but a crash between the two writes does
+		// not), so this is a real case and not an error worth surfacing: the
+		// film is still editable, it just has no brief.
+		return ""
+	}
+	brief := strings.TrimSpace(contentBriefText(ct))
+	if brief == "" {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("\n\nTHE CONTENT THIS FILM IS FOR\n")
+	fmt.Fprintf(&sb, "contentId: %s\n", contentID)
+	sb.WriteString(brief)
+	sb.WriteString("\nThis is the post the film is a deliverable of. Treat its title, " +
+		"brief and script as the intent the film has to serve, and do not ask the user " +
+		"to restate anything already here. Where the film and this disagree, say so in " +
+		"one line rather than silently picking one.\n")
 	return sb.String()
 }
 
@@ -792,3 +851,34 @@ const studioDesktopInstructions = "\n\nYou are working inside the Trendly Studio
 	"The user may have something SELECTED on screen; when they do it is named " +
 	"in their message, and 'make this bigger' means that element and nothing " +
 	"else."
+
+// withConversationBrief appends the per-surface brief to a system prompt.
+//
+// ── Why this is one function and not two appends ────────────────────────
+// The websocket turn and the HTTP turn each assemble their own system
+// prompt, and only the socket appended the film. A design conversation
+// answered over HTTP — the fallback used when the socket is down, which is
+// already a bad moment — therefore ran with the brand context and nothing
+// about the film on screen: no timeline, no format, no way to change it.
+// Both call this now, so a surface added here reaches both at once.
+func withConversationBrief(systemPrompt string, conv *trendlymodels.AIConversation) string {
+	if conv == nil || conv.ContextID == "" {
+		return systemPrompt
+	}
+	// The content chat edits the script. The design brief that used to sit
+	// beside this — a reference to the content's own HTML revision — went
+	// with v2; a film has its own surface and its own context, below.
+	if conv.Module == moduleContent {
+		return systemPrompt + "\n\n" + scriptEditBrief
+	}
+	// The studio chat's context IS a film: its shape, its timeline, the
+	// content it is for, and how to change it. A reference only — the HTML
+	// comes from read_hyperframes_project when the model needs it, rather
+	// than being inlined.
+	if moduleIsDesignStudio(conv.Module) {
+		if film := designStudioBrief(conv.BrandID, conv.ContextID); film != "" {
+			return systemPrompt + "\n\n" + film
+		}
+	}
+	return systemPrompt
+}
