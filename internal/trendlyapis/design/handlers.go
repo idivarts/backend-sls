@@ -67,10 +67,16 @@ func CreateDesign(c *gin.Context) {
 		req.Name = "Untitled design"
 	}
 
+	// From the middleware's accessor, not a raw key. See managerOf in
+	// sync.go: the uid lives under "firebaseUID", and the "userId" this
+	// used to read is set by nothing, so every design ever made through
+	// here carries an empty managerId.
+	managerID, _ := middlewares.GetUserId(c)
+
 	d := &trendlymodels.Design{
 		Name:      req.Name,
 		ContentID: req.ContentID,
-		ManagerID: c.GetString("userId"),
+		ManagerID: managerID,
 		Format: trendlymodels.DesignFormat{
 			Width:  req.Width,
 			Height: req.Height,

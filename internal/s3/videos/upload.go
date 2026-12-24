@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/idivarts/backend-sls/internal/middlewares"
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 	"github.com/idivarts/backend-sls/pkg/mediastore"
 )
@@ -46,6 +47,10 @@ func S3UploadHandler(ctx *gin.Context) {
 		return
 	}
 
+	// From the middleware's accessor, not the raw "userId" key, which
+	// nothing sets — see managerOf in internal/trendlyapis/design/sync.go.
+	createdBy, _ := middlewares.GetUserId(ctx)
+
 	out, err := mediastore.PresignUpload(ctx.Request.Context(), mediastore.Spec{
 		BrandID:   ctx.Query("brandId"),
 		Target:    mediastore.TargetVideo,
@@ -53,7 +58,7 @@ func S3UploadHandler(ctx *gin.Context) {
 		Kind:      trendlymodels.AssetKindVideo,
 		Source:    trendlymodels.AssetSourceUpload,
 		ContentID: ctx.Query("contentId"),
-		CreatedBy: ctx.GetString("userId"),
+		CreatedBy: createdBy,
 		Origin:    &trendlymodels.AssetOrigin{Kind: trendlymodels.AssetOriginUpload},
 	})
 	if err != nil {
