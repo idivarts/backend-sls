@@ -142,3 +142,22 @@ func TestVoiceAndProhibitionsAreSeparable(t *testing.T) {
 		t.Error("an empty design system should add nothing")
 	}
 }
+
+/*
+ * A design can point at a post that has been deleted: deleting a content
+ * clears the link, but a crash between the two writes does not. The first
+ * live run of this phase hit one, was told "this film is a deliverable of
+ * that post", fetched it, got "not found", and invented a brief from the
+ * brand's pitch — the exact behaviour the phase exists to stop.
+ *
+ * Needs Firestore to exercise the real path, so what is pinned here is the
+ * wording: it must not promise a post it has not read.
+ */
+func TestSlimContentBlockNeverPromisesAnUnreadPost(t *testing.T) {
+	// The unlinked branch is the only one reachable without a client, and
+	// it must not claim a deliverable either.
+	out := slimContentBlock("b", "")
+	if strings.Contains(out, "deliverable of that post") {
+		t.Errorf("claims a post it does not have:\n%s", out)
+	}
+}

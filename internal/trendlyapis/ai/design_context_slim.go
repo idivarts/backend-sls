@@ -77,13 +77,32 @@ func slimContentBlock(brandID, contentID string) string {
 			"If they mention one, find it with get_content_in_timeframe and say which you " +
 			"found; let them confirm before writing the film around it.\n"
 	}
+	/*
+	 * Read before it is announced — a link can outlive the post.
+	 *
+	 * Deleting a content CLEARS the link, but a crash between the two
+	 * writes does not, so a design pointing at nothing is a real state and
+	 * not a corruption worth reporting. The first live run of this phase
+	 * hit one: the context said "this film is a deliverable of that post",
+	 * the agent called get_content_details, and got "not found". It
+	 * recovered by inventing a brief from the brand's pitch, which is the
+	 * exact behaviour the phase exists to stop.
+	 *
+	 * So a dangling link reads as no link, with the reason — otherwise the
+	 * agent spends a turn chasing an id that will never resolve.
+	 */
+	ct, err := trendlymodels.GetContent(brandID, contentID)
+	if err != nil || ct == nil {
+		return "This design POINTS AT A POST THAT NO LONGER EXISTS (" + contentID + "). " +
+			"Do not try to fetch it. Treat the user's own words as the whole brief, and " +
+			"say the link is broken if they refer to the post.\n"
+	}
+
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "contentId: %s\n", contentID)
 	// The title only — enough to know what this is without the whole post.
-	if ct, err := trendlymodels.GetContent(brandID, contentID); err == nil && ct != nil {
-		if t := strings.TrimSpace(ct.Title); t != "" {
-			fmt.Fprintf(&sb, "title: %s\n", t)
-		}
+	if t := strings.TrimSpace(ct.Title); t != "" {
+		fmt.Fprintf(&sb, "title: %s\n", t)
 	}
 	sb.WriteString("This film is a deliverable of that post. Call get_content_details for its " +
 		"script, caption, platforms and schedule, and treat that as the brief.\n")
