@@ -37,6 +37,44 @@ a user opening this wants the second. Brand-level context (memory, design
 system) is left out for the same reason and may be worth adding later —
 it is the brand's standing material rather than this design's.
 */
+/*
+ * One block, with its own heading taken off the front of it.
+ *
+ * These bodies were written as prompt text, so each opens by announcing
+ * itself — "THE FILM ON SCREEN", "THE CONTENT THIS FILM IS FOR". That is
+ * right in a prompt, where nothing else says where one section ends. Here
+ * the heading is already drawn above the body, on both the web sheet and
+ * the desktop one, so the user reads it twice:
+ *
+ *     THE FILM ON SCREEN          ← the heading
+ *     THE FILM ON SCREEN          ← the body's first line
+ *     designId: rRvfT7id7YNDWRtKDDYQ
+ *
+ * Stripped here rather than in either client, because there are two
+ * clients and the fix has to be the same on both.
+ */
+func newContextBlock(key, title, body string) contextBlock {
+	return contextBlock{Key: key, Title: title, Body: stripLeadingHeading(body, title)}
+}
+
+// stripLeadingHeading drops the body's first line when it is the title said
+// again, in any casing, with a trailing colon allowed. Anything else is left
+// exactly as it was: a body that happens to BEGIN with a sentence about the
+// film is content, not a heading.
+func stripLeadingHeading(body, title string) string {
+	line, rest, found := strings.Cut(body, "\n")
+	if !found {
+		return body
+	}
+	norm := func(s string) string {
+		return strings.ToLower(strings.TrimRight(strings.TrimSpace(s), ":"))
+	}
+	if norm(line) != norm(title) {
+		return body
+	}
+	return strings.TrimLeft(rest, "\n")
+}
+
 func HTTPDesignContext(c *gin.Context) {
 	managerID, _ := middlewares.GetUserId(c)
 	brandID := c.Param("brandId")
@@ -76,14 +114,10 @@ func HTTPDesignContext(c *gin.Context) {
 	film := designFilmFacts(brandID, designID)
 	content := designContentBlock(brandID, d.ContentID)
 	if t := strings.TrimSpace(film); t != "" {
-		blocks = append(blocks, contextBlock{Key: "film", Title: "The film on screen", Body: t})
+		blocks = append(blocks, newContextBlock("film", "The film on screen", t))
 	}
 	if t := strings.TrimSpace(content); t != "" {
-		blocks = append(blocks, contextBlock{
-			Key:   "content",
-			Title: "The content this film is for",
-			Body:  t,
-		})
+		blocks = append(blocks, newContextBlock("content", "The content this film is for", t))
 	}
 	/*
 	 * The brand kit, LAST and for a reader that did not have it.
@@ -101,11 +135,7 @@ func HTTPDesignContext(c *gin.Context) {
 	 * parts that survive.
 	 */
 	if t := strings.TrimSpace(designSystemContextBlock(brandID)); t != "" {
-		blocks = append(blocks, contextBlock{
-			Key:   "designSystem",
-			Title: "Your brand's design system",
-			Body:  t,
-		})
+		blocks = append(blocks, newContextBlock("designSystem", "Your brand's design system", t))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
