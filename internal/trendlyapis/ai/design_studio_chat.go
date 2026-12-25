@@ -683,9 +683,9 @@ func renderDesignBrief(d *trendlymodels.Design, brandID, designID string, tools 
 	//
 	// ⚠️ Gated on `tools`, exactly as the empty-design path above is, and for
 	// the same reason — which this line did not do until it was measured.
-	// HTTPDesignContext calls designFilmFacts (tools=false) and then publishes
-	// designContentBlock as a block of its own, so an ungated write here sent
-	// the local agent the whole post TWICE: on
+	// The facts-only build is what get_design_brief answers with, and what
+	// the standing context used to carry beside its own content block, so an
+	// ungated write here sent the local agent the whole post TWICE: on
 	// "Your Calendar Shouldn't Live in a Spreadsheet" that was 6,782 chars of
 	// verbatim duplicate inside a 16,617-char context, about 1,700 tokens on
 	// every single turn. The "what the assistant knows" panel showed it twice
