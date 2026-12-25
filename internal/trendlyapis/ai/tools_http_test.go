@@ -2,6 +2,7 @@ package ai
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/idivarts/backend-sls/internal/trendlyapis/ai/tools"
@@ -18,9 +19,27 @@ import (
 func TestPublishedSchemasAreValid(t *testing.T) {
 	for _, tool := range tools.AllTools() {
 		s := publishableSchema(tool.Function.Parameters)
-		for k, v := range s {
+		/*
+		 * Checked through the JSON, not through `v == nil`.
+		 *
+		 * That is the check the first fix used, and it passed while the
+		 * deployed catalogue still carried `"required": null` — because a
+		 * typed nil slice in an `any` is not equal to nil. The only
+		 * honest question is what the client actually receives.
+		 */
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Errorf("%s: will not marshal: %v", tool.Function.Name, err)
+			continue
+		}
+		var back map[string]any
+		if err := json.Unmarshal(b, &back); err != nil {
+			t.Errorf("%s: will not round-trip: %v", tool.Function.Name, err)
+			continue
+		}
+		for k, v := range back {
 			if v == nil {
-				t.Errorf("%s: %q is null", tool.Function.Name, k)
+				t.Errorf("%s: %q arrives as null — %s", tool.Function.Name, k, b)
 			}
 		}
 		if s["type"] != "object" {
@@ -28,9 +47,6 @@ func TestPublishedSchemasAreValid(t *testing.T) {
 		}
 		if _, ok := s["properties"]; !ok {
 			t.Errorf("%s: no properties", tool.Function.Name)
-		}
-		if _, err := json.Marshal(s); err != nil {
-			t.Errorf("%s: will not marshal: %v", tool.Function.Name, err)
 		}
 	}
 }
@@ -55,5 +71,17 @@ func TestPublishableSchemaOfNil(t *testing.T) {
 	}
 	if _, ok := out["properties"]; !ok {
 		t.Error("no properties")
+	}
+}
+
+// The exact shape that got through the first time.
+func TestPublishableSchemaDropsATypedNil(t *testing.T) {
+	var none []string
+	out := publishableSchema(map[string]any{
+		"type": "object", "properties": map[string]any{}, "required": none,
+	})
+	b, _ := json.Marshal(out)
+	if strings.Contains(string(b), "null") {
+		t.Fatalf("a typed nil survived: %s", b)
 	}
 }
