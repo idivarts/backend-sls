@@ -41,6 +41,13 @@ func RegisterRoutes(engine *gin.Engine) {
 	// in it; see design_context_view.go for why it is not rebuilt client-side.
 	g.GET("/brands/:brandId/designs/:designId/context", HTTPDesignContext)
 
+	// The fetch tools, for a caller that is not our own model loop — the
+	// desktop's local agent, which runs on the user's own Claude and has no
+	// other way to ask the brand anything. Both membership-checked on the
+	// brand in the path; see tools_http.go.
+	g.GET("/brands/:brandId/tools", HTTPListTools)
+	g.POST("/brands/:brandId/tools/:name", HTTPRunTool)
+
 	// Strategy → calendar conversion lives under its own prefix (documented
 	// contract), same manager-session middleware.
 	cs := engine.Group("/api/content-strategy",
