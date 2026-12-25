@@ -487,7 +487,7 @@ func TestFactsOnlyBriefNeverCarriesTheContent(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := renderDesignBrief(tc.d, "brand", "design", false)
+			out := renderDesignBrief(tc.d, "design")
 			if strings.Contains(out, "THE CONTENT THIS FILM IS FOR") {
 				t.Error("a facts-only brief carried the content block; the context endpoint adds it separately")
 			}
