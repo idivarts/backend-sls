@@ -603,13 +603,11 @@ func renderDesignBrief(d *trendlymodels.Design, brandID, designID string, tools 
 		 * the screen they just left. Without this the director writes a
 		 * film from a two-word prompt and the user watches it guess.
 		 */
+		// Only in the brief. The context endpoint publishes the content as
+		// a block of its own, so a facts-only build that carried it too
+		// would show the user the same thing twice under two headings.
 		if tools {
-			// Only in the brief. The context endpoint publishes the content as a
-	// block of its own, so a facts-only build that carried it too would
-	// show the user the same thing twice under two headings.
-	if tools {
-		sb.WriteString(designContentBlock(brandID, d.ContentID))
-	}
+			sb.WriteString(designContentBlock(brandID, d.ContentID))
 		}
 		return sb.String()
 	}
@@ -682,7 +680,19 @@ func renderDesignBrief(d *trendlymodels.Design, brandID, designID string, tools 
 	// and how to change it, which a turn about one headline still needs;
 	// this is the standing intent behind it, and it reads as a premise
 	// rather than an instruction when it sits under them.
-	sb.WriteString(designContentBlock(brandID, d.ContentID))
+	//
+	// ⚠️ Gated on `tools`, exactly as the empty-design path above is, and for
+	// the same reason — which this line did not do until it was measured.
+	// HTTPDesignContext calls designFilmFacts (tools=false) and then publishes
+	// designContentBlock as a block of its own, so an ungated write here sent
+	// the local agent the whole post TWICE: on
+	// "Your Calendar Shouldn't Live in a Spreadsheet" that was 6,782 chars of
+	// verbatim duplicate inside a 16,617-char context, about 1,700 tokens on
+	// every single turn. The "what the assistant knows" panel showed it twice
+	// too, under two different headings.
+	if tools {
+		sb.WriteString(designContentBlock(brandID, d.ContentID))
+	}
 	return sb.String()
 }
 
