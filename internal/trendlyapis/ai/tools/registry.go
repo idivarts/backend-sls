@@ -61,6 +61,12 @@ var registry = []Registered{
 	pastStrategies(),
 	strategyContent(),
 
+	// Designs — the film the studio agent is sitting in
+	designDetails(),
+	designBrief(),
+	designsForContent(),
+	brandKitCSSTool(),
+
 	// Assets & media
 	mediaLibrary(),
 	searchMedia(),
