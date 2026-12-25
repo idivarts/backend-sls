@@ -23,6 +23,12 @@ import (
 // pressed Render days earlier is the worse outcome, so the scheduler starts
 // the render itself and comes back. That spends tokens without asking, which
 // is deliberate and predates this: see the note on gating in SubmitDesignV3Render.
+//
+// It does that ONLY when the post has no film on it at all. A post that
+// already carries a playable video publishes that video, even if the design
+// has been edited since it was rendered — see ensureRendered. The user can
+// see the film on the page and re-render it in one click; the scheduler
+// cannot see what they intended, so it does not spend their tokens guessing.
 
 // renderWaitDelaySeconds is how long to wait before re-checking a render that
 // is still running. Long enough that a carousel is usually done on the first
@@ -34,16 +40,48 @@ const renderWaitDelaySeconds int64 = 60
 // that waits forever is indistinguishable to the user from one that is stuck.
 const maxRenderWaits = 10
 
+// resolveFilmTarget is a variable so a test can assert it is NOT reached.
+// The order of the two checks in ensureRendered is the whole fix — a post
+// that already carries a film must be published without the design ever
+// being read — and an order is not something a test can see from the outside.
+var resolveFilmTarget = rendering.ResolveFilmTarget
+
 // ensureRendered reports whether the publish should be DEFERRED because the
 // content's design still has to be rendered.
 //
 // Returns (false, nil) for everything that is ready to publish now — including
 // content with no design at all, which is the common case.
 func ensureRendered(brandID, contentID string, ct *trendlymodels.Content, attempt int) (bool, error) {
+	// ── A post that already carries a film publishes it ─────────────────
+	// Publishing sends ATTACHMENTS. If one of them is a playable video then
+	// the thing this gate exists to wait for is already here, and there is
+	// nothing to wait for.
+	//
+	// This check used to not exist, so the gate went straight to the design
+	// and asked whether the DESIGN had a current renderUrl — a different
+	// question with a different answer. Saving a revision CLEARS the
+	// design's renderUrl on purpose (the film changed, so the Render button
+	// has to come back), but the MP4 already attached to the post stays
+	// attached and stays playable. The gate read the cleared field,
+	// concluded the film had never been rendered, and started a fresh render
+	// at publish time: ~5,000 tokens nobody asked for and minutes of delay —
+	// and on dev it could not even do that, because scheduled_publish_sqs
+	// had no queue name, so a post with a perfectly good film on it failed
+	// on all five destinations with "render queue is not configured for this
+	// stage".
+	//
+	// Publishing what is attached can ship a cut made before the last edit.
+	// That state is visible and fixable — the film is on the page for anyone
+	// to look at, and re-rendering is one button — whereas spending the
+	// user's tokens at 9am to overrule them is neither.
+	if hasPlayableVideo(ct) {
+		return false, nil
+	}
+
 	// The DESIGN document, not the pointer cached on the content: the pointer
 	// is what the app reads, and a cache is exactly what must not decide
 	// whether to spend money on a render.
-	target, err := rendering.ResolveFilmTarget(context.Background(), brandID, ct)
+	target, err := resolveFilmTarget(context.Background(), brandID, ct)
 	if err != nil || target == nil {
 		// Can't tell, or no film — publish what we have rather than blocking
 		// on a read. A post whose media is an upload lands here, which is the
@@ -84,6 +122,25 @@ func ensureRendered(brandID, contentID string, ct *trendlymodels.Content, attemp
 	}
 	log.Printf("publishing: deferred content %s pending render of film %s", contentID, target.DesignID)
 	return true, nil
+}
+
+// hasPlayableVideo reports whether the post already carries a film that can be
+// sent right now.
+//
+// Deliberately the same test the app's own pre-publish gate makes
+// (`playUrl || appleUrl`): two surfaces disagreeing about whether a post has a
+// video is how a post passes the button in the morning and fails in the queue
+// at nine.
+func hasPlayableVideo(ct *trendlymodels.Content) bool {
+	if ct == nil {
+		return false
+	}
+	for _, a := range ct.Attachments {
+		if a.PlayURL != "" || a.AppleURL != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // PublishOrDeferForRender is what the queue worker calls instead of
