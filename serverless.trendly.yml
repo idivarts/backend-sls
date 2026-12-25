@@ -632,6 +632,24 @@ functions:
         - 'service-account.json'
         - 'key-secrets.json'
         - 'templates/*'
+    # This function DISPATCHES renders too. Publishing a post whose film has
+    # never been rendered does not fail and does not publish a blank: the gate
+    # in internal/trendlyapis/publishing/render_gate.go starts the render and
+    # re-queues itself until the MP4 exists.
+    #
+    # ⚠️ Third time: trendly_studio_apis, then studio_sqs, now here. The queue
+    # and the job definition exist, batch:SubmitJob is provider-wide so the
+    # permission was never the problem, and the only missing thing was telling
+    # THIS function their names. The failure is silent at deploy time and
+    # surfaces as every destination of a scheduled post reading
+    # "could not render the film for this post: render queue is not configured
+    # for this stage" — which reads like infrastructure that does not exist.
+    # TestEveryFunctionThatDispatchesRendersKnowsTheQueue now fails instead.
+    environment:
+      VIDEO_RENDER_JOB_QUEUE:
+        Ref: RenderJobQueue
+      VIDEO_RENDER_JOB_DEFINITION:
+        Ref: RenderJobDefinition
     # Also serves instant publish-now / retry jobs, which publish to every
     # destination concurrently and may upload large video (YouTube/IG/FB) — well
     # beyond the 30s HTTP limit, hence the queue. Set to the Lambda max (900s) so a
