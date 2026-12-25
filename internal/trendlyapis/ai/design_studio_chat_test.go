@@ -458,3 +458,42 @@ func TestDesktopIsStillTheDesignStudio(t *testing.T) {
 		t.Fatal("the desktop lost the craft standards")
 	}
 }
+
+/*
+ * A facts-only build must not carry the post.
+ *
+ * HTTPDesignContext calls designFilmFacts (tools=false) and then publishes
+ * designContentBlock as a block of its own. The tail write here was not
+ * gated, so the local agent was sent the whole post twice: on a real design
+ * that was 6,782 chars of verbatim duplicate inside a 16,617-char context —
+ * ~1,700 tokens on every turn — and the "what the assistant knows" panel
+ * showed it twice under two headings.
+ *
+ * Both paths through renderDesignBrief have to be covered, because the
+ * empty-design path returns early and was already gated while the tail was
+ * not. A design with a ContentID and tools=false must also make no Firestore
+ * call, which is what lets this test exist without a client.
+ */
+func TestFactsOnlyBriefNeverCarriesTheContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		d    *trendlymodels.Design
+	}{
+		{"empty design", &trendlymodels.Design{ContentID: "EbCkEdmUGgsxSUHZPOXq"}},
+		{"written design", &trendlymodels.Design{
+			ContentID:     "EbCkEdmUGgsxSUHZPOXq",
+			ProjectPrefix: "design-projects/b/d/revisions/3",
+			DurationMs:    34200,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := renderDesignBrief(tc.d, "brand", "design", false)
+			if strings.Contains(out, "THE CONTENT THIS FILM IS FOR") {
+				t.Error("a facts-only brief carried the content block; the context endpoint adds it separately")
+			}
+			if strings.Contains(out, "contentId:") {
+				t.Error("a facts-only brief named the contentId in the film block")
+			}
+		})
+	}
+}

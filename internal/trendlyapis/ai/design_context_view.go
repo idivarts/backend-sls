@@ -130,13 +130,47 @@ func HTTPDesignContext(c *gin.Context) {
  * with one redundant line is a great deal better than no brand kit.
  */
 func designSystemContextBlock(brandID string) string {
-	out := designSystemPromptBlock(loadDesignSystem(brandID))
-	if out == "" {
-		return ""
-	}
+	ds := loadDesignSystem(brandID)
+	out := designSystemPromptBlock(ds)
+
+	/*
+	 * ── The kit the agent can actually USE ───────────────────────────────
+	 *
+	 * designSystemPromptBlock is prose: identity, voice, rules, imagery,
+	 * and the colours and fonts written out as English. Useful to read,
+	 * impossible to paste into a film — and it mentions no logo at all,
+	 * because the Logos array never had a sentence written for it.
+	 *
+	 * So the LOCAL agent, whose entire brand knowledge comes from this
+	 * endpoint, had three logo URLs sitting in Firestore and no way to
+	 * learn any of them. It drew its own wordmark. Meanwhile the web
+	 * studio had had the URLs all along: buildSystemPrompt appends
+	 * brandKitCSS for every design module. One reader got custom
+	 * properties it could drop straight into CSS; the other got an
+	 * adjective.
+	 *
+	 * Both now, in one block: the prose first because it is what a person
+	 * reads in the "what the assistant knows" panel, the variables after
+	 * it because they are what the model types.
+	 */
+	// Error dropped on purpose: the brand is wanted only for the avatar
+	// brandKitCSS falls back to when no logo has been uploaded, and
+	// brandLogoURL takes nil. A missing fallback costs one CSS variable and
+	// is not worth failing the whole context over.
+	brand, _ := loadBrand(brandID)
+	css := brandKitCSS(ds, brandLogoURL(brand))
+
 	const head = "Brand Design System (the brand's declared standard — every piece you create must follow it):\n"
 	if rest, ok := strings.CutPrefix(out, head); ok {
-		return "The brand's declared standard. Every piece you make for it must follow it.\n" + rest
+		out = "The brand's declared standard. Every piece you make for it must follow it.\n" + rest
 	}
-	return out
+	if css == "" {
+		return out
+	}
+	kit := "Brand kit CSS variables — use these custom properties in any film you " +
+		"write so colours, type and logo match the brand:\n" + css
+	if strings.TrimSpace(out) == "" {
+		return kit
+	}
+	return out + "\n\n" + kit
 }
