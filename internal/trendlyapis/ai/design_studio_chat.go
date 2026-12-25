@@ -515,49 +515,34 @@ func isProjectSource(rel string) bool {
 	return false
 }
 
-// designStudioBrief is the film, as the chat is told about it.
-//
-// A REFERENCE, deliberately: the shape of the film and what is selected,
-// never the HTML. The content surface learned this the hard way — a design
-// inlined into the system prompt truncates a long conversation, and the
-// model then reasons about half a film. The HTML comes from the read tool,
-// when the model actually needs it.
-func designStudioBrief(brandID, designID string) string {
-	return buildDesignBrief(brandID, designID, true)
-}
-
 /*
- * designFilmFacts is what the film IS, with no instruction about how to
- * change it.
+ * designStudioBrief is the film, as the WEB chat is told about it.
  *
- * ── Why this is a separate thing from the brief ──────────────────────────
- * designStudioBrief is two kinds of sentence at once: facts about the film
- * (its name, its frame, what is on its timeline, what is broken) and
- * instructions for the WEB studio's own tools — start_design_authoring,
- * write_hyperframes_project, prepare_design, search_voices.
+ * A REFERENCE, deliberately: the shape of the film, never the HTML. The
+ * content surface learned this the hard way — a design inlined into the
+ * system prompt truncates a long conversation, and the model then reasons
+ * about half a film. The HTML comes from the read tool when it is needed.
  *
- * Those tools exist on the web because the project lives in the cloud and
- * the model cannot touch it directly. In Trendly Studio the project is a
- * folder on the user's machine and the local agent edits index.html itself,
- * so none of those tools are there. Handed the whole brief, the agent was
- * told to call start_design_authoring, found it missing, and SAID SO to the
- * user — a reported failure in a run that was going perfectly, in a design
- * that was empty, which is exactly the run where someone is watching
- * closely.
+ * ── Why it is composed here and not a flag on renderDesignBrief ─────────
+ * It used to be buildDesignBrief(…, tools: true): one function producing
+ * two different documents depending on a boolean, with eight `if tools`
+ * scattered through it. That is how a line went UNGATED for weeks and sent
+ * the local agent the whole post twice — nobody reading it could hold both
+ * documents in their head at once.
  *
- * So the context endpoint — which feeds both the local agent and the "what
- * the assistant knows" panel — asks for the facts alone. Tool instructions
- * belong to whichever agent actually holds the tools, and an instruction
- * shown to a user under "what it knows" is noise even when it is true.
+ * They are separate things, so they are written separately now. The facts
+ * build is renderDesignBrief, which get_design_brief answers with. This is
+ * the standing prompt: the same slim head the desktop gets, the web
+ * studio's own instructions, and the post.
+ *
+ * ── Why this one is slim too ────────────────────────────────────────────
+ * The timeline, the post and the brand kit used to be pasted here on every
+ * turn, the same ~2,900 tokens Phase 4 took out of the desktop's context.
+ * The web chat has the same 49 tools, so it can ask; and the film itself is
+ * written by the authoring JOB, which loads its own brand kit
+ * (design/brandkit.go) and never read this prompt.
  */
-func designFilmFacts(brandID, designID string) string {
-	return buildDesignBrief(brandID, designID, false)
-}
-
-// buildDesignBrief is both of the above. `tools` is what separates them,
-// and it is a parameter rather than two builders so the two can never
-// fall out of order or out of date with each other.
-func buildDesignBrief(brandID, designID string, tools bool) string {
+func designStudioBrief(brandID, designID string) string {
 	if brandID == "" || designID == "" {
 		return ""
 	}
@@ -565,22 +550,115 @@ func buildDesignBrief(brandID, designID string, tools bool) string {
 	if err != nil || d == nil {
 		return ""
 	}
-	return renderDesignBrief(d, brandID, designID, tools)
+	return renderStudioBrief(d, brandID, designID)
+}
+
+// renderStudioBrief is the text, given the design — the half that can be
+// read in a test without a Firestore client.
+func renderStudioBrief(d *trendlymodels.Design, brandID, designID string) string {
+	var sb strings.Builder
+	sb.WriteString("THE FILM ON SCREEN\n")
+	sb.WriteString(slimFilmBlock(d, designID))
+
+	if d.ProjectPrefix == "" {
+		/*
+		 * The empty case ends here, and the instruction is the whole point
+		 * of it: a first message is a BRIEF, and the thing to do with a
+		 * brief is queue the job, not start typing HTML.
+		 *
+		 * ⚠️ THE ORDER MATTERS, and it is the one thing this phase could
+		 * have quietly broken. The authoring job does NOT read the post —
+		 * design/brandkit.go loads the brand, nothing loads the content —
+		 * so the brief handed to start_design_authoring is the ONLY way
+		 * the post reaches the film. While the whole post was pasted into
+		 * this prompt that was free. Now it is a fetch, and "use the
+		 * user's first message as the brief" on its own would mean a film
+		 * written from the words "make it" for a post that already says
+		 * exactly what it should be.
+		 */
+		if strings.TrimSpace(d.ContentID) != "" {
+			sb.WriteString("Call get_content_details FIRST, then call start_design_authoring " +
+				"with a brief that carries the post's script and intent together with " +
+				"anything the user just added — not write_hyperframes_project. The job " +
+				"never reads the post itself, so whatever you leave out of the brief is " +
+				"not in the film. Then say in one sentence that it is being written, and " +
+				"stop.\n")
+		} else {
+			sb.WriteString("Call start_design_authoring with the user's first message as the " +
+				"brief — not write_hyperframes_project — then say in one sentence that it " +
+				"is being written, and stop.\n")
+		}
+		sb.WriteString("\n" + slimContentBlock(brandID, d.ContentID))
+		return sb.String()
+	}
+
+	/*
+	 * ── What is on the timeline but not in the film ─────────────────────
+	 * A declared clip looks identical to a resolved one in every list the
+	 * model is given, and the difference is the whole reason a user hears
+	 * nothing. A COUNT survives the shrink because it is four words and
+	 * the model cannot find it out without being told to go looking.
+	 */
+	if pending := pendingMedia(d.Clips); pending > 0 {
+		fmt.Fprintf(&sb, "\n⚠️ %d clip(s) are DECLARED and not fetched: they are on the "+
+			"timeline and the user can see them, but the player has nothing to play. "+
+			"Preparing the film is what fetches them — prepare_design.\n", pending)
+	}
+	if fault := designFault(d); fault != "" {
+		sb.WriteString(fault)
+	}
+
+	sb.WriteString("\nTo change it: read_hyperframes_project first, then " +
+		"write_hyperframes_project with the WHOLE project, the changed file(s) " +
+		"rewritten and every other file passed back unchanged. Writing saves a " +
+		"revision, so a change the user dislikes is one click back.\n")
+
+	// Said on every turn because it is the one attribute whose default is
+	// actively wrong, and because changing it is not enough on its own.
+	sb.WriteString(voiceGuidance)
+
+	sb.WriteString("\n" + slimContentBlock(brandID, d.ContentID))
+	return sb.String()
 }
 
 /*
- * renderDesignBrief is the text itself, given the design.
+ * designFilmFacts is what the film IS: the shape and the timeline, with no
+ * instruction about how to change it and nothing about the post.
  *
- * Split from the read so the `tools` rule can be TESTED. The thing worth
- * pinning is not that the words are these words — they will change — but
- * that a facts-only build never names a tool the local agent does not
- * have. That is a property of the output, and a property needs a test
- * that can see the output without a Firestore client.
+ * This is what get_design_brief answers with, so it is a reference
+ * document — read when a turn needs the clips, not carried on every one.
+ * The standing prompts name it instead: see design_context_slim.go for the
+ * desktop and designStudioBrief above for the web.
  *
- * With tools off it does no I/O at all: the content block is the only
- * other read and it is gated too.
+ * ── Why it names no tool ────────────────────────────────────────────────
+ * start_design_authoring, write_hyperframes_project, prepare_design and
+ * search_voices exist on the WEB because the project lives in the cloud and
+ * the model cannot touch it directly. In Trendly Studio the project is a
+ * folder on the user's machine and the local agent edits index.html itself,
+ * so none of them are there. Handed a brief that named them, the agent was
+ * told to call start_design_authoring, found it missing, and SAID SO to the
+ * user — a reported failure in a run that was going perfectly, in an empty
+ * design, which is exactly the run where someone is watching closely.
+ *
+ * This is also what the "what the assistant knows" panel shows, and an
+ * instruction under "what it knows" is noise even when it is true.
+ * TestFactsNameNoToolTheLocalAgentLacks holds the line.
  */
-func renderDesignBrief(d *trendlymodels.Design, brandID, designID string, tools bool) string {
+func designFilmFacts(brandID, designID string) string {
+	// Guarded because a tool's "required" is advisory: get_design_brief can
+	// be called with an empty designId, and an empty Firestore path is an
+	// error worth not making.
+	if brandID == "" || designID == "" {
+		return ""
+	}
+	d, err := trendlymodels.GetDesign(context.Background(), brandID, designID)
+	if err != nil || d == nil {
+		return ""
+	}
+	return renderDesignBrief(d, designID)
+}
+
+func renderDesignBrief(d *trendlymodels.Design, designID string) string {
 	var sb strings.Builder
 	sb.WriteString("THE FILM ON SCREEN\n")
 	fmt.Fprintf(&sb, "designId: %s\n", designID)
@@ -589,26 +667,6 @@ func renderDesignBrief(d *trendlymodels.Design, brandID, designID string, tools 
 	}
 	if d.ProjectPrefix == "" {
 		sb.WriteString("This design has NOTHING IN IT YET.\n")
-		if tools {
-			sb.WriteString("The user's first message is the brief. Call start_design_authoring " +
-				"with it — not write_hyperframes_project — then say in one sentence " +
-				"that it is being written, and stop.\n")
-		}
-		/*
-		 * The content matters MOST here, which is why it is repeated on a
-		 * path that returns early.
-		 *
-		 * An empty design made from a content screen is the case where the
-		 * user types "make it" and nothing else, because the brief is on
-		 * the screen they just left. Without this the director writes a
-		 * film from a two-word prompt and the user watches it guess.
-		 */
-		// Only in the brief. The context endpoint publishes the content as
-		// a block of its own, so a facts-only build that carried it too
-		// would show the user the same thing twice under two headings.
-		if tools {
-			sb.WriteString(designContentBlock(brandID, d.ContentID))
-		}
 		return sb.String()
 	}
 	if d.DurationMs > 0 {
@@ -644,89 +702,12 @@ func renderDesignBrief(d *trendlymodels.Design, brandID, designID string, tools 
 		fmt.Fprintf(&sb, "\n⚠️ %d clip(s) above are DECLARED and not fetched: they are "+
 			"on the timeline and the user can see them, but the player has nothing to "+
 			"play.\n", pending)
-		if tools {
-			sb.WriteString("Preparing the film is what fetches them — prepare_design.\n")
-		}
 	}
 
 	if fault := designFault(d); fault != "" {
 		sb.WriteString(fault)
 	}
 
-	if tools {
-		sb.WriteString("\nTo change it: read_hyperframes_project first, then " +
-			"write_hyperframes_project with the WHOLE project, the changed file(s) " +
-			"rewritten and every other file passed back unchanged. Writing saves a " +
-			"revision, so a change the user dislikes is one click back.\n")
-	}
-
-	// ── Who speaks ───────────────────────────────────────────────────────
-	// Said on every turn because it is the one attribute whose default is
-	// actively wrong, and because changing it is not enough on its own.
-	if tools {
-		sb.WriteString(voiceGuidance)
-	}
-
-	// ── What the film is FOR ─────────────────────────────────────────────
-	// A design made from a content screen is one deliverable of a planned
-	// post, and until now the chat beside it knew nothing about that post:
-	// not its title, not its brief, not the script already written for it.
-	// So the first question of every such conversation was some version of
-	// "what is this about?", asked of a user who had answered it on the
-	// screen they came from, and a film written before they answered was
-	// written against nothing.
-	//
-	// Last in the brief, deliberately. Everything above is what the film IS
-	// and how to change it, which a turn about one headline still needs;
-	// this is the standing intent behind it, and it reads as a premise
-	// rather than an instruction when it sits under them.
-	//
-	// ⚠️ Gated on `tools`, exactly as the empty-design path above is, and for
-	// the same reason — which this line did not do until it was measured.
-	// The facts-only build is what get_design_brief answers with, and what
-	// the standing context used to carry beside its own content block, so an
-	// ungated write here sent the local agent the whole post TWICE: on
-	// "Your Calendar Shouldn't Live in a Spreadsheet" that was 6,782 chars of
-	// verbatim duplicate inside a 16,617-char context, about 1,700 tokens on
-	// every single turn. The "what the assistant knows" panel showed it twice
-	// too, under two different headings.
-	if tools {
-		sb.WriteString(designContentBlock(brandID, d.ContentID))
-	}
-	return sb.String()
-}
-
-// designContentBlock is the content a film belongs to, for the system prompt.
-//
-// Empty for a design that stands on its own — most of them — so it costs a
-// read only when there is something to read. The text is deliberately the
-// SAME contentBriefText the content and calendar chats are given: three
-// surfaces describing one post three ways is how they come to disagree
-// about what the post says.
-func designContentBlock(brandID, contentID string) string {
-	if brandID == "" || contentID == "" {
-		return ""
-	}
-	ct, err := trendlymodels.GetContent(brandID, contentID)
-	if err != nil || ct == nil {
-		// A deleted content leaves its id behind on the design (deleting a
-		// content CLEARS the link, but a crash between the two writes does
-		// not), so this is a real case and not an error worth surfacing: the
-		// film is still editable, it just has no brief.
-		return ""
-	}
-	brief := strings.TrimSpace(contentBriefText(ct))
-	if brief == "" {
-		return ""
-	}
-	var sb strings.Builder
-	sb.WriteString("\n\nTHE CONTENT THIS FILM IS FOR\n")
-	fmt.Fprintf(&sb, "contentId: %s\n", contentID)
-	sb.WriteString(brief)
-	sb.WriteString("\nThis is the post the film is a deliverable of. Treat its title, " +
-		"brief and script as the intent the film has to serve, and do not ask the user " +
-		"to restate anything already here. Where the film and this disagree, say so in " +
-		"one line rather than silently picking one.\n")
 	return sb.String()
 }
 

@@ -35,7 +35,7 @@ func aFilm() *trendlymodels.Design {
 }
 
 func TestFactsNameNoToolTheLocalAgentLacks(t *testing.T) {
-	got := renderDesignBrief(aFilm(), "B1", "D1", false)
+	got := renderDesignBrief(aFilm(), "D1")
 
 	for _, tool := range webOnlyTools {
 		if strings.Contains(got, tool) {
@@ -50,7 +50,7 @@ func TestFactsForAnEmptyFilmNameNoTool(t *testing.T) {
 	d := aFilm()
 	d.ProjectPrefix = ""
 
-	got := renderDesignBrief(d, "B1", "D1", false)
+	got := renderDesignBrief(d, "D1")
 
 	for _, tool := range webOnlyTools {
 		if strings.Contains(got, tool) {
@@ -68,7 +68,7 @@ func TestFactsForAnEmptyFilmNameNoTool(t *testing.T) {
 // "fix" these tests and break the web studio, which is the failure this
 // guards against.
 func TestTheWebBriefStillInstructsItsTools(t *testing.T) {
-	got := renderDesignBrief(aFilm(), "B1", "D1", true)
+	got := renderStudioBrief(aFilm(), "B1", "D1")
 
 	for _, tool := range []string{"read_hyperframes_project", "write_hyperframes_project", "search_voices"} {
 		if !strings.Contains(got, tool) {
@@ -78,7 +78,7 @@ func TestTheWebBriefStillInstructsItsTools(t *testing.T) {
 }
 
 func TestFactsStillDescribeTheFilm(t *testing.T) {
-	got := renderDesignBrief(aFilm(), "B1", "D1", false)
+	got := renderDesignBrief(aFilm(), "D1")
 
 	for _, want := range []string{"THE FILM ON SCREEN", "designId: D1", "Winter sale reel", "1080x1920"} {
 		if !strings.Contains(got, want) {
@@ -190,5 +190,140 @@ func TestNewContextBlockKeepsKeyAndTitle(t *testing.T) {
 	}
 	if b.Body != "length: 44.5s" {
 		t.Errorf("body = %q", b.Body)
+	}
+}
+
+/*
+ * The web brief is the id map plus instructions — never the timeline.
+ *
+ * The clips used to be pasted here on every turn of every conversation,
+ * including the ones that only answer a question. They are a lookup now,
+ * and this is what stops a well-meaning "the model would answer better if
+ * it could see the timeline" putting ~1,500 tokens back on every message.
+ */
+func TestTheWebBriefNamesTheTimelineRatherThanPastingIt(t *testing.T) {
+	d := aFilm()
+	d.Clips = []trendlymodels.DesignClip{
+		{TrackIndex: 0, Kind: "text", Label: "Hook", ElementID: "e1", StartMs: 0, DurationMs: 3000},
+		{TrackIndex: 1, Kind: "image", Label: "Product", ElementID: "e2", StartMs: 3000, DurationMs: 4000},
+	}
+
+	got := renderStudioBrief(d, "B1", "D1")
+
+	if !strings.Contains(got, "get_design_brief") {
+		t.Errorf("does not say how to see the timeline:\n%s", got)
+	}
+	for _, leaked := range []string{"timeline (row", "Hook", "e1", "Product"} {
+		if strings.Contains(got, leaked) {
+			t.Errorf("the timeline is pasted into the standing prompt (%q):\n%s", leaked, got)
+		}
+	}
+}
+
+/*
+ * A DECLARED clip looks identical to a resolved one in every list the
+ * model is given, and the difference is the whole reason a user hears
+ * nothing. A count is four words and the model cannot find it out without
+ * being told to go looking, so it survives the shrink.
+ */
+func TestTheWebBriefStillWarnsAboutUnfetchedMedia(t *testing.T) {
+	d := aFilm()
+	d.Clips = []trendlymodels.DesignClip{{TrackIndex: 0, Kind: "audio", ElementID: "v1", DurationMs: 2000, Pending: true}}
+
+	got := renderStudioBrief(d, "B1", "D1")
+	if !strings.Contains(got, "DECLARED") || !strings.Contains(got, "prepare_design") {
+		t.Errorf("no warning about media the player cannot play:\n%s", got)
+	}
+}
+
+/*
+ * An empty film's whole body is one instruction: a first message is a
+ * BRIEF, and the thing to do with a brief is queue the job. Writing HTML
+ * from it directly is the failure this sentence exists to prevent.
+ */
+func TestTheWebBriefForAnEmptyFilmQueuesTheJob(t *testing.T) {
+	d := aFilm()
+	d.ProjectPrefix = ""
+
+	got := renderStudioBrief(d, "B1", "D1")
+	if !strings.Contains(got, "NOTHING IN IT YET") {
+		t.Errorf("does not say it is empty:\n%s", got)
+	}
+	if !strings.Contains(got, "start_design_authoring") {
+		t.Errorf("does not say to queue the job:\n%s", got)
+	}
+	// The how-to-edit instructions would be noise in front of a film that
+	// does not exist, and read as an alternative to the job.
+	if strings.Contains(got, "read_hyperframes_project") {
+		t.Errorf("tells it to edit a film that has nothing in it:\n%s", got)
+	}
+}
+
+/*
+ * The one thing Phase 6 could quietly break.
+ *
+ * The authoring job does not read the post — nothing in design/ loads a
+ * content — so the brief handed to start_design_authoring is the ONLY way
+ * the post reaches the film. That was free while the whole post was pasted
+ * into this prompt. Now it is a fetch, and an instruction that says only
+ * "use the user's first message as the brief" means a film written from
+ * the words "make it" for a post that already says what it should be.
+ */
+func TestAnEmptyFilmForAPostFetchesItBeforeQueueing(t *testing.T) {
+	d := aFilm()
+	d.ProjectPrefix = ""
+	d.ContentID = "C1"
+
+	got := renderStudioBrief(d, "B1", "D1")
+
+	fetch := strings.Index(got, "get_content_details")
+	queue := strings.Index(got, "start_design_authoring")
+	if fetch < 0 {
+		t.Fatalf("never tells it to read the post:\n%s", got)
+	}
+	if queue < 0 {
+		t.Fatalf("never tells it to queue the job:\n%s", got)
+	}
+	if fetch > queue {
+		t.Errorf("tells it to queue the job BEFORE reading the post, so the film is "+
+			"written from whatever the user typed:\n%s", got)
+	}
+	// Said out loud, because the model cannot find it out: a brief that
+	// leaves the post out produces a film that leaves the post out.
+	if !strings.Contains(got, "never reads the post") {
+		t.Errorf("does not say the job will not fetch it:\n%s", got)
+	}
+}
+
+// With no post there is nothing to fetch, and an instruction to go and get
+// one would send the model looking for something that does not exist.
+func TestAnEmptyFilmWithNoPostJustQueues(t *testing.T) {
+	d := aFilm()
+	d.ProjectPrefix = ""
+	d.ContentID = ""
+
+	got := renderStudioBrief(d, "B1", "D1")
+	if strings.Contains(got, "get_content_details") {
+		t.Errorf("tells it to fetch a post this film does not have:\n%s", got)
+	}
+	if !strings.Contains(got, "start_design_authoring") {
+		t.Errorf("does not say to queue the job:\n%s", got)
+	}
+}
+
+// A tool's "required" is advisory, and an empty Firestore path is an error
+// worth not making.
+func TestBriefsWithNoIdsReadNothing(t *testing.T) {
+	if got := designFilmFacts("", "D1"); got != "" {
+		t.Errorf("facts with no brand: %q", got)
+	}
+	if got := designFilmFacts("B1", ""); got != "" {
+		t.Errorf("facts with no design: %q", got)
+	}
+	if got := designStudioBrief("", "D1"); got != "" {
+		t.Errorf("web brief with no brand: %q", got)
+	}
+	if got := designStudioBrief("B1", ""); got != "" {
+		t.Errorf("web brief with no design: %q", got)
 	}
 }

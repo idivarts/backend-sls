@@ -162,10 +162,28 @@ func buildSystemPrompt(brand *trendlymodels.Brand, module, brandID, contextID st
 	// same kind of thing — plus how to behave in a panel beside a film that
 	// is playing.
 	if moduleIsDesignStudio(module) {
-		if css := brandKitCSS(ds, brandLogoURL(brand)); css != "" {
-			sb.WriteString("\n\nBrand kit CSS variables — use these custom properties in any film you write so colors and fonts match the brand:\n")
-			sb.WriteString(css)
-		}
+		/*
+		 * The brand kit is FETCHED, not pasted.
+		 *
+		 * It used to be written out here in full on every turn of every
+		 * design conversation — every colour, font and logo as CSS custom
+		 * properties, resent with each message. It is a lookup: needed on
+		 * the turns that write styling, dead weight on the turns that
+		 * retime a scene or answer a question.
+		 *
+		 * The sentence is kept short and imperative because the failure it
+		 * prevents is silent — a model that does not fetch does not say
+		 * so, it invents a palette, and the film comes back looking like a
+		 * stock template nobody can point at a rule for.
+		 *
+		 * The film itself is written by the authoring job, which loads its
+		 * own brand kit (design/brandkit.go) and never read this prompt.
+		 */
+		sb.WriteString("\n\nCall get_brand_kit_css before you write any styling: it answers " +
+			"with the brand's colours, type and every logo as CSS custom properties, " +
+			"ready to paste. Never invent a palette.\n" +
+			"Call get_design_system for the rest of the standard — imagery style, " +
+			"platform overrides, preferred terms, disclaimers.\n")
 		sb.WriteString(designCraftInstructions)
 		// The craft standards are the same wherever the film is authored. How
 		// you actually change one is not: the web studio writes a document and
