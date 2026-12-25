@@ -13,6 +13,10 @@ import (
 	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
 )
 
+// CSS builds a :root block of custom properties from the brand's Design
+// System — colours, fonts and every logo variant — for a film to reference.
+// fallbackLogo stands in when the Design System has no logo of its own; pass
+// the brand's avatar. Returns "" only when there is nothing at all to expose.
 func CSS(ds *trendlymodels.BrandDesignSystem, fallbackLogo string) string {
 	var vars []string
 
@@ -87,10 +91,6 @@ func CSS(ds *trendlymodels.BrandDesignSystem, fallbackLogo string) string {
 	return ":root{" + strings.Join(vars, ";") + "}"
 }
 
-// brandKitCSS builds a :root CSS variable block from the brand's Design System
-// (colors + fonts + logo), for the design tools to reference. Falls back to the
-// brand's avatar image for the logo when the Design System has no logo yet.
-// Returns "" only when there is nothing at all to expose.
 // cssIdent turns a variant name into something that can follow a `--` in a
 // custom property: lowercase, letters, digits and dashes, nothing else.
 // Returns "" for a name with nothing usable in it, which is skipped rather

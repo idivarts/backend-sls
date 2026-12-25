@@ -50,6 +50,24 @@ func designBrief() Registered {
 			if DesignBrief == nil {
 				return nil, errNoBriefBuilder
 			}
+			/*
+			 * Does it exist, before asking what is in it.
+			 *
+			 * The builder answers "" both for a design with no film and
+			 * for a design that is not there — a brand it does not belong
+			 * to, or an id the model invented. Reporting both as "no film
+			 * yet" invites the model to start writing one into a design
+			 * that does not exist, and then to wonder why nothing
+			 * appeared.
+			 */
+			d, err := trendlymodels.GetDesign(ctx, brandID, id)
+			if err != nil {
+				return nil, err
+			}
+			if d == nil {
+				return map[string]any{"found": false, "designId": id,
+					"note": "There is no design with this id in this brand."}, nil
+			}
 			brief, err := DesignBrief(ctx, brandID, id)
 			if err != nil {
 				return nil, err
