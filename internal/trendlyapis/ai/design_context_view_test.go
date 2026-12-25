@@ -132,3 +132,63 @@ func TestBrandKitBlockDropsTheStutterAndKeepsTheKit(t *testing.T) {
 		}
 	}
 }
+
+/*
+ * The heading is drawn above the body, so the body must not say it again.
+ *
+ * Each of these bodies was written as prompt text and opens by announcing
+ * itself. Both sheets — the brand app's and the desktop's — render the
+ * title and then the body, so the user read "THE FILM ON SCREEN" twice,
+ * once in bold and once in monospace directly under it.
+ */
+func TestStripLeadingHeading(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		title string
+		want  string
+	}{
+		{
+			"the film block says its own name",
+			"THE FILM ON SCREEN\ndesignId: abc\nname: A film",
+			"The film on screen",
+			"designId: abc\nname: A film",
+		},
+		{
+			"with a colon, and a blank line after",
+			"The content this film is for:\n\ncontentId: xyz",
+			"The content this film is for",
+			"contentId: xyz",
+		},
+		{
+			"a body that merely starts with a sentence is left alone",
+			"The brand's declared standard. Every piece you make for it must follow it.\nIdentity:",
+			"Your brand's design system",
+			"The brand's declared standard. Every piece you make for it must follow it.\nIdentity:",
+		},
+		{
+			"a one-line body is never emptied, even if it IS the title",
+			"The film on screen",
+			"The film on screen",
+			"The film on screen",
+		},
+		{"empty", "", "Anything", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stripLeadingHeading(tc.body, tc.title); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNewContextBlockKeepsKeyAndTitle(t *testing.T) {
+	b := newContextBlock("film", "The film on screen", "THE FILM ON SCREEN\nlength: 44.5s")
+	if b.Key != "film" || b.Title != "The film on screen" {
+		t.Errorf("key/title changed: %+v", b)
+	}
+	if b.Body != "length: 44.5s" {
+		t.Errorf("body = %q", b.Body)
+	}
+}
