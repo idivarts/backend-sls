@@ -124,5 +124,15 @@ func HTTPDesignContext(c *gin.Context) {
 		// Named so the panel can say WHICH content without parsing the body.
 		"contentId": d.ContentID,
 		"blocks":    blocks,
+		/*
+		 * What it was HANDED is `blocks`; what it can go and GET is this.
+		 *
+		 * Both halves matter now. Phase 4 made the handed half small on
+		 * purpose, and a panel showing only that half describes something
+		 * smaller than the truth — which is how a user ends up pasting
+		 * their own palette into a prompt beside an agent that could have
+		 * fetched it. See context_reach.go for why it is derived.
+		 */
+		"reach": buildReach(),
 	})
 }
