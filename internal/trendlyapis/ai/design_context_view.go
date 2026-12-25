@@ -94,48 +94,29 @@ func HTTPDesignContext(c *gin.Context) {
 		return
 	}
 
-	blocks := make([]contextBlock, 0, 2)
 	/*
-	 * FACTS, not the whole brief.
+	 * Three slim blocks: what this film IS, what post it is for, and the
+	 * voice to write it in — plus the names to call for everything else.
 	 *
-	 * This used to take designStudioBrief and trim the content block off
-	 * the end, which kept one source — and carried the web studio's tool
-	 * instructions along with it. Two readers got them and neither could
-	 * use them: the desktop's LOCAL agent, which edits index.html itself
-	 * and has no start_design_authoring to call (it said so, to the user,
-	 * mid-run, in a run that was otherwise going fine), and the "what the
-	 * assistant knows" panel, where "call prepare_design" is not something
-	 * a person wants to be told.
+	 * It used to be the whole world pasted in: the timeline clip by clip,
+	 * the post in full, the brand kit twice over, ~2,900 tokens resent on
+	 * every message. The agent can ask now, so what it needs up front is
+	 * the ids and a sentence. See design_context_slim.go for what stays
+	 * inline and why.
 	 *
-	 * designFilmFacts is the same builder with the instructions left out,
-	 * so a section added to the film tomorrow still appears here — and it
-	 * ends before the content block, so there is nothing left to trim.
+	 * This endpoint is also what the "what the assistant knows" panel
+	 * draws, and that is the point: there is one answer to "what was it
+	 * told", so the panel cannot drift from the prompt.
 	 */
-	film := designFilmFacts(brandID, designID)
-	content := designContentBlock(brandID, d.ContentID)
-	if t := strings.TrimSpace(film); t != "" {
+	blocks := make([]contextBlock, 0, 3)
+	if t := strings.TrimSpace(slimFilmBlock(d, designID)); t != "" {
 		blocks = append(blocks, newContextBlock("film", "The film on screen", t))
 	}
-	if t := strings.TrimSpace(content); t != "" {
+	if t := strings.TrimSpace(slimContentBlock(brandID, d.ContentID)); t != "" {
 		blocks = append(blocks, newContextBlock("content", "The content this film is for", t))
 	}
-	/*
-	 * The brand kit, LAST and for a reader that did not have it.
-	 *
-	 * The web studio's agent has had this all along — buildSystemPrompt
-	 * adds it for every module. The desktop's LOCAL agent never did: it
-	 * gets its whole standing context from this endpoint, so Claude wrote
-	 * films for a brand whose colours, type and voice rules it had never
-	 * been shown, and invented a palette each time. The brand kit was the
-	 * difference between a film that looks like the brand and a film that
-	 * looks like a stock template.
-	 *
-	 * Last because it is the least specific thing here: when the whole
-	 * context is trimmed, the film and the post it is for should be the
-	 * parts that survive.
-	 */
-	if t := strings.TrimSpace(designSystemContextBlock(brandID)); t != "" {
-		blocks = append(blocks, newContextBlock("designSystem", "Your brand's design system", t))
+	if t := strings.TrimSpace(slimBrandBlock(brandID)); t != "" {
+		blocks = append(blocks, newContextBlock("designSystem", "Your brand's voice", t))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -144,63 +125,4 @@ func HTTPDesignContext(c *gin.Context) {
 		"contentId": d.ContentID,
 		"blocks":    blocks,
 	})
-}
-
-/*
- * designSystemContextBlock is the brand kit as the panel and the local
- * agent want it.
- *
- * The same text the web studio's system prompt carries, with its own
- * heading line taken off: the block already has a title, and "Your
- * brand's design system / Brand Design System (…)" reads as a stutter
- * in a panel someone opened to read. The imperative in that heading is
- * the part that does the work, so it is kept and said once.
- *
- * Falls back to the whole string if the heading ever changes — a block
- * with one redundant line is a great deal better than no brand kit.
- */
-func designSystemContextBlock(brandID string) string {
-	ds := loadDesignSystem(brandID)
-	out := designSystemPromptBlock(ds)
-
-	/*
-	 * ── The kit the agent can actually USE ───────────────────────────────
-	 *
-	 * designSystemPromptBlock is prose: identity, voice, rules, imagery,
-	 * and the colours and fonts written out as English. Useful to read,
-	 * impossible to paste into a film — and it mentions no logo at all,
-	 * because the Logos array never had a sentence written for it.
-	 *
-	 * So the LOCAL agent, whose entire brand knowledge comes from this
-	 * endpoint, had three logo URLs sitting in Firestore and no way to
-	 * learn any of them. It drew its own wordmark. Meanwhile the web
-	 * studio had had the URLs all along: buildSystemPrompt appends
-	 * brandKitCSS for every design module. One reader got custom
-	 * properties it could drop straight into CSS; the other got an
-	 * adjective.
-	 *
-	 * Both now, in one block: the prose first because it is what a person
-	 * reads in the "what the assistant knows" panel, the variables after
-	 * it because they are what the model types.
-	 */
-	// Error dropped on purpose: the brand is wanted only for the avatar
-	// brandKitCSS falls back to when no logo has been uploaded, and
-	// brandLogoURL takes nil. A missing fallback costs one CSS variable and
-	// is not worth failing the whole context over.
-	brand, _ := loadBrand(brandID)
-	css := brandKitCSS(ds, brandLogoURL(brand))
-
-	const head = "Brand Design System (the brand's declared standard — every piece you create must follow it):\n"
-	if rest, ok := strings.CutPrefix(out, head); ok {
-		out = "The brand's declared standard. Every piece you make for it must follow it.\n" + rest
-	}
-	if css == "" {
-		return out
-	}
-	kit := "Brand kit CSS variables — use these custom properties in any film you " +
-		"write so colours, type and logo match the brand:\n" + css
-	if strings.TrimSpace(out) == "" {
-		return kit
-	}
-	return out + "\n\n" + kit
 }

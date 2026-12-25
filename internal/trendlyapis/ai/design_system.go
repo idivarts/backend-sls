@@ -75,32 +75,8 @@ func designSystemPromptBlock(ds *trendlymodels.BrandDesignSystem) string {
 	}
 
 	// Voice & tone (supersedes the legacy Brand.AIVoice string).
-	if v := ds.Voice; v != nil {
-		var lines []string
-		if s := joinNonEmpty(v.Adjectives, ", "); s != "" {
-			lines = append(lines, "Adjectives: "+s)
-		}
-		if tone := toneWords(v.Tone); tone != "" {
-			lines = append(lines, "Tone: "+tone)
-		}
-		if s := strings.TrimSpace(v.POV); s != "" {
-			lines = append(lines, "Point of view: "+povWords(s))
-		}
-		if s := strings.TrimSpace(v.EmojiPolicy); s != "" {
-			lines = append(lines, "Emoji: "+emojiWords(s))
-		}
-		if s := strings.TrimSpace(v.ReadingLevel); s != "" {
-			lines = append(lines, "Reading level: "+s)
-		}
-		if s := joinNonEmpty(v.SamplePhrases, " / "); s != "" {
-			lines = append(lines, "Sample phrases: "+s)
-		}
-		if s := strings.TrimSpace(v.Guidelines); s != "" {
-			lines = append(lines, "Notes: "+s)
-		}
-		if len(lines) > 0 {
-			parts = append(parts, "Voice & tone (write everything in this voice):\n"+strings.Join(lines, "\n"))
-		}
+	if v := designSystemVoiceBlock(ds); v != "" {
+		parts = append(parts, v)
 	}
 
 	// Content rules & guardrails.
@@ -379,4 +355,73 @@ func emojiWords(policy string) string {
 	default:
 		return policy
 	}
+}
+
+/*
+ * The voice, on its own.
+ *
+ * Pulled out of designSystemPromptBlock because the slim standing context
+ * keeps it INLINE while making everything else fetchable. Voice is not
+ * reference material the model looks up when it needs a hex — it shapes
+ * every sentence it writes, so a model that has to remember to go and get
+ * it will write the first line in its own voice and the rest in the
+ * brand's. The same reason the banned words stay inline: a word you have
+ * already written cannot be un-written by a later lookup.
+ */
+func designSystemVoiceBlock(ds *trendlymodels.BrandDesignSystem) string {
+	if ds == nil || ds.Voice == nil {
+		return ""
+	}
+	v := ds.Voice
+	var lines []string
+	if s := joinNonEmpty(v.Adjectives, ", "); s != "" {
+		lines = append(lines, "Adjectives: "+s)
+	}
+	if tone := toneWords(v.Tone); tone != "" {
+		lines = append(lines, "Tone: "+tone)
+	}
+	if s := strings.TrimSpace(v.POV); s != "" {
+		lines = append(lines, "Point of view: "+povWords(s))
+	}
+	if s := strings.TrimSpace(v.EmojiPolicy); s != "" {
+		lines = append(lines, "Emoji: "+emojiWords(s))
+	}
+	if s := strings.TrimSpace(v.ReadingLevel); s != "" {
+		lines = append(lines, "Reading level: "+s)
+	}
+	if s := joinNonEmpty(v.SamplePhrases, " / "); s != "" {
+		lines = append(lines, "Sample phrases: "+s)
+	}
+	if s := strings.TrimSpace(v.Guidelines); s != "" {
+		lines = append(lines, "Notes: "+s)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Voice & tone (write everything in this voice):\n" + strings.Join(lines, "\n")
+}
+
+/*
+ * The hard "never" rules, on their own, for the same reason as the voice.
+ *
+ * Only the prohibitions: a banned word or a claim you may not make is a
+ * mistake the model cannot discover by looking something up afterwards.
+ * The positive half of Rules — preferred terms, disclaimers — is reference
+ * and stays in get_design_system.
+ */
+func designSystemHardRules(ds *trendlymodels.BrandDesignSystem) string {
+	if ds == nil || ds.Rules == nil {
+		return ""
+	}
+	var lines []string
+	if s := joinNonEmpty(ds.Rules.BannedWords, ", "); s != "" {
+		lines = append(lines, "NEVER use these words/phrases: "+s)
+	}
+	if s := joinNonEmpty(ds.Rules.ApprovedClaims, ", "); s != "" {
+		lines = append(lines, "The only claims you may make: "+s)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
 }
