@@ -56,7 +56,7 @@ func HTTPListTools(c *gin.Context) {
 		out = append(out, gin.H{
 			"name":        t.Function.Name,
 			"description": t.Function.Description,
-			"schema":      t.Function.Parameters,
+			"schema":      publishableSchema(t.Function.Parameters),
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"brandId": brandID, "count": len(out), "tools": out})
@@ -131,4 +131,39 @@ func HTTPRunTool(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"tool": name, "ok": true, "result": json.RawMessage(result)})
+}
+
+/*
+ * `"required": null` is not a JSON Schema.
+ *
+ * openrouter.ObjectSchema stores whatever `required` it was handed, and 35
+ * of the 43 tools take no required argument and pass nil. OpenRouter has
+ * never minded. An MCP client does: the Agent SDK validates a tools/list
+ * answer, one null `required` fails the WHOLE response, and the agent is
+ * told the server's tools could not be loaded — in the desktop that means
+ * the EDITOR's twelve as well, because they ride the same list. Which is
+ * exactly what the first run of this showed.
+ *
+ * Fixed here rather than in ObjectSchema so the bytes we send the model are
+ * untouched. A key that cannot be expressed is dropped, not guessed: an
+ * absent `required` already means "nothing is required".
+ */
+func publishableSchema(in map[string]any) map[string]any {
+	if in == nil {
+		return map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if v == nil {
+			continue
+		}
+		out[k] = v
+	}
+	if _, ok := out["type"]; !ok {
+		out["type"] = "object"
+	}
+	if _, ok := out["properties"]; !ok {
+		out["properties"] = map[string]any{}
+	}
+	return out
 }
