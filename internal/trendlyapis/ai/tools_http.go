@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -148,13 +149,34 @@ func HTTPRunTool(c *gin.Context) {
  * untouched. A key that cannot be expressed is dropped, not guessed: an
  * absent `required` already means "nothing is required".
  */
+/*
+ * `v == nil` is not enough, and the first attempt at this shipped without
+ * noticing.
+ *
+ * ObjectSchema's `required` is a []string. When the caller passes nil it is
+ * stored as an `any` holding a TYPED nil slice — which is not equal to nil,
+ * so the plain check waved it through and the deploy changed nothing. The
+ * only way to see it from here is reflection.
+ */
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Map, reflect.Ptr, reflect.Interface, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
+}
+
 func publishableSchema(in map[string]any) map[string]any {
 	if in == nil {
 		return map[string]any{"type": "object", "properties": map[string]any{}}
 	}
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		if v == nil {
+		if isNil(v) {
 			continue
 		}
 		out[k] = v
