@@ -114,6 +114,13 @@ func RegisterRoutes(engine *gin.Engine) {
 	// rule is stated in structure.go and shown in the panel.
 	g.POST(base+"/:designId/structure", EditDesignStructure)
 
+	// The post this design belongs to, made and linked in one transaction.
+	// A design has carried contentId as an optional field since v3 and
+	// nothing could ever SET it, so a film made in the Playground was
+	// watchable and nothing else — posting it meant redoing the work under a
+	// content created by hand.
+	g.POST(base+"/:designId/content", CreateContentForDesign)
+
 	// The film as words. A GET because reading a script changes nothing;
 	// editing a line goes back through /element, so there is one write
 	// path rather than two.
