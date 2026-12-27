@@ -55,10 +55,12 @@ func TestSeedingAPostFromADesignMatchesTheWebsOwnCreate(t *testing.T) {
 		}
 	}
 
-	// No film yet, so no attachments key at all — an empty one would read as
-	// "this post has no media" to a reader that cannot tell it from unset.
-	if _, there := got["attachments"]; there {
-		t.Error("attachments was written for a design that has not rendered")
+	// Nothing rendered yet, so no attachments key AT ALL. An empty array is
+	// not "no media yet" — every writer that touches this field replaces it
+	// whole, so an empty one is an instruction to take the media off the post,
+	// which no render has ever meant (see AttachExportsToContent).
+	if v, there := got["attachments"]; there {
+		t.Errorf("attachments = %#v, want the key absent for a design that has produced nothing", v)
 	}
 	// And no script, because none was read.
 	if _, there := got["script"]; there {
@@ -206,6 +208,112 @@ func TestSeedPutsAFinishedFilmInPlayUrl(t *testing.T) {
 	}
 	if ref["renderedAt"] != int64(1690) {
 		t.Errorf("designV3Ref.renderedAt = %v, want the design's own 1690", ref["renderedAt"])
+	}
+}
+
+// A carousel is N files in a deliberate order, and the order is Index — never
+// the order the renders happened to finish in, because slide 4 of 6 can be
+// retried after slide 5 has landed. A carousel published in the wrong order is
+// invisible until somebody looks at the post.
+func TestSeedPutsACarouselsSlidesOnThePostInOrder(t *testing.T) {
+	d := &Design{
+		ID:     "d1",
+		Name:   "Five reasons",
+		Kind:   DesignKindSlides,
+		Format: DesignFormat{Width: 1080, Height: 1080, FPS: 30},
+		// Deliberately NOT in index order: this is the finish order a retried
+		// slide produces, and it is what the document really holds.
+		Exports: []DesignExport{
+			{Index: 2, Type: DesignExportImage, URL: "https://cdn/slide-3.png"},
+			{Index: 0, Type: DesignExportImage, URL: "https://cdn/slide-1.png"},
+			{Index: 1, Type: DesignExportVideo, URL: "https://cdn/slide-2.mp4",
+				PosterURL: "https://cdn/slide-2.jpg"},
+		},
+	}
+
+	got := seedContentFromDesign(d, NewContentFromDesign{}, 1700)
+	if got["contentFormat"] != ContentFormatCarousel {
+		t.Errorf("contentFormat = %v, want carousel", got["contentFormat"])
+	}
+	atts, ok := got["attachments"].([]map[string]any)
+	if !ok {
+		t.Fatalf("attachments = %#v, want the slides", got["attachments"])
+	}
+	if len(atts) != 3 {
+		t.Fatalf("attachments has %d entries, want all 3 slides", len(atts))
+	}
+
+	// In Index order, each URL in the field its type publishes from: the
+	// pipeline reads imageURLs for an image and firstVideoURL for a video, and
+	// a slide in the wrong field publishes nothing.
+	wantURLs := []struct{ field, url string }{
+		{"imageUrl", "https://cdn/slide-1.png"},
+		{"playUrl", "https://cdn/slide-2.mp4"},
+		{"imageUrl", "https://cdn/slide-3.png"},
+	}
+	for i, want := range wantURLs {
+		if atts[i][want.field] != want.url {
+			t.Errorf("slide %d: %s = %v, want %v", i, want.field, atts[i][want.field], want.url)
+		}
+	}
+	if _, wrong := atts[1]["imageUrl"]; wrong {
+		t.Error("the motion slide's URL landed in imageUrl as well; a video publishes from playUrl")
+	}
+	if _, wrong := atts[0]["playUrl"]; wrong {
+		t.Error("a still slide got a playUrl")
+	}
+
+	// The content screen's "this post has a film" test reads
+	// designV3Ref.renderUrl. A carousel has no single film and its RenderURL
+	// is empty, so without primaryExportURL the post would read as having
+	// rendered nothing next to three finished slides.
+	ref := got["designV3Ref"].(map[string]any)
+	if ref["renderUrl"] != "https://cdn/slide-2.mp4" {
+		t.Errorf("designV3Ref.renderUrl = %v, want the carousel's video", ref["renderUrl"])
+	}
+}
+
+// Exports are the newer, fuller answer: when a design has them they say what
+// it produced, and RenderURL is at best the first of them.
+func TestSeedPrefersExportsOverTheSingleRenderUrl(t *testing.T) {
+	d := filmDesign()
+	d.RenderURL = "https://cdn/old-film.mp4"
+	d.Exports = []DesignExport{
+		{Index: 0, Type: DesignExportVideo, URL: "https://cdn/film.mp4"},
+	}
+
+	atts := seedContentFromDesign(d, NewContentFromDesign{}, 1)["attachments"].([]map[string]any)
+	if len(atts) != 1 {
+		t.Fatalf("attachments has %d entries, want the one export", len(atts))
+	}
+	if atts[0]["playUrl"] != "https://cdn/film.mp4" {
+		t.Errorf("playUrl = %v, want the export rather than RenderURL", atts[0]["playUrl"])
+	}
+}
+
+// A per-platform cut's files belong on that platform's variation, never on the
+// generic post — see RouteExportsForCut. A design whose ONLY exports are a
+// cut's has produced nothing for the post, and seeding them here would publish
+// a TikTok layout to Instagram.
+func TestSeedIgnoresAPerPlatformCutsExports(t *testing.T) {
+	d := filmDesign()
+	d.Exports = []DesignExport{
+		{Index: 0, CutKey: "tiktok", Type: DesignExportVideo, URL: "https://cdn/tiktok.mp4"},
+	}
+
+	got := seedContentFromDesign(d, NewContentFromDesign{}, 1)
+	if _, there := got["attachments"]; there {
+		t.Errorf("attachments = %#v, want nothing — that film is the TikTok cut's", got["attachments"])
+	}
+	if ref := got["designV3Ref"].(map[string]any); ref["renderUrl"] != nil {
+		t.Errorf("designV3Ref.renderUrl = %v, want nothing for the generic post", ref["renderUrl"])
+	}
+
+	// And the master's own export still lands when there is one beside it.
+	d.Exports = append(d.Exports, DesignExport{Index: 0, Type: DesignExportVideo, URL: "https://cdn/master.mp4"})
+	atts := seedContentFromDesign(d, NewContentFromDesign{}, 1)["attachments"].([]map[string]any)
+	if len(atts) != 1 || atts[0]["playUrl"] != "https://cdn/master.mp4" {
+		t.Errorf("attachments = %#v, want only the master cut's film", atts)
 	}
 }
 

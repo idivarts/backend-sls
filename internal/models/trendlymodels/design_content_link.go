@@ -175,6 +175,12 @@ func seedContentFromDesign(d *Design, req NewContentFromDesign, now int64) map[s
 
 	format := contentFormatForDesign(d, req.ContentFormat)
 
+	// What this design has produced, as the generic post takes it. Resolved
+	// once because two fields are built from the same answer: `attachments`,
+	// which publishes, and designV3Ref.renderUrl, which the content screen
+	// reads to know there is a film at all. Two resolutions could disagree.
+	exports := seedExportsFromDesign(d)
+
 	// The design's name carries through AS-IS, "Untitled design" included.
 	// Inventing a better one would mean a model call on a button that is
 	// otherwise free and instant, and the user can rename the post in place.
@@ -207,7 +213,7 @@ func seedContentFromDesign(d *Design, req NewContentFromDesign, now int64) map[s
 		"description": "",
 		"createdAt":   now,
 		"updatedAt":   now,
-		"designV3Ref": designV3RefForNewContent(d, now),
+		"designV3Ref": designV3RefForNewContent(d, exports, now),
 	}
 
 	// ⚠️ postingTimeStamp and destinations are absent from that map on
@@ -222,15 +228,52 @@ func seedContentFromDesign(d *Design, req NewContentFromDesign, now int64) map[s
 		fields["script"] = script
 	}
 
-	// The film, where there is one. THIS is the field that publishes: the
-	// pipeline knows nothing about designs, so a post with no video
-	// attachment has nothing to schedule however finished its film is.
-	if d.RenderURL != "" {
-		fields["attachments"] = []map[string]any{
-			attachmentFields(DesignExport{Type: DesignExportVideo, URL: d.RenderURL}.ToAttachment()),
-		}
+	// The film — or the six slides — where there are any. THIS is the field
+	// that publishes: the pipeline knows nothing about designs, so a post with
+	// no attachment has nothing to schedule however finished its output is.
+	//
+	// ⚠️ Only written when there IS something, never as an empty array.
+	// `attachments` is replaced whole by every writer that touches it (see
+	// AttachExportsToContent), so an empty one reads as "take the media off
+	// this post" — which no render has ever meant.
+	if len(exports) > 0 {
+		fields["attachments"] = attachmentDocs(exports)
 	}
 	return fields
+}
+
+// seedExportsFromDesign is a design's output as the GENERIC post takes it, in
+// publish order.
+//
+// ── Why the master cut only ─────────────────────────────────────────────────
+// ExportsForCut("") is the design's own index.html, laid out for nowhere in
+// particular — which is what every design has and most only ever have, and
+// what RouteExportsForCut calls generic. A per-platform cut's files belong on
+// that platform's variation (AttachExportsToVariation), not on the post, and
+// routing them is not this path's job.
+//
+// ── Why RenderURL is still a fallback and not dead ──────────────────────────
+// Every design made before Exports existed has an empty list and a RenderURL,
+// and that is the common case today. Dropping the fallback would make this
+// endpoint produce an unpublishable post for almost every film in the
+// collection.
+//
+// Returns NIL, never an empty slice, for a design that has produced nothing —
+// the caller branches on that to leave `attachments` unwritten.
+func seedExportsFromDesign(d *Design) []DesignExport {
+	// ⚠️ Sorted here even though ExportsForCut sorts too. A carousel published
+	// in the wrong order is invisible until somebody looks at the post, and
+	// making the guarantee local costs an insertion sort over at most ten
+	// nearly-sorted entries.
+	if master := d.ExportsForCut(""); len(master) > 0 {
+		return exportsInPublishOrder(master)
+	}
+	if d.RenderURL != "" {
+		// The same single-film export attachRenderUpdates builds, so the one
+		// film and the six slides go down the same road from here.
+		return []DesignExport{{Type: DesignExportVideo, URL: d.RenderURL}}
+	}
+	return nil
 }
 
 // contentFormatForDesign decides what kind of post a design makes.
@@ -292,7 +335,7 @@ func platformsForNewContent(format ContentFormat, asked *[]string) []Platform {
 // The zero rules are the mirror's: a 0 dimension or duration is "the project
 // did not say", never a 0ms film on a 0-wide canvas, and the app lays out a
 // timeline and a preview box from these numbers.
-func designV3RefForNewContent(d *Design, now int64) map[string]any {
+func designV3RefForNewContent(d *Design, exports []DesignExport, now int64) map[string]any {
 	ref := map[string]any{
 		"designId":  d.ID,
 		"updatedAt": now,
@@ -311,41 +354,21 @@ func designV3RefForNewContent(d *Design, now int64) map[string]any {
 	// These two are the render worker's keys, and the create path is the one
 	// moment it is right for anyone else to write them: without them a post
 	// made from a film that rendered days ago would claim it had never
-	// rendered. AttachRenderToContent normally replaces renderedAt with its own
+	// rendered. The attach call normally replaces renderedAt with its own
 	// `now` straight afterwards — the value every other post carries — so what
 	// is written here is the pair that survives if that best-effort stamp
 	// fails, which is why it is the design's own timestamp and not a guess.
-	if d.RenderURL != "" {
-		ref["renderUrl"] = d.RenderURL
+	//
+	// primaryExportURL, not d.RenderURL: a carousel has no single film and its
+	// RenderURL is empty, so reading that key would leave the content screen's
+	// "this post has a film" test false next to six finished slides. It names
+	// the first video, or the first slide — the same answer
+	// attachExportsUpdates writes, so the two never disagree.
+	if url := primaryExportURL(exports); url != "" {
+		ref["renderUrl"] = url
 		if d.RenderedAt > 0 {
 			ref["renderedAt"] = d.RenderedAt
 		}
 	}
 	return ref
-}
-
-// attachmentFields renders one attachment as the map Firestore stores.
-//
-// Built through DesignExport.ToAttachment rather than a literal because that
-// is the one place that decides WHICH field a URL goes in — a video is
-// playUrl, an image is imageUrl, and the publish pipeline reads exactly one of
-// them per type. A film written into imageUrl produces a post that publishes
-// nothing and says nothing about why.
-//
-// Empty keys are dropped rather than written as "": ContentAttachment's
-// firestore tags carry no omitempty, so encoding the struct would stamp
-// imageUrl:"" and appleUrl:"" onto every post made from a design — keys the
-// web's own create path never writes.
-func attachmentFields(a ContentAttachment) map[string]any {
-	out := map[string]any{"type": a.Type}
-	if a.ImageURL != "" {
-		out["imageUrl"] = a.ImageURL
-	}
-	if a.PlayURL != "" {
-		out["playUrl"] = a.PlayURL
-	}
-	if a.ThumbURL != "" {
-		out["thumbUrl"] = a.ThumbURL
-	}
-	return out
 }

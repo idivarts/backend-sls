@@ -120,27 +120,53 @@ func CreateContentForDesign(c *gin.Context) {
 	}
 
 	// ── The film on the post ─────────────────────────────────────────────
-	// The transaction already seeded `attachments`, so a rendered design
+	// The transaction already seeded `attachments`, so a design with output
 	// produces a post that can be scheduled the moment this returns — which
-	// is why attachedRender is simply whether there was a film to carry, and
-	// not the outcome of the call below.
+	// is why attachedRender is simply whether there was something to carry,
+	// and not the outcome of the calls below.
 	//
-	// The call is still made, because AttachRenderToContent is the one place
-	// that decides what a finished film looks like on a post, and it stamps
-	// the half of designV3Ref the render worker owns. Best-effort: the post
-	// already publishes without it, and the provenance arrives with the next
-	// render or edit.
+	// One of them is still made, because these are the two places that decide
+	// what a finished design looks like on a post, and they stamp the half of
+	// designV3Ref the render worker owns. Best-effort: the post already
+	// publishes without the stamp, and it arrives with the next render.
+	//
+	// ⚠️ A SLIDES DESIGN REACHES IT BY A DIFFERENT ROAD, and must.
+	// AttachRenderToContent replaces `attachments` wholesale with ONE video,
+	// so calling it for a carousel would throw away the six slides the
+	// transaction just seeded and leave a post with one video whose URL is
+	// the first slide. AttachExportsToContent is the same write over the
+	// whole ordered list — so the branch here is not a preference, it is the
+	// difference between a carousel and a post with five slides missing.
 	//
 	// Skipped entirely on the already-linked path. That post was not made by
 	// this call and already got its film when it was: writing to it would be
 	// this endpoint touching a document it was not asked to create.
 	attachedRender := false
-	if !alreadyLinked && d.RenderURL != "" {
-		attachedRender = true
-		if aerr := trendlymodels.AttachRenderToContent(ctx, brandID, contentID,
-			designID, d.RenderURL, d.DurationMs, d.Format.Width, d.Format.Height); aerr != nil {
-			log.Printf("design content create %s/%s: stamping the render on content %s: %v",
-				brandID, designID, contentID, aerr)
+	if !alreadyLinked {
+		// The MASTER cut only. A per-platform cut's files belong on that
+		// platform's variation — see RouteExportsForCut — and this endpoint
+		// makes the generic post, not the overrides.
+		if exports := d.ExportsForCut(""); len(exports) > 0 {
+			attachedRender = true
+			if aerr := trendlymodels.AttachExportsToContent(ctx, brandID, contentID, designID, exports,
+				trendlymodels.DesignContentMirror{
+					DesignID:   designID,
+					DurationMs: d.DurationMs,
+					Width:      d.Format.Width,
+					Height:     d.Format.Height,
+				}); aerr != nil {
+				log.Printf("design content create %s/%s: stamping %d exports on content %s: %v",
+					brandID, designID, len(exports), contentID, aerr)
+			}
+		} else if d.RenderURL != "" {
+			// No exports recorded, which is every design made before the list
+			// existed — the common case today.
+			attachedRender = true
+			if aerr := trendlymodels.AttachRenderToContent(ctx, brandID, contentID,
+				designID, d.RenderURL, d.DurationMs, d.Format.Width, d.Format.Height); aerr != nil {
+				log.Printf("design content create %s/%s: stamping the render on content %s: %v",
+					brandID, designID, contentID, aerr)
+			}
 		}
 	}
 
