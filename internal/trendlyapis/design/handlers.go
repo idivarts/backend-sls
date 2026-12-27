@@ -1,6 +1,7 @@
 package design
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -76,6 +77,26 @@ func designKindForCreate(asked string) (kind string, ok bool) {
 	return asked, true
 }
 
+// designKindFromContent derives a kind from the post a design is being made
+// for, or returns "" when it cannot.
+//
+// Best-effort on purpose. "" is a film, which is what this endpoint produced
+// before kinds existed, so a content that cannot be read costs the old
+// behaviour rather than the create call — and the design is still created,
+// still linked, and still editable. A render for the wrong shape is visible
+// and fixable; a create that 502s because a post could not be read is not.
+func designKindFromContent(ctx context.Context, brandID, contentID string) string {
+	ct, err := trendlymodels.GetContent(brandID, contentID)
+	if err != nil || ct == nil {
+		log.Printf("design create: reading content %s/%s for its format: %v", brandID, contentID, err)
+		return ""
+	}
+	if ct.ContentFormat == "" {
+		return ""
+	}
+	return trendlymodels.DesignKindForContentFormat(ct.ContentFormat)
+}
+
 // CreateDesign makes an empty design.
 // POST /api/design/brands/:brandId/designs
 func CreateDesign(c *gin.Context) {
@@ -105,6 +126,21 @@ func CreateDesign(c *gin.Context) {
 	}
 	if req.Name == "" {
 		req.Name = "Untitled design"
+	}
+
+	// A design made FOR a post is whatever that post's format says it is,
+	// unless the caller insisted otherwise.
+	//
+	// ⚠️ Not left to the client. An empty kind reads as a film everywhere, so
+	// a caller that omits it files a carousel's design as a film — and the
+	// export path then renders one MP4 for a post whose contentFormat is
+	// carousel. Every client in the tree sends the kind today; this is what
+	// keeps an older native bundle (a failed OTA leaves one in the field while
+	// web is green) and any other API caller from writing a design that
+	// disagrees with its own post. DesignKindForContentFormat is the same
+	// derivation the web uses to pick the canvas, so the two agree.
+	if kind == "" && req.ContentID != "" {
+		kind = designKindFromContent(c.Request.Context(), brandID, req.ContentID)
 	}
 
 	// From the middleware's accessor, not a raw key. See managerOf in

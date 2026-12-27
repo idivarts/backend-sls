@@ -10,7 +10,9 @@ package trendlymodels
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log"
 	"sort"
 
 	"cloud.google.com/go/firestore"
@@ -152,6 +154,7 @@ func UpsertContentVariation(
 	brandID, contentID, platform string,
 	fields map[string]any,
 	overridden []string,
+	seedOptions map[string]any,
 ) error {
 	if brandID == "" || contentID == "" || platform == "" {
 		return fmt.Errorf("UpsertContentVariation: brandID, contentID and platform are required")
@@ -184,6 +187,14 @@ func UpsertContentVariation(
 			for k, v := range fields {
 				doc[k] = v
 			}
+			// The generic bag, carried over under whatever this write sets.
+			// See seedVariationOptions: a variation that holds ANY options
+			// replaces the content's whole bag at publish time, so the keys
+			// this call does not mention have to be written here or they
+			// stop reaching this platform.
+			if carried := seedVariationOptions(seedOptions, nil, optionsBeingWritten(fields)); carried != nil {
+				doc["platformOptions"] = mergeOptionMaps(carried, optionsBeingWritten(fields))
+			}
 			// Nested here, NOT dotted: Set treats a key containing a dot as a
 			// field name with a dot in it, so a dotted key would create a
 			// field called "platformOptions.youtubeTitle" that nothing reads.
@@ -196,6 +207,14 @@ func UpsertContentVariation(
 			return derr
 		}
 		updates := variationUpdatePaths(fields)
+		// Same carry-over, as dotted paths so a value the user set on this
+		// variation by hand wins over the generic one. Only the keys the
+		// variation does not already hold and this call is not setting.
+		if carried := seedVariationOptions(seedOptions, PlatformOptionsToMap(v.PlatformOptions), optionsBeingWritten(fields)); carried != nil {
+			for _, k := range sortedKeys(carried) {
+				updates = append(updates, firestore.Update{Path: "platformOptions." + k, Value: carried[k]})
+			}
+		}
 		if len(overridden) > 0 {
 			updates = append(updates, firestore.Update{
 				Path:  "overriddenFields",
@@ -264,5 +283,119 @@ func sortedKeys(m map[string]any) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// ─── Carrying the generic platform options onto a variation ──────────────────
+
+// seedVariationOptions decides which of the CONTENT's platform options a
+// variation has to carry a copy of.
+//
+// ⚠️ THE BAG IS REPLACED, NOT MERGED, AT PUBLISH TIME. EffectiveForPlatform
+// does `if v.PlatformOptions != nil { eff.PlatformOptions = v.PlatformOptions }`
+// — so the moment a variation holds ONE option, every option on the content
+// stops reaching that platform. A variation written with just a redditTitle
+// publishes to Reddit with no subreddit, which is required, and nothing
+// anywhere says the subreddit was dropped.
+//
+// The app's own editor already avoids this by seeding a new variation with the
+// generic bag (use-content-variations.ts, "Carry over any generic platform
+// options as the variation's starting point"). This is that same carry-over for
+// the backend's writers, which is why it lives next to the write rather than
+// in the caller: a second writer that forgets it is a silent wrong publish.
+//
+// Returns only the keys that nothing else already answers:
+//
+//   - a key the VARIATION already holds is the user's own choice and wins;
+//   - a key THIS WRITE is setting is the newer answer and wins;
+//   - everything else is copied from the content, or the platform loses it.
+//
+// nil when there is nothing to carry, so the caller writes no field at all —
+// turning an options-free variation into one that has a bag is exactly the
+// change that starts ignoring the content's, so it must not happen for a write
+// that is only touching a caption.
+func seedVariationOptions(seed, existing, writing map[string]any) map[string]any {
+	if len(seed) == 0 || len(writing) == 0 {
+		return nil
+	}
+	var out map[string]any
+	for _, k := range sortedKeys(seed) {
+		if _, held := existing[k]; held {
+			continue
+		}
+		if _, set := writing[k]; set {
+			continue
+		}
+		if out == nil {
+			out = map[string]any{}
+		}
+		out[k] = seed[k]
+	}
+	return out
+}
+
+// optionsBeingWritten pulls the platformOptions bag out of a write's fields.
+//
+// Separate from the caller's own map because `fields` is the nested document
+// shape and the key may be absent, hold a nil, or hold something that is not a
+// map at all — a caller passing a string there would otherwise panic the
+// transaction rather than write a wrong field.
+func optionsBeingWritten(fields map[string]any) map[string]any {
+	v, ok := fields["platformOptions"]
+	if !ok {
+		return nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return m
+}
+
+// mergeOptionMaps overlays b onto a copy of a. b wins, which is the order the
+// create path needs: the carried-over generic values underneath, this write's
+// own values on top.
+func mergeOptionMaps(a, b map[string]any) map[string]any {
+	out := make(map[string]any, len(a)+len(b))
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
+	}
+	return out
+}
+
+// PlatformOptionsToMap turns the options struct into the flat bag the write
+// paths reason about, keyed exactly as PlatformOptionFields keys them.
+//
+// Through the JSON tags rather than a hand-written switch: the tags ARE the
+// keys the registry, the app and this file all use, and a switch would be a
+// second list to forget a field in. `omitempty` on every member is what makes
+// an unset option absent rather than present-and-empty, which is the whole
+// distinction seedVariationOptions turns on.
+//
+// nil in, nil out — "this content has no options", not "it has none set".
+func PlatformOptionsToMap(o *ContentPlatformOptions) map[string]any {
+	if o == nil {
+		return nil
+	}
+	raw, err := json.Marshal(o)
+	if err != nil {
+		// Cannot happen for a struct of strings, bools and string slices, and
+		// is not worth failing a write over if it somehow does: carrying
+		// nothing over is the behaviour this function was added to improve on,
+		// not a new way to break.
+		log.Printf("platform options to map: %v", err)
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		log.Printf("platform options to map: %v", err)
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }

@@ -171,18 +171,18 @@ func TestUpsertContentVariationRefusesIncompleteCalls(t *testing.T) {
 	ctx := context.Background()
 	fields := map[string]any{"caption": "hi"}
 
-	if err := UpsertContentVariation(ctx, "", "c1", "instagram", fields, nil); err == nil {
+	if err := UpsertContentVariation(ctx, "", "c1", "instagram", fields, nil, nil); err == nil {
 		t.Error("an empty brandID was accepted")
 	}
-	if err := UpsertContentVariation(ctx, "b1", "", "instagram", fields, nil); err == nil {
+	if err := UpsertContentVariation(ctx, "b1", "", "instagram", fields, nil, nil); err == nil {
 		t.Error("an empty contentID was accepted")
 	}
-	if err := UpsertContentVariation(ctx, "b1", "c1", "", fields, nil); err == nil {
+	if err := UpsertContentVariation(ctx, "b1", "c1", "", fields, nil, nil); err == nil {
 		t.Error("an empty platform was accepted — the platform IS the document id")
 	}
 	// A write with nothing in it would still bump updatedAt, which is what the
 	// app renders "edited just now" from.
-	if err := UpsertContentVariation(ctx, "b1", "c1", "instagram", nil, nil); err == nil {
+	if err := UpsertContentVariation(ctx, "b1", "c1", "instagram", nil, nil, nil); err == nil {
 		t.Error("a write with no fields and no overrides was accepted")
 	}
 }

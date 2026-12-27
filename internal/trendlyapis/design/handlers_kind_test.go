@@ -105,3 +105,41 @@ func TestCreateDesignRequestBindsKindFromJSON(t *testing.T) {
 		t.Fatalf("an older client's create was refused or stored a kind: got %q ok=%v", got, ok)
 	}
 }
+
+// TestAnEmptyKindIsWhatLetsTheContentDecide pins the precedence CreateDesign
+// relies on: designKindForCreate hands back "" for a request that named no
+// kind, and that "" is the signal to derive one from the linked post. A
+// helper that defaulted to "film" here instead would make the derivation
+// unreachable and file every carousel's design as a film.
+func TestAnEmptyKindIsWhatLetsTheContentDecide(t *testing.T) {
+	kind, ok := designKindForCreate("")
+	if !ok {
+		t.Fatal("an absent kind must be accepted, not refused")
+	}
+	if kind != "" {
+		t.Fatalf("an absent kind came back as %q; CreateDesign only consults the post when this is empty", kind)
+	}
+
+	// And an explicit kind must survive, so a caller that knows better than
+	// the post's format (a still made for a reel's canvas) is not overruled.
+	for _, asked := range trendlymodels.AllDesignKinds {
+		got, ok := designKindForCreate(asked)
+		if !ok || got != asked {
+			t.Fatalf("designKindForCreate(%q) = %q, %v; an explicit kind must win over the post", asked, got, ok)
+		}
+	}
+}
+
+// TestEveryContentFormatDerivesAKindTheCreatePathAccepts closes the loop
+// between the two: whatever DesignKindForContentFormat answers for a post has
+// to be a kind this endpoint would have accepted from a client. If the two
+// lists ever drift, a design derived from a post would carry a kind the
+// create path itself calls invalid.
+func TestEveryContentFormatDerivesAKindTheCreatePathAccepts(t *testing.T) {
+	for _, f := range trendlymodels.AllContentFormats {
+		derived := trendlymodels.DesignKindForContentFormat(f)
+		if !trendlymodels.IsValidDesignKind(derived) {
+			t.Fatalf("content format %q derives kind %q, which CreateDesign would refuse", f, derived)
+		}
+	}
+}

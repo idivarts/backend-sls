@@ -493,8 +493,13 @@ func runWriteVariations(ctx context.Context, brandID, contentID, arguments strin
 		// Written one platform at a time, and a failure refuses only that
 		// platform. Partial success is the right answer here: a model that got
 		// four of five right should not lose the four to the fifth.
+		// The generic bag goes with it. A variation that holds any options at
+		// all replaces the content's whole bag at publish time, so writing
+		// only a youtubeTitle would drop the privacy and playlist the user
+		// picked on the post itself — see seedVariationOptions.
 		if err := trendlymodels.UpsertContentVariation(
 			ctx, brandID, contentID, plan.Platform, plan.Fields, plan.Overridden,
+			trendlymodels.PlatformOptionsToMap(content.PlatformOptions),
 		); err != nil {
 			// Reported, not returned. update_script hands a write failure back
 			// as a hard error because it has one document to write; here a
