@@ -220,33 +220,168 @@ func AttachRenderToContent(
 		attachRenderUpdates(designID, renderURL, durationMs, width, height, nowMs()))
 }
 
-// attachRenderUpdates is that write as data, so the dotted-path rule and the
-// zero rule can be tested without a Firestore. Both fail silently and look
-// like a player bug.
+// attachRenderUpdates is the SINGLE-FILM case of attachExportsUpdates, and
+// nothing more.
+//
+// It is kept because several callers pass a bare URL and know nothing about
+// exports — StudioRenderDone's legacy path, and the Node worker's Go-side
+// parity. It is implemented in terms of the builder so there is exactly ONE
+// place that decides what an attachment looks like: two places would be two
+// answers to "which field does a video's URL go in", and the publish pipeline
+// reads one of them per type (see DesignExport.ToAttachment).
 func attachRenderUpdates(
 	designID, renderURL string,
 	durationMs, width, height int,
 	now int64,
 ) []firestore.Update {
+	return attachExportsUpdates(
+		designID,
+		[]DesignExport{{Type: DesignExportVideo, URL: renderURL}},
+		DesignContentMirror{DesignID: designID, DurationMs: durationMs, Width: width, Height: height},
+		now,
+	)
+}
+
+// AttachExportsToContent puts a design's whole ordered output on the generic
+// post: one film, or six carousel slides, in publish order.
+//
+// ⚠️ An EMPTY exports slice is refused rather than written. `attachments` is
+// replaced whole here (a design's output is the post's media, not one of
+// several), so an empty slice would clear the post's film — and no render has
+// ever meant "take the media off this post". The one way that happens today is
+// a caller passing ExportsForCut's nil for a cut that has not rendered yet,
+// which is a bug in the caller and not an instruction.
+func AttachExportsToContent(
+	ctx context.Context,
+	brandID, contentID, designID string,
+	exports []DesignExport,
+	m DesignContentMirror,
+) error {
+	if brandID == "" || contentID == "" || designID == "" {
+		return fmt.Errorf("AttachExportsToContent: brandID, contentID and designID are required")
+	}
+	if err := validateExportsToAttach("AttachExportsToContent", exports); err != nil {
+		return err
+	}
+	return UpdateContent(ctx, brandID, contentID, attachExportsUpdates(designID, exports, m, nowMs()))
+}
+
+// validateExportsToAttach is the guard both attach paths make, in one place so
+// the variation path cannot forget it.
+func validateExportsToAttach(caller string, exports []DesignExport) error {
+	if len(exports) == 0 {
+		return fmt.Errorf("%s: no exports — a render never means \"clear this post's media\"", caller)
+	}
+	for i, e := range exports {
+		if e.URL == "" {
+			return fmt.Errorf("%s: export %d (cut %q, index %d) has no URL", caller, i, e.CutKey, e.Index)
+		}
+	}
+	return nil
+}
+
+// attachExportsUpdates is that write as data, so the rules below can be tested
+// without a Firestore. Every one of them fails silently and looks like a
+// player bug.
+//
+// ⚠️ DOTTED PATHS under designV3Ref, for the reason at the top of this file:
+// previewUrl belongs to the other writer and a map value would take it with
+// it. attachments is the deliberate exception — see AttachExportsToContent.
+//
+// ⚠️ m.PreviewURL IS IGNORED HERE, and that is not an oversight. The mirror
+// struct is reused for the canvas and the duration it already carries; the
+// player URL is the editor's half of designV3Ref, and a render write that
+// touched it would clear the player of a design whose film is still editable.
+// TestAttachingARenderLeavesThePlayerAlone pins that.
+func attachExportsUpdates(
+	designID string,
+	exports []DesignExport,
+	m DesignContentMirror,
+	now int64,
+) []firestore.Update {
+	ordered := exportsInPublishOrder(exports)
 	updates := []firestore.Update{
-		{Path: "attachments", Value: []map[string]any{
-			{"type": "video", "playUrl": renderURL},
-		}},
+		{Path: "attachments", Value: attachmentDocs(ordered)},
 		{Path: "designV3Ref.designId", Value: designID},
-		{Path: "designV3Ref.renderUrl", Value: renderURL},
+		{Path: "designV3Ref.renderUrl", Value: primaryExportURL(ordered)},
 		{Path: "designV3Ref.renderedAt", Value: now},
 	}
 	// Same rule as the mirror above: zero is "the renderer did not say", not
 	// a duration. A render carries its real length, so when it is there it
 	// is better than the project's — the film on disk is the film.
-	if durationMs > 0 {
-		updates = append(updates, firestore.Update{Path: "designV3Ref.durationMs", Value: durationMs})
+	if m.DurationMs > 0 {
+		updates = append(updates, firestore.Update{Path: "designV3Ref.durationMs", Value: m.DurationMs})
 	}
-	if width > 0 && height > 0 {
+	if m.Width > 0 && m.Height > 0 {
 		updates = append(updates,
-			firestore.Update{Path: "designV3Ref.width", Value: width},
-			firestore.Update{Path: "designV3Ref.height", Value: height},
+			firestore.Update{Path: "designV3Ref.width", Value: m.Width},
+			firestore.Update{Path: "designV3Ref.height", Value: m.Height},
 		)
 	}
 	return updates
+}
+
+// exportsInPublishOrder sorts a COPY by Index.
+//
+// ⚠️ Sorted here even though ExportsForCut already sorts, because the other
+// callers of this builder hand over whatever order their render finished in —
+// and slide 4 of 6 can be retried after slide 5 has landed. A copy because
+// sorting a caller's slice in place reorders a list they may still be reading.
+func exportsInPublishOrder(exports []DesignExport) []DesignExport {
+	out := make([]DesignExport, len(exports))
+	copy(out, exports)
+	sortExportsByIndex(out)
+	return out
+}
+
+// attachmentDocs is the attachments array as Firestore holds it.
+//
+// Maps rather than []ContentAttachment, and deliberately: that struct's url
+// fields carry no `omitempty`, so writing it would stamp `imageUrl: ""` onto
+// every video and `playUrl: ""` onto every photo. Empty-string URLs are not
+// absent URLs to the app — it draws a broken thumbnail from one, which is the
+// same failure SetDesignRenderResult refuses to write a poster for.
+//
+// The TYPE→field decision is not made here. It is DesignExport.ToAttachment's,
+// which is where the warning about it lives.
+func attachmentDocs(exports []DesignExport) []map[string]any {
+	docs := make([]map[string]any, 0, len(exports))
+	for _, e := range exports {
+		a := e.ToAttachment()
+		doc := map[string]any{"type": a.Type}
+		if a.ImageURL != "" {
+			doc["imageUrl"] = a.ImageURL
+		}
+		if a.PlayURL != "" {
+			doc["playUrl"] = a.PlayURL
+		}
+		if a.AppleURL != "" {
+			doc["appleUrl"] = a.AppleURL
+		}
+		if a.ThumbURL != "" {
+			doc["thumbUrl"] = a.ThumbURL
+		}
+		docs = append(docs, doc)
+	}
+	return docs
+}
+
+// primaryExportURL is what designV3Ref.renderUrl names: the one file that
+// stands for this design's output on the content screen.
+//
+// The FIRST VIDEO in publish order, falling back to the first export at all.
+// A carousel has no single film, and the content screen's "this post has a
+// film" test reads exactly this key — so leaving it empty for a carousel would
+// read as "a design with nothing rendered" next to six finished slides. A
+// mixed carousel names its video because that is the thing a player can open.
+func primaryExportURL(ordered []DesignExport) string {
+	for _, e := range ordered {
+		if e.IsVideo() {
+			return e.URL
+		}
+	}
+	if len(ordered) > 0 {
+		return ordered[0].URL
+	}
+	return ""
 }
