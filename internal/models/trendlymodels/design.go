@@ -193,6 +193,20 @@ type DesignScene struct {
 	DurationMs int    `json:"durationMs" firestore:"durationMs"`
 	TrackIndex int    `json:"trackIndex" firestore:"trackIndex"`
 	TrackKind  string `json:"trackKind,omitempty" firestore:"trackKind,omitempty"`
+
+	// Slide is how this scene exports on a SLIDES design: "still" (a PNG,
+	// snapshotted at the END of the scene) or "motion" (an MP4 of its own time
+	// range). Read from data-slide on the scene element; absent means still.
+	//
+	// ⚠️ It must be on the DOCUMENT before the export is queued, not computed
+	// when the worker opens the project — the wallet charges a carousel the sum
+	// of its motion slides' durations, and a charge that can only be computed
+	// after the work has started is not a gate. See design_shape.go.
+	//
+	// Meaningless on a film or a still, and left empty there rather than
+	// defaulted: "every scene of this film is a still slide" is not a fact
+	// about a film.
+	Slide string `json:"slide,omitempty" firestore:"slide,omitempty"`
 }
 
 // DesignClip is one thing on the timeline: a scene, a photograph, a
@@ -285,6 +299,36 @@ type Design struct {
 
 	ManagerID string       `json:"managerId,omitempty" firestore:"managerId,omitempty"`
 	Format    DesignFormat `json:"format" firestore:"format"`
+
+	// Kind is what this design IS: a film, a still, or a carousel of slides.
+	// See design_shape.go, which owns the three values and the derivations.
+	//
+	// ⚠️ EMPTY READS AS FILM. Every design made before this field existed is a
+	// film and the zero value already says so, which is why there is no
+	// backfill: NormalizeDesignKind is the only correct way to read it, and
+	// comparing to DesignKindFilm directly gets the legacy case wrong.
+	//
+	// It is on the design rather than derived from the linked content because a
+	// standalone design has no content to derive from, and because changing a
+	// post's format must not silently change what its film is.
+	Kind string `json:"kind,omitempty" firestore:"kind,omitempty"`
+
+	// Exports is every file this design has produced, in publish order within
+	// its cut. See DesignExport in design_shape.go for the contract.
+	//
+	// ⚠️ RenderURL below is still authoritative for the master cut's single
+	// film, and stays so. Readers that know only about RenderURL — the publish
+	// gate, the content page's film key, the v2 paths — keep working untouched;
+	// this list is what the carousel and per-platform paths resolve through.
+	Exports []DesignExport `json:"exports,omitempty" firestore:"exports,omitempty"`
+
+	// Cuts is one root document per platform, each laid out to that platform's
+	// own safe band at its own resolution. Format stays the MASTER cut.
+	//
+	// Bounded at five or six in practice and read on every read of the design,
+	// so a list on the document rather than a subcollection. A design with no
+	// linked post has none and is never offered any — see design_shape.go.
+	Cuts []DesignCut `json:"cuts,omitempty" firestore:"cuts,omitempty"`
 
 	// DurationMs is the film's length, read off the root composition's
 	// data-duration when the project is written. It is here rather than
