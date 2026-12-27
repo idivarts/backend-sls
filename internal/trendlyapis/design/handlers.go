@@ -42,6 +42,38 @@ type createDesignRequest struct {
 	Width     int    `json:"width"`
 	Height    int    `json:"height"`
 	FPS       int    `json:"fps"`
+	// Kind is OPTIONAL and is "film", "still" or "slides". Absent means a
+	// film — see designKindForCreate on why it is not stored as one.
+	//
+	// It arrives beside the canvas because the two answers have to agree: a
+	// carousel laid out on a reel's canvas is a carousel Instagram will crop.
+	// The web derives both from the content type in one place
+	// (designKindForContentType / canonicalSize in media-spec.ts).
+	Kind string `json:"kind"`
+}
+
+// designKindForCreate decides what Kind a create request should store, and
+// whether the caller asked for something that exists.
+//
+// Two rules that look contradictory and are not:
+//
+//   - a caller that NAMES a kind and gets it wrong is refused, which is what
+//     IsValidDesignKind is for — a typo that silently became a film would show
+//     up as a carousel exporting one MP4, nowhere near the request that caused
+//     it;
+//   - a caller that names NOTHING stores nothing, not "film". The empty string
+//     already reads as film everywhere (NormalizeDesignKind), which is the
+//     whole reason the designs predating this field needed no backfill;
+//     writing "film" here would split one meaning across two stored values and
+//     make `kind == ""` mean "old" instead of "film".
+func designKindForCreate(asked string) (kind string, ok bool) {
+	if asked == "" {
+		return "", true
+	}
+	if !trendlymodels.IsValidDesignKind(asked) {
+		return "", false
+	}
+	return asked, true
 }
 
 // CreateDesign makes an empty design.
@@ -53,6 +85,14 @@ func CreateDesign(c *gin.Context) {
 	}
 	var req createDesignRequest
 	_ = c.ShouldBindJSON(&req)
+
+	kind, ok := designKindForCreate(req.Kind)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("a design is one of %s", strings.Join(trendlymodels.AllDesignKinds, ", ")),
+		})
+		return
+	}
 
 	// A sensible canvas rather than a required one. The overwhelmingly common
 	// case is a vertical social video, and making the caller state it every
@@ -77,6 +117,7 @@ func CreateDesign(c *gin.Context) {
 		Name:      req.Name,
 		ContentID: req.ContentID,
 		ManagerID: managerID,
+		Kind:      kind,
 		Format: trendlymodels.DesignFormat{
 			Width:  req.Width,
 			Height: req.Height,
