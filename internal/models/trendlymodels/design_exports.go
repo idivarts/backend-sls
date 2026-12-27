@@ -33,21 +33,6 @@ import (
 	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
 )
 
-// NormalizeExportType coerces an export's media type.
-//
-// Empty means video, which is what every export before this field existed was
-// and what the single-film path still sends. The fallback is not politeness:
-// ContentAttachment.Type is read by the publish pipeline, and an attachment
-// with type "" matches neither the image nor the video branch — it publishes
-// NOTHING and reports no error, which looks to the user like a post that
-// silently refused to go out.
-func NormalizeExportType(v string) string {
-	if v == DesignExportImage {
-		return DesignExportImage
-	}
-	return DesignExportVideo
-}
-
 // stampedExport fills in what the caller left to us.
 //
 // CreatedAt is how "this cut has been re-exported since its document last

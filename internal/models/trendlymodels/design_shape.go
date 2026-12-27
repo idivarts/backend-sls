@@ -45,8 +45,21 @@ const (
 	// at the END of the scene — a mid-scene snapshot catches text mid-flight.
 	DesignKindStill = "still"
 	// DesignKindSlides is one composition whose TOP-LEVEL SCENES are the
-	// slides. Exports one artifact per scene, PNG or a short MP4, so a carousel
-	// can mix the two.
+	// slides. Exports one artifact per scene, PNG or a short MP4.
+	//
+	// ⚠️ MIXING THE TWO DOES NOT PUBLISH YET, and this comment is the one place
+	// that would otherwise promise it does. Instagram's API takes a mixed
+	// carousel — a child container with media_type=VIDEO and
+	// is_carousel_item=true — but ours does not build one: publishToInstagram's
+	// `case "carousel"` collects children from imageURLs(ct), which selects on
+	// ImageURL != "", and pkg/instagram.CreateCarouselItem sends only
+	// image_url. So a motion slide is dropped SILENTLY, and ToAttachment
+	// putting a video's poster in thumbUrl — right for the child contract — is
+	// what hides it. Worse, a two-slide carousel with one motion slide then
+	// fails the `len(urls) < 2` guard and reports "carousel needs at least 2
+	// images" about a carousel that has two. Until the video child container
+	// lands (feature A4), a slides design is only safe while every slide is a
+	// still.
 	//
 	// ⚠️ Top-level scenes in ONE root document — not sub-compositions and not
 	// separate files. Mounted sub-compositions (data-composition-src) do not
@@ -138,6 +151,21 @@ func NormalizeSlideKind(v string) string {
 		return DesignSlideMotion
 	}
 	return DesignSlideStill
+}
+
+// NormalizeExportType coerces an export's media type.
+//
+// Empty means video, which is what every export before this field existed was
+// and what the single-film path still sends. The fallback is not politeness:
+// ContentAttachment.Type is read by the publish pipeline, and an attachment
+// with type "" matches neither the image nor the video branch — it publishes
+// NOTHING and reports no error, which looks to the user like a post that
+// silently refused to go out.
+func NormalizeExportType(v string) string {
+	if v == DesignExportImage {
+		return DesignExportImage
+	}
+	return DesignExportVideo
 }
 
 // Export media types. Deliberately the same two strings ContentAttachment.Type
