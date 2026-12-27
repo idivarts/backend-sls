@@ -308,11 +308,15 @@ func designV3RefForNewContent(d *Design, now int64) map[string]any {
 		ref["width"] = d.Format.Width
 		ref["height"] = d.Format.Height
 	}
+	// These two are the render worker's keys, and the create path is the one
+	// moment it is right for anyone else to write them: without them a post
+	// made from a film that rendered days ago would claim it had never
+	// rendered. AttachRenderToContent normally replaces renderedAt with its own
+	// `now` straight afterwards — the value every other post carries — so what
+	// is written here is the pair that survives if that best-effort stamp
+	// fails, which is why it is the design's own timestamp and not a guess.
 	if d.RenderURL != "" {
 		ref["renderUrl"] = d.RenderURL
-		// The design's own timestamp, not `now`. This post is being made from
-		// a film that may have rendered days ago, and stamping it with the
-		// moment somebody pressed a button would say the render is new.
 		if d.RenderedAt > 0 {
 			ref["renderedAt"] = d.RenderedAt
 		}
