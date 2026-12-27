@@ -292,7 +292,9 @@ func validateExportsToAttach(caller string, exports []DesignExport) error {
 // struct is reused for the canvas and the duration it already carries; the
 // player URL is the editor's half of designV3Ref, and a render write that
 // touched it would clear the player of a design whose film is still editable.
-// TestAttachingARenderLeavesThePlayerAlone pins that.
+// TestAttachingExportsIgnoresThePlayerUrl pins that a caller cannot smuggle it
+// through; TestAttachingARenderLeavesThePlayerAlone pins the same for the
+// single-film path.
 func attachExportsUpdates(
 	designID string,
 	exports []DesignExport,
