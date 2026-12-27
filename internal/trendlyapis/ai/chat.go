@@ -483,6 +483,12 @@ func toolsForModule(module string) []openrouter.Tool {
 	// which is the only surface that has a designId to hand.
 	if moduleHasScript(module) {
 		tools = append(tools, scriptServerTools()...)
+		// The per-platform variations hang off the same content as the script,
+		// so they are reachable from exactly the same surfaces — and they had
+		// the same problem: the chat could see every variation in its brief and
+		// could not write one, leaving "write this for everywhere it's going"
+		// as five manual tabs.
+		tools = append(tools, variationServerTools()...)
 	}
 	// ── The Design Studio's own film ─────────────────────────────────────
 	if moduleIsDesignStudio(module) {
