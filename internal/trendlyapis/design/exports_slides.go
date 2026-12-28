@@ -205,6 +205,23 @@ func StudioExportComplete(c *gin.Context) {
 		return
 	}
 
+	// The cut produced its files, so its chip stops reading "pending".
+	// renderedPrefix is what makes "rendered, then edited" tellable later —
+	// see CutRenderState, which derives "stale" from exactly this.
+	// Best-effort: the files are on the design either way, and failing here
+	// would tell the user their export was wasted when it was not.
+	//
+	// ⚠️ HERE and not in the per-file studio-render/done path. This endpoint
+	// knows the WHOLE cut finished; `done` knows one file landed, and marking
+	// from there would declare a 6-slide cut rendered on slide 1 — the same
+	// bug this endpoint exists to fix for renderUrl.
+	if req.Cut != "" {
+		if merr := trendlymodels.MarkDesignCutRendered(ctx, brandID, designID, req.Cut, d.ProjectPrefix); merr != nil {
+			log.Printf("studio export complete %s/%s: marking cut %q rendered: %v",
+				brandID, designID, req.Cut, merr)
+		}
+	}
+
 	// ── NOW the design is rendered ──────────────────────────────────────
 	// After the whole list is on the document, not after slide 1. This is the
 	// difference between this endpoint and ten calls to studio-render/done:
