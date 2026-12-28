@@ -94,7 +94,7 @@ func TestTheGatesWarningsAreNamedOnTheCut(t *testing.T) {
 // that guesses lays a caption under the platform's own furniture.
 func TestTheFormatFactsCarryEachSurfacesGeometry(t *testing.T) {
 	got := platformFormatFactsBlock(trendlymodels.DesignKindFilm,
-		[]trendlymodels.Platform{trendlymodels.PlatformInstagram, trendlymodels.PlatformYouTube})
+		[]trendlymodels.Platform{trendlymodels.PlatformInstagram, trendlymodels.PlatformYouTube}, true)
 	for _, want := range []string{"Instagram Reels", "YouTube Shorts", "1080x1920", "reels", "shorts"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the facts block is missing %q:\n%s", want, got)
@@ -115,20 +115,56 @@ func TestTheFormatFactsCarryEachSurfacesGeometry(t *testing.T) {
 // else.
 func TestAStillIsNotToldAboutVideo(t *testing.T) {
 	got := platformFormatFactsBlock(trendlymodels.DesignKindStill,
-		[]trendlymodels.Platform{trendlymodels.PlatformInstagram})
+		[]trendlymodels.Platform{trendlymodels.PlatformInstagram}, true)
 	if strings.Contains(got, "up to 90s") || strings.Contains(got, "cut at") {
 		t.Errorf("a still is told about video:\n%s", got)
 	}
 	if strings.Contains(got, "Instagram Reels") {
 		t.Errorf("a still's chip names the Reels surface:\n%s", got)
 	}
-	if !strings.Contains(got, "2200") {
-		t.Errorf("the caption cap is missing:\n%s", got)
+}
+
+// ⚠️ This chat writes a FILM. The caption is the content chat's, which already
+// carries these limits — a cap stated here is dead weight on every turn and a
+// second place to read it from.
+func TestTheFormatFactsSayNothingAboutCaptions(t *testing.T) {
+	got := platformFormatFactsBlock(trendlymodels.DesignKindFilm,
+		[]trendlymodels.Platform{
+			trendlymodels.PlatformInstagram, trendlymodels.PlatformYouTube,
+			trendlymodels.PlatformTwitter, trendlymodels.PlatformLinkedIn,
+		}, true)
+	for _, cap := range []string{"2200", "5000", "25000", "3000"} {
+		if strings.Contains(got, cap) {
+			t.Errorf("the facts block states a caption cap (%s):\n%s", cap, got)
+		}
+	}
+}
+
+// The intersection band is the right answer for ONE film serving several
+// surfaces and the WRONG one once each has its own cut — it is narrower than
+// any single platform's, so a model laying out a per-platform cut to it wastes
+// the width that cut exists to use.
+func TestTheSharedBandIsOnlyStatedWhileOneFilmServesEverybody(t *testing.T) {
+	ps := []trendlymodels.Platform{trendlymodels.PlatformInstagram, trendlymodels.PlatformYouTube}
+	with := platformFormatFactsBlock(trendlymodels.DesignKindFilm, ps, true)
+	without := platformFormatFactsBlock(trendlymodels.DesignKindFilm, ps, false)
+	if !strings.Contains(with, "INTERSECTION") {
+		t.Errorf("one film for everybody is not told the shared band:\n%s", with)
+	}
+	if strings.Contains(without, "INTERSECTION") {
+		t.Errorf("a design with its own cuts is still told the shared band:\n%s", without)
+	}
+	// Each platform's own preset is stated either way — that is what a cut is
+	// laid out to.
+	for _, b := range []string{with, without} {
+		if !strings.Contains(b, "reels") || !strings.Contains(b, "shorts") {
+			t.Errorf("a per-platform preset is missing:\n%s", b)
+		}
 	}
 }
 
 func TestTheFormatFactsAreEmptyWithoutPlatforms(t *testing.T) {
-	if got := platformFormatFactsBlock(trendlymodels.DesignKindFilm, nil); got != "" {
+	if got := platformFormatFactsBlock(trendlymodels.DesignKindFilm, nil, true); got != "" {
 		t.Fatalf("block = %q, want nothing", got)
 	}
 }
@@ -147,7 +183,7 @@ func TestTheFactsAndThePlaybooksSelectTheSameSurfaces(t *testing.T) {
 	if len(keys) != maxPlatformPlaybooks {
 		t.Fatalf("selected %d surfaces, want the cap of %d", len(keys), maxPlatformPlaybooks)
 	}
-	facts := platformFormatFactsBlock(trendlymodels.DesignKindFilm, all)
+	facts := platformFormatFactsBlock(trendlymodels.DesignKindFilm, all, true)
 	play := platformPlaybookBlock(all)
 	for _, p := range keys {
 		if !strings.Contains(play, strings.ToUpper(string(p))) &&

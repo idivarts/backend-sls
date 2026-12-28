@@ -16,10 +16,20 @@ package ai
 // ── Why it is a block and not a tool ────────────────────────────────────────
 // Phase 4 took ~2,900 tokens out of this prompt by replacing pasted context
 // with ids and tool names, and the right default now is to make the model ask.
-// This stays inline because it is SHORT (a line per platform, capped at four)
-// and because it is the kind of fact the model does not know it is missing: it
-// will not call get_platform_facts before laying out a caption, any more than
-// it called get_brand_kit_css before inventing a palette.
+// This stays inline because it is the kind of fact the model does not know it
+// is missing: it will not call get_platform_facts before laying type at the
+// bottom of a frame, any more than it called get_brand_kit_css before inventing
+// a palette.
+//
+// ⚠️ IT REACHES BOTH SURFACES AND IT IS NOT FREE. The web chat gets it through
+// renderStudioBrief; the DESKTOP agent gets it too, because its standing
+// instruction is contextAsInstruction(getDesignAiContext(…)) over the /context
+// endpoint — the same blocks the panel draws. Measured on a five-platform post
+// with five cuts: ~4,500 characters, ~1,130 tokens, of which the craft
+// playbooks are ~715. That is real weight on a prompt Phase 4 deliberately cut
+// to ~266 tokens on the desktop, and the honest follow-up is to make the
+// playbooks a tool the way the timeline and the brand kit already are. The
+// geometry below should stay inline whatever happens to them.
 
 import (
 	"fmt"
@@ -54,7 +64,9 @@ func designCutContextBlock(brandID string, d *trendlymodels.Design) string {
 	if cuts := designCutsBlock(d); cuts != "" {
 		sb.WriteString(cuts)
 	}
-	sb.WriteString(platformFormatFactsBlock(d.Kind, ct.Platforms))
+	// A design with no cuts is one film for every destination, so the shared
+	// (narrower) band applies; once cuts exist each has its own.
+	sb.WriteString(platformFormatFactsBlock(d.Kind, ct.Platforms, len(d.Cuts) == 0))
 	sb.WriteString(platformPlaybookBlock(ct.Platforms))
 	return sb.String()
 }

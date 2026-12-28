@@ -178,7 +178,17 @@ func platformPlaybookBlock(platforms []trendlymodels.Platform) string {
 //
 // Capped by the same rule as the playbooks and in the same order, so a piece
 // going everywhere does not push the whole table into every message.
-func platformFormatFactsBlock(kind string, platforms []trendlymodels.Platform) string {
+//
+// ⚠️ It says NOTHING about caption limits, and that is not an oversight. This
+// chat writes a FILM; the caption is the content chat's, which already carries
+// the same table's limits and the field registry behind them. A limit stated
+// here is both dead weight on every turn and a second place to read it from.
+//
+// `oneFilmForAll` is whether a single film is currently serving all of these at
+// once — true for a design with no cuts. Only then does the intersection band
+// apply; once a cut exists per platform, each gets its own and the narrower
+// shared band is a number that would make the model lay out to the wrong one.
+func platformFormatFactsBlock(kind string, platforms []trendlymodels.Platform, oneFilmForAll bool) string {
 	keys := platformsInPlaybookOrder(platforms)
 	if len(keys) == 0 {
 		return ""
@@ -200,18 +210,15 @@ func platformFormatFactsBlock(kind string, platforms []trendlymodels.Platform) s
 		if film && f.MaxVideoSeconds > 0 {
 			fmt.Fprintf(&sb, ", up to %ds", f.MaxVideoSeconds)
 		}
-		if f.CaptionMaxLen > 0 {
-			fmt.Fprintf(&sb, ", %s up to %d characters", strings.ToLower(f.CaptionLabel), f.CaptionMaxLen)
-		}
 		sb.WriteString("\n")
 	}
-	if film {
+	if film && oneFilmForAll {
 		fmt.Fprintf(&sb,
-			"On a %dx%d vertical film serving more than one of these at once, every "+
-				"one of them leaves clear only %d-%dpx down and %d-%dpx across, narrowing "+
-				"to %dpx across below %dpx down where TikTok's action rail widens. "+
-				"Burned-in captions stop %dpx above the bottom edge. That band is the "+
-				"INTERSECTION — a cut made for ONE platform gets that platform's own, "+
+			"This design is ONE film for all of them, so on a %dx%d vertical frame it "+
+				"must hold to what they ALL leave clear: %d-%dpx down, %d-%dpx across, "+
+				"narrowing to %dpx across below %dpx down where TikTok's rail widens, "+
+				"with burned-in captions stopping %dpx above the bottom. That is the "+
+				"INTERSECTION; a cut made for ONE platform gets that platform's own, "+
 				"wider band, which is the whole reason a cut is worth making.\n",
 			trendlymodels.Portrait916Width, trendlymodels.Portrait916Height,
 			trendlymodels.SafeBandTop, trendlymodels.SafeBandBottom,
