@@ -1113,6 +1113,13 @@ func SetDesignRenderResult(ctx context.Context, brandID, designID, url, posterUR
 		// and its attachments all stayed exactly where they were.
 		//
 		// Cleared here, on the one write that means "the work arrived".
+		//
+		// Safe against a double charge because nothing re-renders a delivered
+		// design without being asked: the publish gate returns early on
+		// `target.RenderURL != ""` (render_gate.go) and so never reaches the
+		// charge, and RenderDesign only charges again under an explicit
+		// `force`, which IS a new render. A FAILED render keeps its record —
+		// only this done-write clears it — so the retry refund still works.
 		{Path: "chargedTokens", Value: firestore.Delete},
 		{Path: "chargedBillableMs", Value: firestore.Delete},
 		{Path: "refundedBillableMs", Value: firestore.Delete},
