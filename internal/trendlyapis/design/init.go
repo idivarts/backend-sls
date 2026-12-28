@@ -130,6 +130,11 @@ func RegisterRoutes(engine *gin.Engine) {
 	g.PATCH(base+"/:designId/cuts/:cutKey", PatchDesignCut)
 	g.DELETE(base+"/:designId/cuts/:cutKey", DeleteDesignCut)
 
+	// A multi-file export hands in ONCE, when every file has landed.
+	// The per-file done path cannot do this: it would declare a six-slide
+	// carousel finished on slide 1, while slides 2-6 are still uploading.
+	g.POST(base+"/:designId/studio-render/complete", StudioExportComplete)
+
 	// The film as words. A GET because reading a script changes nothing;
 	// editing a line goes back through /element, so there is one write
 	// path rather than two.
