@@ -80,3 +80,15 @@ test("an empty instant list is the filmstrip, not an --at with nothing after it"
     // surface to the user as "we could not capture any frames".
     assert.ok(snapshotArgs("/out", { atMs: [] }).includes("--frames"));
 });
+
+test("an end of zero asks for a zero-length render, not the whole film", () => {
+    // The distinction that matters: `undefined` is "no range", 0 is a range
+    // that happens to be empty. Treating them alike rendered the complete
+    // film for every slide of a carousel — six valid MP4s, all identical,
+    // all published.
+    assert.deepEqual(rangeArgs(undefined, undefined), []);
+    assert.ok(
+        rangeArgs(0, 0).includes("--end"),
+        "an explicit zero end must still be sent, so the failure is an empty file rather than a full film",
+    );
+});

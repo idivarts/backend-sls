@@ -302,7 +302,12 @@ func PatchDesignCut(c *gin.Context) {
 	if !ok {
 		return
 	}
-	key := c.Param("cutKey")
+	// ⚠️ NORMALISED AT THE BOUNDARY, once, so every use below agrees.
+	// The model functions normalise individually; the ones that take a key
+	// straight through (ClearDesignExportsForCut) do not. DELETE
+	// …/cuts/Instagram then removed the chip and left every export tagged
+	// "instagram" behind it, orphaned and invisible.
+	key := trendlymodels.NormalizeDesignCutKey(c.Param("cutKey"))
 	var req patchDesignCutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "say what changed about the cut"})
@@ -370,7 +375,7 @@ func DeleteDesignCut(c *gin.Context) {
 	if !ok {
 		return
 	}
-	key := c.Param("cutKey")
+	key := trendlymodels.NormalizeDesignCutKey(c.Param("cutKey")) // see DeleteDesignCut
 	ctx := c.Request.Context()
 
 	if err := trendlymodels.RemoveDesignCut(ctx, brandID, designID, key); err != nil {

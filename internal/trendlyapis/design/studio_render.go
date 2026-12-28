@@ -372,6 +372,12 @@ func StudioRenderDone(c *gin.Context) {
 	// A slide of a carousel, or a per-platform cut. Same upload, same guard,
 	// same stat; what changes is that the file joins an ORDERED LIST instead
 	// of being the design's one film.
+	// ⚠️ NORMALISED HERE TOO, for the reason spelled out in
+	// StudioExportComplete: this value is stored as DesignExport.CutKey and
+	// is the join column ExportsForCut reads, while MarkDesignCutRendered
+	// normalises its own. "Instagram" and "instagram" must not be two cuts.
+	req.Cut = trendlymodels.NormalizeDesignCutKey(req.Cut)
+
 	posterURL := studioRenderPosterURL(ctx, brandID, designID, req.PosterKey)
 	export := exportFromDoneRequest(req, url, posterURL, size)
 	if xerr := trendlymodels.UpsertDesignExport(ctx, brandID, designID, export); xerr != nil {
@@ -390,6 +396,23 @@ func StudioRenderDone(c *gin.Context) {
 	// deciding when a multi-file export is COMPLETE belongs to whatever
 	// orchestrates the sweep, not to a per-file callback that cannot know how
 	// many files are coming.
+	// A cut's FIRST file moves its chip off "pending", which is the one
+	// thing a per-file callback can honestly say: files are arriving.
+	//
+	// ⚠️ "rendering", never "rendered". Marking a cut rendered here would
+	// declare a six-slide carousel finished on slide 1 — the same mistake
+	// the master-cut branch below documents. StudioExportComplete, which
+	// knows every file landed, is the only writer of "rendered".
+	//
+	// Best-effort: the export is already recorded, and failing the call now
+	// would report a lost render that was not lost.
+	if req.Cut != "" && req.Index == 0 {
+		if merr := trendlymodels.MarkDesignCutRendering(ctx, brandID, designID, req.Cut); merr != nil {
+			log.Printf("studio render done %s/%s: marking cut %q rendering: %v",
+				brandID, designID, req.Cut, merr)
+		}
+	}
+
 	if req.Cut == "" && req.Index == 0 {
 		if rerr := trendlymodels.SetDesignRenderResult(ctx, brandID, designID, url, posterURL); rerr != nil {
 			log.Printf("studio render done %s/%s: recording on the design: %v", brandID, designID, rerr)

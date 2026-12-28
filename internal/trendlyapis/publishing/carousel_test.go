@@ -132,15 +132,16 @@ func TestInstagramCarouselSkipsAnAttachmentWithNoUrl(t *testing.T) {
 // The subset keeps the photographs IN ORDER and reports how many video slides
 // it set aside, so the message can name the platform and the slides.
 func TestLinkedInImageSubsetDropsTheVideoSlides(t *testing.T) {
-	urls, dropped, err := linkedInImageSubset(carousel(
+	got, err := linkedInImageSubset(carousel(
 		image("1.png"), video("2.mp4"), image("3.png"), video("4.mp4"), image("5.png"),
 	))
 	if err != nil {
 		t.Fatalf("refused: %v", err)
 	}
-	if dropped != 2 {
-		t.Fatalf("reported %d dropped video slides, want 2", dropped)
+	if got.DroppedVideos != 2 {
+		t.Fatalf("reported %d dropped video slides, want 2", got.DroppedVideos)
 	}
+	urls := got.URLs
 	want := []string{"1.png", "3.png", "5.png"}
 	if len(urls) != len(want) {
 		t.Fatalf("kept %v, want %v", urls, want)
@@ -155,12 +156,12 @@ func TestLinkedInImageSubsetDropsTheVideoSlides(t *testing.T) {
 // Nothing to make a multi-image post out of. Publishing the one photograph as
 // a single-image post would silently turn a carousel into something else.
 func TestLinkedInImageSubsetRefusesWhenTooFewImagesRemain(t *testing.T) {
-	_, dropped, err := linkedInImageSubset(carousel(image("1.png"), video("2.mp4"), video("3.mp4")))
+	got, err := linkedInImageSubset(carousel(image("1.png"), video("2.mp4"), video("3.mp4")))
 	if err == nil {
 		t.Fatal("a carousel with one image left was accepted")
 	}
-	if dropped != 2 {
-		t.Fatalf("reported %d dropped, want 2", dropped)
+	if got.DroppedVideos != 2 {
+		t.Fatalf("reported %d dropped, want 2", got.DroppedVideos)
 	}
 	// ⚠️ The message must NAME THE PLATFORM. "2 slides were dropped" is a bug
 	// report; naming LinkedIn is something a person can decide about.
@@ -174,12 +175,58 @@ func TestLinkedInImageSubsetCapsAtTwenty(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		attachments = append(attachments, image("slide.png"))
 	}
-	urls, _, err := linkedInImageSubset(carousel(attachments...))
+	got, err := linkedInImageSubset(carousel(attachments...))
 	if err != nil {
 		t.Fatalf("refused: %v", err)
 	}
-	if len(urls) != MaxLinkedInMultiImage {
-		t.Fatalf("kept %d, want %d", len(urls), MaxLinkedInMultiImage)
+	if len(got.URLs) != MaxLinkedInMultiImage {
+		t.Fatalf("kept %d, want %d", len(got.URLs), MaxLinkedInMultiImage)
+	}
+	// ⚠️ The five that did not fit must be REPORTED, not merely absent.
+	// Reporting only dropped videos is what made a 25-photograph carousel
+	// publish 20 slides, say "published", and mention the loss nowhere.
+	if got.DroppedImages != 5 {
+		t.Fatalf("reported %d dropped photographs, want 5", got.DroppedImages)
+	}
+	if !strings.Contains(got.Note(), "20-image limit") {
+		t.Fatalf("note %q does not say why five slides are missing", got.Note())
+	}
+}
+
+// ⚠️ A refusal classifyPublishError cannot read as VALIDATION falls through
+// to "transient", and the app offers a retry on something that will fail
+// identically forever. Every refusal from this file must carry one of its
+// words.
+func TestEveryLinkedInRefusalReadsAsValidationNotTransient(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ct   *trendlymodels.Content
+	}{
+		{"one image and two videos", carousel(image("1.png"), video("2.mp4"), video("3.mp4"))},
+		{"a single image, no video at all", carousel(image("1.png"))},
+		{"nothing usable", carousel()},
+	} {
+		_, err := linkedInImageSubset(tc.ct)
+		if err == nil {
+			t.Fatalf("%s: accepted", tc.name)
+		}
+		if got := classifyPublishError(err); got != "validation" {
+			t.Fatalf("%s: %q classified %q, want validation", tc.name, err, got)
+		}
+	}
+}
+
+// ⚠️ A carousel too small for LinkedIn with NO video in it must not be
+// blamed on video. This case also USED TO PUBLISH — before the carousel test
+// moved ahead of the video test, a one-image carousel fell through to the
+// single-image path — so the refusal has to be accurate about what happened.
+func TestASmallCarouselWithNoVideoIsNotBlamedOnVideo(t *testing.T) {
+	_, err := linkedInImageSubset(carousel(image("1.png")))
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	if strings.Contains(err.Error(), "video") || strings.Contains(err.Error(), "motion") {
+		t.Fatalf("refusal %q blames video on a carousel that has none", err)
 	}
 }
 

@@ -867,7 +867,18 @@ export function rangeArgs(startMs?: number, endMs?: number): string[] {
     if (typeof startMs === "number" && startMs > 0) {
         args.push("--start", secondsArg(startMs));
     }
-    if (typeof endMs === "number" && endMs > 0) {
+    // ⚠️ `undefined` means "no end asked for"; 0 does NOT.
+    //
+    // This used to read `endMs > 0`, so an end of zero fell through to no
+    // --end at all and the CLI rendered the WHOLE FILM. That is the one
+    // failure this range exists to prevent: a six-slide carousel whose
+    // slides are six identical copies of the complete film, each a valid
+    // MP4 that uploads and publishes. Passing the zero through instead
+    // produces an empty file, which the size check below turns into a loud
+    // failure. Unreachable today — rootDurationMs refuses a document with no
+    // data-duration — but endMs: 0 is representable in PlannedExport, and
+    // "currently unreachable" is not the same as "cannot happen".
+    if (typeof endMs === "number") {
         args.push("--end", secondsArg(endMs));
     }
     return args;

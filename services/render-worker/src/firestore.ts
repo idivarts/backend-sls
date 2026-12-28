@@ -517,11 +517,20 @@ export function attachmentDocs(exports: DesignExportDoc[]): Record<string, unkno
  * every existing design takes; this is the path only a design that could not
  * export before ever reaches.
  *
- * ⚠️ `exports` REPLACES the array rather than appending to it. One export run
- * produces the complete list for the master cut, and a re-export that produced
- * FEWER slides than the last one would otherwise leave slide 6 of the previous
- * run behind — publishing a slide the design no longer has. This mirrors Go's
- * ReplaceDesignExportsForCut, not UpsertDesignExport.
+ * ⚠️ `exports` REPLACES THE MASTER CUT'S ENTRIES AND KEEPS EVERY OTHER CUT'S.
+ * One export run produces the complete list for the master cut, and a
+ * re-export that produced FEWER slides than the last one must not leave slide
+ * 6 of the previous run behind — that would publish a slide the design no
+ * longer has.
+ *
+ * But it must NOT take the other cuts with it, and for a while it did: this
+ * wrote `exports: ordered` through `set(…, {merge: true})`, and Firestore
+ * merge replaces an array field WHOLESALE. A design with a rendered TikTok
+ * cut, re-exported in the cloud, came back holding the master entries only —
+ * the TikTok chip still read "rendered" while its files were gone, and
+ * attachCutExports found nothing to attach. Go's ReplaceDesignExportsForCut,
+ * which this claims to mirror, keeps every entry whose CutKey differs; so a
+ * transaction reads the array and does the same here.
  *
  * ⚠️ Only the MASTER cut is written here, and `cutKey` is therefore absent.
  * The cloud render path renders index.html; per-platform cuts are the desktop
@@ -556,19 +565,29 @@ export async function setDesignV3Exports(
     // its reason: a crash between the two leaves files marked exported but
     // unattached, which is visible and retryable, rather than a post carrying
     // media nothing points at.
-    await designRef(brandId, designId).set(
-        {
-            renderStatus: RenderStatus.Done,
-            renderProgress: 1,
-            exports: ordered,
-            renderUrl: opts.primaryUrl,
-            ...(opts.posterUrl ? { posterUrl: opts.posterUrl } : {}),
-            renderedAt: now,
-            renderError: FieldValue.delete(),
-            updatedAt: now,
-        },
-        { merge: true }
-    );
+    const ref = designRef(brandId, designId);
+    await ref.firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        // Everything belonging to a per-platform cut survives untouched. An
+        // entry with no cutKey is the master's, and this run replaces those.
+        const foreign = ((snap.get("exports") as DesignExportDoc[] | undefined) ?? []).filter(
+            (e) => typeof e?.cutKey === "string" && e.cutKey !== ""
+        );
+        tx.set(
+            ref,
+            {
+                renderStatus: RenderStatus.Done,
+                renderProgress: 1,
+                exports: [...foreign, ...ordered],
+                renderUrl: opts.primaryUrl,
+                ...(opts.posterUrl ? { posterUrl: opts.posterUrl } : {}),
+                renderedAt: now,
+                renderError: FieldValue.delete(),
+                updatedAt: now,
+            },
+            { merge: true }
+        );
+    });
 
     if (!opts.contentId) return;
 

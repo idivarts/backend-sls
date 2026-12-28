@@ -103,6 +103,15 @@ func StudioExportComplete(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "say which files landed"})
 		return
 	}
+	// ⚠️ NORMALISED ONCE, HERE. req.Cut is stored on every export as
+	// DesignExport.CutKey, and it is also the join column ExportsForCut
+	// reads. MarkDesignCutRendered normalises its own argument and
+	// ReplaceDesignExportsForCut does not, so a client sending "Instagram"
+	// got a cut marked rendered whose exports ExportsForCut("instagram")
+	// could never find: the chip read "rendered, 0 files" and nothing
+	// reached the post.
+	req.Cut = trendlymodels.NormalizeDesignCutKey(req.Cut)
+
 	if len(req.Files) == 0 {
 		// Refused rather than treated as "clear this design's exports". An
 		// export has never meant "take the media off this post", and

@@ -107,35 +107,82 @@ func instagramCarousel(ct *trendlymodels.Content) (children []CarouselChild, dro
 	return all, 0, nil
 }
 
+// LinkedInSubset is the carousel LinkedIn gets, and everything the caller
+// must be able to say about what did not make it.
+//
+// ⚠️ BOTH COUNTS MATTER, and only one of them used to. Reporting dropped
+// videos alone made a 25-photograph carousel publish 20 slides, report
+// `published`, and say nothing anywhere about the 5 that went missing — a
+// silent loss newly introduced by truncating here, because before this the
+// whole list went to CreateMemberPost and LinkedIn's own limit surfaced as a
+// visible failure.
+type LinkedInSubset struct {
+	URLs          []string
+	DroppedVideos int
+	DroppedImages int
+}
+
+// Dropped says whether anything was left out at all.
+func (s LinkedInSubset) Dropped() bool { return s.DroppedVideos > 0 || s.DroppedImages > 0 }
+
+// Note is the sentence to log, or "" when the whole carousel went.
+//
+// It names the platform and the counts because "2 slides were dropped" is a
+// bug report, while "LinkedIn does not take video inside a carousel, so 2
+// motion slides were left out" is something a person can decide about.
+func (s LinkedInSubset) Note() string {
+	switch {
+	case s.DroppedVideos > 0 && s.DroppedImages > 0:
+		return fmt.Sprintf("%d motion slide(s) left out (LinkedIn takes images only) and %d photograph(s) past LinkedIn's %d-image limit",
+			s.DroppedVideos, s.DroppedImages, MaxLinkedInMultiImage)
+	case s.DroppedVideos > 0:
+		return fmt.Sprintf("%d motion slide(s) left out — LinkedIn takes images only", s.DroppedVideos)
+	case s.DroppedImages > 0:
+		return fmt.Sprintf("%d photograph(s) past LinkedIn's %d-image limit were not published",
+			s.DroppedImages, MaxLinkedInMultiImage)
+	}
+	return ""
+}
+
 // linkedInImageSubset is the carousel LinkedIn gets: the photographs, in
 // order, with the videos left out.
 //
-// ⚠️ THE SECOND RETURN IS HOW MANY VIDEO SLIDES WERE DROPPED, and the caller
-// must name the platform when it reports them. "2 slides were dropped" is a
-// bug report; "LinkedIn does not take video inside a carousel, so slides 2 and
-// 5 were left out" is something a person can decide about.
+// ⚠️ THE REFUSAL MUST NAME THE CAUSE IT ACTUALLY HAS. Writing it as if video
+// were always to blame produced "only 1 image slide(s) left after 0 video
+// slide(s) were set aside" for a one-image carousel — a sentence naming a
+// cause that does not exist. Worse, that case USED TO PUBLISH: before the
+// carousel test moved ahead of the video test, a carousel-format content with
+// a single image fell through to the single-image path. So a carousel too
+// small for LinkedIn is reported as exactly that, and separately from the
+// video case.
 //
-// Returns an error only when fewer than two photographs remain — at which
-// point there is no multi-image post to make, and publishing the one
-// photograph as a single-image post would silently turn a carousel into
-// something else.
-func linkedInImageSubset(ct *trendlymodels.Content) (urls []string, droppedVideos int, err error) {
+// ⚠️ EVERY REFUSAL HERE MUST CARRY A WORD classifyPublishError READS AS
+// VALIDATION — "needs", "at least", "does not support" and the rest. A
+// refusal it cannot classify falls through to "transient", and the app offers
+// the user a retry on something that will fail identically forever.
+func linkedInImageSubset(ct *trendlymodels.Content) (LinkedInSubset, error) {
+	var out LinkedInSubset
 	for _, child := range carouselChildren(ct) {
 		if child.IsVideo {
-			droppedVideos++
+			out.DroppedVideos++
 			continue
 		}
-		urls = append(urls, child.URL)
+		out.URLs = append(out.URLs, child.URL)
 	}
-	if len(urls) > MaxLinkedInMultiImage {
-		urls = urls[:MaxLinkedInMultiImage]
+	if len(out.URLs) > MaxLinkedInMultiImage {
+		out.DroppedImages = len(out.URLs) - MaxLinkedInMultiImage
+		out.URLs = out.URLs[:MaxLinkedInMultiImage]
 	}
-	if len(urls) < MinCarouselChildren {
-		return nil, droppedVideos, fmt.Errorf(
-			"LinkedIn does not take video inside a carousel, and this one has only %d image slide(s) left after %d video slide(s) were set aside",
-			len(urls), droppedVideos)
+	if len(out.URLs) < MinCarouselChildren {
+		if out.DroppedVideos > 0 {
+			return out, fmt.Errorf(
+				"LinkedIn does not support video inside a carousel, and this one needs at least %d photographs: %d of its %d slides are motion",
+				MinCarouselChildren, out.DroppedVideos, out.DroppedVideos+len(out.URLs))
+		}
+		return out, fmt.Errorf("a carousel needs at least %d slides for LinkedIn; this one has %d",
+			MinCarouselChildren, len(out.URLs))
 	}
-	return urls, droppedVideos, nil
+	return out, nil
 }
 
 // isCarousel says whether a content publishes as a carousel.

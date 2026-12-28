@@ -290,15 +290,16 @@ func publishToLinkedIn(account *trendlymodels.SocialAccount, accessToken string,
 	// match `firstVideoURL != ""` and publish as a SINGLE VIDEO POST of that
 	// one slide, with the photographs gone and nothing saying so.
 	if isCarousel(ct) {
-		urls, dropped, cerr := linkedInImageSubset(ct)
+		subset, cerr := linkedInImageSubset(ct)
 		if cerr != nil {
 			return "", cerr
 		}
-		if dropped > 0 {
-			log.Printf("linkedin carousel for %s: %d video slide(s) left out — LinkedIn takes images only",
-				ct.ID, dropped)
+		if subset.Dropped() {
+			// Both kinds of loss, not just the videos: truncating at
+			// LinkedIn's image limit used to drop photographs in silence.
+			log.Printf("linkedin carousel for %s: %s", ct.ID, subset.Note())
 		}
-		return linkedin.CreateMemberPost(accessToken, authorURN, buildCaption(ct), urls)
+		return linkedin.CreateMemberPost(accessToken, authorURN, buildCaption(ct), subset.URLs)
 	}
 	if video := firstVideoURL(ct); video != "" {
 		return linkedin.CreateMemberVideoPost(accessToken, authorURN, buildCaption(ct), video)
@@ -330,15 +331,16 @@ func publishToLinkedInPage(account *trendlymodels.SocialAccount, accessToken str
 	// Same order, same reason as the member post above: a carousel with a
 	// motion slide must not publish as a single video post of that slide.
 	if isCarousel(ct) {
-		urls, dropped, cerr := linkedInImageSubset(ct)
+		subset, cerr := linkedInImageSubset(ct)
 		if cerr != nil {
 			return "", cerr
 		}
-		if dropped > 0 {
-			log.Printf("linkedin page carousel for %s: %d video slide(s) left out — LinkedIn takes images only",
-				ct.ID, dropped)
+		if subset.Dropped() {
+			// Both kinds of loss, not just the videos: truncating at
+			// LinkedIn's image limit used to drop photographs in silence.
+			log.Printf("linkedin page carousel for %s: %s", ct.ID, subset.Note())
 		}
-		return linkedin.CreateOrgPost(accessToken, orgURN, buildCaption(ct), urls)
+		return linkedin.CreateOrgPost(accessToken, orgURN, buildCaption(ct), subset.URLs)
 	}
 	if video := firstVideoURL(ct); video != "" {
 		return linkedin.CreateOrgVideoPost(accessToken, orgURN, buildCaption(ct), video)
