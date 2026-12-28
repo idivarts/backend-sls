@@ -80,6 +80,16 @@ func TestThePartialReasonNamesTheSlides(t *testing.T) {
 			// "The other 0 are ready" would be a sentence about nothing.
 			absent: []string{"other 0"},
 		},
+		{
+			// A five-slide carousel where only slide 1 landed. Seen on dev:
+			// the sentence read "The other 1 are ready", on the one path
+			// this endpoint exists to make LESS bewildering.
+			name:    "exactly one landed",
+			missing: []int{2, 3, 4, 5},
+			planned: 5,
+			want:    []string{"Slides 2, 3, 4 and 5", "The other one is ready"},
+			absent:  []string{"other 1 "},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

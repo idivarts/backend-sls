@@ -349,12 +349,22 @@ func partialFailureReason(missing []int, planned int) string {
 	case len(missing) == planned:
 		return "This export produced no files. Please try again."
 	case len(missing) == 1:
-		return fmt.Sprintf("Slide %d did not render. The other %d are ready — try the export again.",
-			missing[0], planned-1)
+		return fmt.Sprintf("Slide %d did not render. %s — try the export again.",
+			missing[0], othersReady(planned-1))
 	default:
-		return fmt.Sprintf("Slides %s did not render. The other %d are ready — try the export again.",
-			joinNumbers(missing), planned-len(missing))
+		return fmt.Sprintf("Slides %s did not render. %s — try the export again.",
+			joinNumbers(missing), othersReady(planned-len(missing)))
 	}
+}
+
+// othersReady agrees with its own number. One landed slide used to read "The
+// other 1 are ready", which a user sees on the one path this endpoint exists
+// to make less bewildering.
+func othersReady(n int) string {
+	if n == 1 {
+		return "The other one is ready"
+	}
+	return fmt.Sprintf("The other %d are ready", n)
 }
 
 // joinNumbers writes "4, 5 and 6".
