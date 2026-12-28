@@ -77,24 +77,29 @@ func designKindForCreate(asked string) (kind string, ok bool) {
 	return asked, true
 }
 
-// designKindFromContent derives a kind from the post a design is being made
-// for, or returns "" when it cannot.
+// designShapeFromContent derives BOTH the kind and the canvas from the post a
+// design is being made for.
 //
-// Best-effort on purpose. "" is a film, which is what this endpoint produced
-// before kinds existed, so a content that cannot be read costs the old
-// behaviour rather than the create call — and the design is still created,
-// still linked, and still editable. A render for the wrong shape is visible
-// and fixable; a create that 502s because a post could not be read is not.
-func designKindFromContent(ctx context.Context, brandID, contentID string) string {
+// One function and one read, because the two answers must agree and a caller
+// that takes only one of them is the bug this replaced. See
+// CanvasForContentFormat.
+//
+// Best-effort on purpose. An empty kind is a film, which is what this endpoint
+// produced before kinds existed, so a content that cannot be read costs the
+// old behaviour rather than the create call — the design is still created,
+// still linked, still editable. A render for the wrong shape is visible and
+// fixable; a create that 502s because a post could not be read is not.
+func designShapeFromContent(ctx context.Context, brandID, contentID string) (kind string, width, height int, haveCanvas bool) {
 	ct, err := trendlymodels.GetContent(brandID, contentID)
 	if err != nil || ct == nil {
-		log.Printf("design create: reading content %s/%s for its format: %v", brandID, contentID, err)
-		return ""
+		log.Printf("design create: reading content %s/%s for its shape: %v", brandID, contentID, err)
+		return "", 0, 0, false
 	}
 	if ct.ContentFormat == "" {
-		return ""
+		return "", 0, 0, false
 	}
-	return trendlymodels.DesignKindForContentFormat(ct.ContentFormat)
+	w, h, ok := trendlymodels.CanvasForContentFormat(ct.ContentFormat)
+	return trendlymodels.DesignKindForContentFormat(ct.ContentFormat), w, h, ok
 }
 
 // CreateDesign makes an empty design.
@@ -115,6 +120,34 @@ func CreateDesign(c *gin.Context) {
 		return
 	}
 
+	// A design made FOR a post is whatever that post's format says it is,
+	// unless the caller insisted otherwise.
+	//
+	// ⚠️ Not left to the client. An empty kind reads as a film everywhere, so
+	// a caller that omits it files a carousel's design as a film, and the
+	// export path then renders one MP4 for a post whose contentFormat is
+	// carousel. Every client in the tree sends the kind today; this is what
+	// keeps an older native bundle (a failed OTA leaves one in the field while
+	// web is green) and any other API caller from writing a design that
+	// disagrees with its own post.
+	//
+	// ⚠️ ONE read, BOTH answers. The kind and the canvas are two halves of the
+	// same derivation and have to agree: deriving the kind alone filed a
+	// carousel as slides on the 1080x1920 default, which is a carousel laid
+	// out on a reel's canvas — exactly what CanvasForContentFormat's warning
+	// is about, and what the first dev run of this produced.
+	if req.ContentID != "" && (kind == "" || req.Width <= 0 || req.Height <= 0) {
+		fromPost, cw, ch, haveCanvas := designShapeFromContent(c.Request.Context(), brandID, req.ContentID)
+		if kind == "" {
+			kind = fromPost
+		}
+		// The caller's canvas still wins where it gave one — a still made
+		// deliberately at 4:5 for a feed post is theirs to choose.
+		if haveCanvas && (req.Width <= 0 || req.Height <= 0) {
+			req.Width, req.Height = cw, ch
+		}
+	}
+
 	// A sensible canvas rather than a required one. The overwhelmingly common
 	// case is a vertical social video, and making the caller state it every
 	// time buys nothing.
@@ -126,21 +159,6 @@ func CreateDesign(c *gin.Context) {
 	}
 	if req.Name == "" {
 		req.Name = "Untitled design"
-	}
-
-	// A design made FOR a post is whatever that post's format says it is,
-	// unless the caller insisted otherwise.
-	//
-	// ⚠️ Not left to the client. An empty kind reads as a film everywhere, so
-	// a caller that omits it files a carousel's design as a film — and the
-	// export path then renders one MP4 for a post whose contentFormat is
-	// carousel. Every client in the tree sends the kind today; this is what
-	// keeps an older native bundle (a failed OTA leaves one in the field while
-	// web is green) and any other API caller from writing a design that
-	// disagrees with its own post. DesignKindForContentFormat is the same
-	// derivation the web uses to pick the canvas, so the two agree.
-	if kind == "" && req.ContentID != "" {
-		kind = designKindFromContent(c.Request.Context(), brandID, req.ContentID)
 	}
 
 	// From the middleware's accessor, not a raw key. See managerOf in
