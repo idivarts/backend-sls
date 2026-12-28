@@ -611,11 +611,18 @@ func (a *authorRun) persist(ctx context.Context, files []hfproject.File, index s
 	}
 
 	return &authorDraft{
-		indexHTML:  index,
-		prefix:     prefix,
-		rev:        rev,
-		files:      len(project.Files),
-		paths:      paths,
+		indexHTML: index,
+		prefix:    prefix,
+		rev:       rev,
+		files:     len(project.Files),
+		paths:     paths,
+		// The SAME scenes and clips that went onto the document, carried rather
+		// than re-parsed. What a carousel's slides are, and which of them a
+		// score sits across, is read off these — and a second parse of the same
+		// bytes is a second answer waiting to disagree with the one the export
+		// will use.
+		scenes:     scenes,
+		clips:      clips,
 		durationMs: project.DurationMs,
 	}, "", false, nil
 }
@@ -961,11 +968,17 @@ func parseAuthoredIndex(raw string) (string, error) {
 	return s, nil
 }
 
-// hyperframesAuthoringSystemPrompt is the contract plus this design's canvas
-// and the output shape.
+// hyperframesAuthoringSystemPrompt is the contract plus this design's canvas,
+// what this design IS, and the output shape.
 //
 // The contract itself lives in pkg/hfproject so the chat tool and this job
 // cannot drift apart. The only thing added here is what differs per design.
+//
+// ⚠️ The kind block goes AFTER the canvas and BEFORE "HOW THIS RUN WORKS", for
+// the same reason the deployment's overrides come after the renderer's own
+// contract: a carousel has no soundtrack and a photograph has no voiceover,
+// which contradicts the contract above, and an override only reads as one when
+// it comes second. It is EMPTY for a film, so the film prompt is unchanged.
 func hyperframesAuthoringSystemPrompt(ctx context.Context, d *trendlymodels.Design, kit *brandKit, up *uploadSet) string {
 	// ── Their contract first, then ours ──────────────────────────────────
 	// The order is load-bearing, not cosmetic. Our half opens with "WHERE
@@ -992,7 +1005,7 @@ func hyperframesAuthoringSystemPrompt(ctx context.Context, d *trendlymodels.Desi
 %s
 
 THIS FILM'S CANVAS: %dx%d at %d fps. Use exactly these numbers for data-width
-and data-height on the root and on every scene.%s
+and data-height on the root and on every scene.%s%s
 
 HOW THIS RUN WORKS
 
@@ -1035,5 +1048,6 @@ If a tool call comes back saying your arguments could not be read, answer with
 the complete index.html as plain text instead — no tool call, no code fence,
 starting at <html and ending at </html>.`,
 		contract, d.Format.Width, d.Format.Height, d.Format.FPS, brand,
+		authoringKindBrief(d.Kind),
 		"`media_missing_src`", "`check_budget_reached`", "`check_cleanup_failure`")
 }
