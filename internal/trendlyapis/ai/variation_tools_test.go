@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -401,5 +402,79 @@ func TestVariationInstructionsAndToolShareOneGate(t *testing.T) {
 	}
 	if !names[toolWriteVariations] {
 		t.Error("write_variations is not registered for the content module")
+	}
+}
+
+// TestWriteVariationsToolSerialisesToAValidSchema is the only guard on this
+// tool's WIRE shape.
+//
+// write_variations is reachable in exactly one way — a model turn on the
+// content chat — so a malformed schema does not fail here, it 400s every
+// content-chat turn at the provider, for every user, with an error about a
+// tool nobody was using. The verification pass that would have caught it
+// cannot be run: driving a real model turn on the account to test something
+// is not ours to do. So the shape is pinned here instead.
+func TestWriteVariationsToolSerialisesToAValidSchema(t *testing.T) {
+	tools := variationServerTools()
+	if len(tools) != 1 {
+		t.Fatalf("expected exactly one tool, got %d", len(tools))
+	}
+
+	raw, err := json.Marshal(tools[0])
+	if err != nil {
+		t.Fatalf("the tool does not marshal: %v", err)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatalf("the tool does not round-trip: %v", err)
+	}
+
+	fn, ok := back["function"].(map[string]any)
+	if !ok {
+		t.Fatalf("no function object in %s", raw)
+	}
+	if fn["name"] != toolWriteVariations {
+		t.Fatalf("name = %v, want %q", fn["name"], toolWriteVariations)
+	}
+	desc, _ := fn["description"].(string)
+	if len(desc) < 200 {
+		t.Fatalf("the description is %d chars; the generated limits are missing", len(desc))
+	}
+
+	params, ok := fn["parameters"].(map[string]any)
+	if !ok {
+		t.Fatal("no parameters object")
+	}
+	if params["type"] != "object" {
+		t.Fatalf("parameters.type = %v, want object", params["type"])
+	}
+	req, _ := params["required"].([]any)
+	if len(req) != 1 || req[0] != "variations" {
+		t.Fatalf("required = %v, want [variations]", req)
+	}
+
+	// The array of entries, and the one field an entry cannot do without.
+	props, _ := params["properties"].(map[string]any)
+	arr, ok := props["variations"].(map[string]any)
+	if !ok || arr["type"] != "array" {
+		t.Fatalf("variations is not an array: %v", props["variations"])
+	}
+	items, ok := arr["items"].(map[string]any)
+	if !ok {
+		t.Fatal("the array declares no items schema; a provider rejects that")
+	}
+	ireq, _ := items["required"].([]any)
+	if len(ireq) != 1 || ireq[0] != "platform" {
+		t.Fatalf("item required = %v, want [platform]", ireq)
+	}
+	iprops, _ := items["properties"].(map[string]any)
+	for _, k := range []string{"platform", "caption", "hashtags", "platformOptions"} {
+		field, ok := iprops[k].(map[string]any)
+		if !ok {
+			t.Fatalf("item property %q is missing", k)
+		}
+		if field["type"] == nil {
+			t.Fatalf("item property %q declares no type", k)
+		}
 	}
 }
