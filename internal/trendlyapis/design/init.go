@@ -53,6 +53,11 @@ func RegisterRoutes(engine *gin.Engine) {
 	// there was nowhere else to set it.
 	g.PATCH(base+"/:designId", RenameDesign)
 
+	// Deleting a design asks what happens to the post it is on:
+	// ?linkedContent=keep (default) unlinks, ?linkedContent=delete takes the
+	// post too. Absent means keep, so no caller can cascade by omission.
+	g.DELETE(base+"/:designId", DeleteDesign)
+
 	// Preview comes BEFORE render, and charges nothing. It captures stills
 	// across the film so the user can approve what they are about to pay for
 	// — Hyperframes' own loop snapshots at step 3 and renders at step 5

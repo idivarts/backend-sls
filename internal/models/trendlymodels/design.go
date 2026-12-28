@@ -1305,3 +1305,51 @@ func SetDesignScore(ctx context.Context, brandID, designID string, doc map[strin
 	}
 	return nil
 }
+
+// DeleteDesignsForContent deletes every design that pointed at a content, and
+// is the counterpart to UnlinkDesignsFromContent.
+//
+// ⚠️ Call this ONLY for a person who was shown the choice and picked it. The
+// header of this file says a content delete must clear contentId rather than
+// cascade; that rule is about a cascade nobody asked for, which is how v2's
+// "a design cannot outlive its content" would come back without the schema
+// saying so. This function exists so the answer can be the other one when
+// somebody gives it, and it is never the default — see LinkDelete.
+//
+// Returns the ids it deleted, so the caller can say what went.
+func DeleteDesignsForContent(ctx context.Context, brandID, contentID string) ([]string, error) {
+	if brandID == "" || contentID == "" {
+		return nil, fmt.Errorf("DeleteDesignsForContent: empty brandID or contentID")
+	}
+	snaps, err := designsCollection(brandID).
+		Where("contentId", "==", contentID).
+		Documents(ctx).GetAll()
+	if err != nil {
+		return nil, fmt.Errorf("DeleteDesignsForContent: %w", err)
+	}
+	gone := make([]string, 0, len(snaps))
+	for _, snap := range snaps {
+		if _, err := snap.Ref.Delete(ctx); err != nil {
+			return gone, fmt.Errorf("DeleteDesignsForContent: %s: %w", snap.Ref.ID, err)
+		}
+		gone = append(gone, snap.Ref.ID)
+	}
+	return gone, nil
+}
+
+// DeleteDesignDoc removes one design document.
+//
+// ⚠️ The project's files under ProjectPrefix are NOT removed. They are in the
+// render bucket, they are addressed by a prefix nothing else will reuse, and
+// a delete that half-fails between Firestore and S3 is worse than a few
+// orphaned objects — the bucket's lifecycle rules are the right place for
+// that, not a request handler.
+func DeleteDesignDoc(ctx context.Context, brandID, designID string) error {
+	if brandID == "" || designID == "" {
+		return fmt.Errorf("DeleteDesignDoc: empty brandID or designID")
+	}
+	if _, err := designsCollection(brandID).Doc(designID).Delete(ctx); err != nil {
+		return fmt.Errorf("DeleteDesignDoc: %s: %w", designID, err)
+	}
+	return nil
+}
