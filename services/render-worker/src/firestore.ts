@@ -537,6 +537,60 @@ export function attachmentDocs(exports: DesignExportDoc[]): Record<string, unkno
  * sweep's and studio-render/done's business, and a cutKey stamped from here
  * would make those files invisible to ExportsForCut.
  */
+/**
+ * An export that stopped SHORT of its plan: the files that landed, recorded,
+ * and the design marked failed.
+ *
+ * Two things this deliberately does NOT do, and both are the point:
+ *
+ *   1. **It does not attach to the post.** Publishing three slides of a
+ *      six-slide carousel is the exact failure `setDesignV3Exports` was
+ *      written to prevent, and a half-carousel on a post is worse than no
+ *      carousel — the user cannot see what is missing until it is live.
+ *   2. **It does not mark the design done.** `renderStatus` stays `failed`
+ *      WITH exports on it, which is a combination nothing drew before: it
+ *      means "there is work here, and it is not finished".
+ *
+ * What it buys is the files. The loop in design-exports.ts used to let a
+ * slide's throw unwind with the finished array in a local, so a 5-of-6 failure
+ * uploaded five files to the bucket, recorded none of them, and left the user
+ * charged for six. The bytes were already spent; this keeps them.
+ */
+export async function setDesignV3PartialExports(
+    brandId: string,
+    designId: string,
+    exports: DesignExportDoc[],
+    reason: string
+): Promise<void> {
+    const now = Date.now();
+    const ordered = [...exports]
+        .sort((a, b) => a.index - b.index)
+        .map((e) => ({ ...e, createdAt: e.createdAt ?? now }));
+
+    const ref = designRef(brandId, designId);
+    await ref.firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        // Same rule as the complete write: a per-platform cut's exports are
+        // not this run's to touch. Firestore `merge` replaces an ARRAY
+        // wholesale, so the foreign entries have to be carried across by hand
+        // or a master-cut export deletes every cut's files.
+        const foreign = ((snap.get("exports") as DesignExportDoc[] | undefined) ?? []).filter(
+            (e) => typeof e?.cutKey === "string" && e.cutKey !== ""
+        );
+        tx.set(
+            ref,
+            {
+                renderStatus: RenderStatus.Failed,
+                renderError: reason,
+                exports: [...foreign, ...ordered],
+                renderProgress: 1,
+                updatedAt: now,
+            },
+            { merge: true }
+        );
+    });
+}
+
 export async function setDesignV3Exports(
     brandId: string,
     designId: string,

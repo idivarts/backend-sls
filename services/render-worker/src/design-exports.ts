@@ -79,6 +79,26 @@ export interface DesignV3ExportResult {
     warnings: string[];
     /** Slides past the ten-child cap, by name, so the user can be told which. */
     dropped: string[];
+    /**
+     * The slides that did NOT render, in plan order, when the export stopped
+     * short.
+     *
+     * ⚠️ Empty means a complete export. A non-empty list means `exports` holds
+     * REAL, UPLOADED files for the slides before the failure — they must be
+     * written, not discarded. Before this existed the loop let a slide's throw
+     * unwind with the finished array in a local, so a 5-of-6 failure put five
+     * files in the bucket, recorded none of them, and charged for all six.
+     */
+    failed: FailedSlide[];
+}
+
+/** One slide that did not render, named the way the user will read it. */
+export interface FailedSlide {
+    /** Publish order within the cut, 0-based — slide `index + 1` to a person. */
+    index: number;
+    /** The scene it came from, where the plan knows one. */
+    sceneId: string;
+    message: string;
 }
 
 /**
@@ -122,23 +142,74 @@ export async function exportDesignV3(
         const stills = await captureStills(workDir, plan);
 
         const exports: UploadedExport[] = [];
+        const failed: FailedSlide[] = [];
         let bytes = 0;
-        for (const item of plan) {
-            const one = item.type === "image"
-                ? await uploadStill(stills, item)
-                : await renderAndUploadSlide(workDir, job, item);
-            exports.push(one);
-            bytes += one.bytes;
-            await hooks.onProgress?.(itemProgress(exports.length, plan.length));
+        for (let i = 0; i < plan.length; i++) {
+            const item = plan[i];
+            try {
+                const one = item.type === "image"
+                    ? await uploadStill(stills, item)
+                    : await renderAndUploadSlide(workDir, job, item);
+                exports.push(one);
+                bytes += one.bytes;
+                await hooks.onProgress?.(itemProgress(exports.length, plan.length));
+            } catch (err) {
+                // STOP at the first failure rather than carrying on, so the
+                // slides that did not render are a CONTIGUOUS TAIL. A carousel
+                // is read in order: "slides 4 to 6 did not render" is something
+                // a person can act on, where "slides 2 and 5 did not" is a
+                // carousel nobody can publish or reason about anyway. It also
+                // keeps the refund arithmetic honest — the backend apportions
+                // the charge over film nobody encoded, and a sparse list would
+                // have it refund slides whose neighbours already cost money.
+                failed.push({
+                    index: item.index,
+                    sceneId: item.sceneId ?? "",
+                    message: err instanceof Error ? err.message : String(err),
+                });
+                for (const rest of plan.slice(i + 1)) {
+                    failed.push({
+                        index: rest.index,
+                        sceneId: rest.sceneId ?? "",
+                        message: "not attempted — an earlier slide failed",
+                    });
+                }
+                break;
+            }
         }
 
         await hooks.onProgress?.(PROGRESS_BEFORE_WRITE);
-        return { exports, bytes, warnings, dropped };
+        return { exports, bytes, warnings, dropped, failed };
     } finally {
         // Batch tasks exit anyway, but a warm Lambda keeps /tmp between
         // invocations and a project with media in it is not small.
         await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
+}
+
+/**
+ * What a short export says to the person who pressed Export.
+ *
+ * Named slides, never a count: "slides 4, 5 and 6 did not render" tells
+ * somebody which cards to look at, where "3 slides failed" tells them only
+ * that something is wrong. Slide numbers are 1-based here because the plan's
+ * `index` is 0-based and nobody counts a carousel from zero.
+ *
+ * It also says what DID land, because the files are kept and the design is
+ * marked failed — without that sentence "failed" reads as "nothing happened"
+ * and the user re-exports from scratch rather than retrying.
+ */
+export function shortExportReason(landed: number, failed: FailedSlide[]): string {
+    const slides = failed.map((f) => f.index + 1);
+    const which = slides.length === 1
+        ? `Slide ${slides[0]} did not render.`
+        : `Slides ${slides.slice(0, -1).join(", ")} and ${slides[slides.length - 1]} did not render.`;
+    const kept = landed === 0
+        ? "Nothing was exported."
+        : landed === 1
+            ? "The other 1 is ready — try the export again."
+            : `The other ${landed} are ready — try the export again.`;
+    return `${which} ${kept}`;
 }
 
 /** The fraction after `done` of `total` items have landed. */

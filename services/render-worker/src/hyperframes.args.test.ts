@@ -27,9 +27,26 @@ test("a sub-second boundary keeps its milliseconds and loses its trailing zeros"
 test("a film with no range passes no range flags at all", () => {
     // The single-film render's argv must stay byte-identical to what it has
     // always been: a `--start 0` would be a new flag on every existing render.
+    // That path passes NOTHING — `rangeArgs(opts.startMs, opts.endMs)` with
+    // both undefined — which is what these two pin.
     assert.deepEqual(rangeArgs(), []);
-    assert.deepEqual(rangeArgs(0, 0), []);
     assert.deepEqual(rangeArgs(0, undefined), []);
+});
+
+test("an end of ZERO is passed through, not read as no end", () => {
+    // ⚠️ This assertion used to read `rangeArgs(0, 0) === []`, which
+    // contradicted the guard it was meant to protect and failed from the
+    // moment that guard was fixed. `endMs > 0` let an end of zero fall through
+    // to no --end at all, and the CLI then rendered the WHOLE FILM — a
+    // six-slide carousel coming back as six identical copies of the complete
+    // film, each a valid MP4 that uploads and publishes.
+    //
+    // No film ever calls this: the film path passes both as undefined (above),
+    // and a film's PLAN carries endMs = durationMs. `(0, 0)` only arises from
+    // a plan with no measured duration, and there an empty output that fails
+    // the size check loudly is the outcome worth having.
+    assert.deepEqual(rangeArgs(0, 0), ["--end", "0"]);
+    assert.deepEqual(rangeArgs(undefined, 0), ["--end", "0"]);
 });
 
 test("a range starting at zero still names its end", () => {
