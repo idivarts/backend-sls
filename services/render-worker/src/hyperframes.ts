@@ -794,12 +794,34 @@ export interface HyperframesRenderResult {
 export async function renderProject(
     projectDir: string,
     outputPath: string,
-    opts: { quality?: "draft" | "looks" | "delivery"; timeoutMs?: number } = {}
+    opts: {
+        quality?: "draft" | "looks" | "delivery";
+        timeoutMs?: number;
+        /**
+         * Render only part of the film — a MOTION SLIDE of a carousel.
+         *
+         * ⚠️ THE CLI TAKES SECONDS. `--start`/`--end` are "this second of the
+         * film" in its own help text, and every time on a design document is
+         * milliseconds, so the conversion happens here, once, rather than at
+         * each call site. A millisecond value passed through unconverted
+         * renders a four-second slide as four thousand seconds of film.
+         *
+         * ⚠️ A range render MUST go through the CLI, not through
+         * @hyperframes/producer: the producer's createRenderJob takes a frame
+         * rate, a quality and a timeout, and has no range at all. Asking it
+         * for one silently renders the WHOLE film, so a six-slide carousel
+         * would publish six copies of the complete film. renderRange() in
+         * design-exports.ts is the only caller and it names the CLI
+         * deliberately.
+         */
+        startMs?: number;
+        endMs?: number;
+    } = {}
 ): Promise<HyperframesRenderResult> {
     const quality = opts.quality ?? "delivery";
     const res = await runHyperframes(
         projectDir,
-        ["render", "--quality", quality, "-o", outputPath],
+        ["render", "--quality", quality, ...rangeArgs(opts.startMs, opts.endMs), "-o", outputPath],
         { timeoutMs: opts.timeoutMs ?? 20 * 60_000 }
     );
 
@@ -827,6 +849,85 @@ export async function renderProject(
     }
 
     return { outputPath, referenceBackground, stdout: res.stdout };
+}
+
+/**
+ * `--start`/`--end` in the CLI's own unit: SECONDS.
+ *
+ * Exported for the test that pins the unit, which is the one thing about this
+ * that can be wrong without anything failing — a render of seconds 4000 to
+ * 8000 of a twelve-second film produces a file, it is just empty.
+ *
+ * Nothing is passed when the range is the whole film (or is not a range at
+ * all), so the single-film render's argv is byte-identical to what it has
+ * always been.
+ */
+export function rangeArgs(startMs?: number, endMs?: number): string[] {
+    const args: string[] = [];
+    if (typeof startMs === "number" && startMs > 0) {
+        args.push("--start", secondsArg(startMs));
+    }
+    // ⚠️ `undefined` means "no end asked for"; 0 does NOT.
+    //
+    // This used to read `endMs > 0`, so an end of zero fell through to no
+    // --end at all and the CLI rendered the WHOLE FILM. That is the one
+    // failure this range exists to prevent: a six-slide carousel whose
+    // slides are six identical copies of the complete film, each a valid
+    // MP4 that uploads and publishes. Passing the zero through instead
+    // produces an empty file, which the size check below turns into a loud
+    // failure. Unreachable today — rootDurationMs refuses a document with no
+    // data-duration — but endMs: 0 is representable in PlannedExport, and
+    // "currently unreachable" is not the same as "cannot happen".
+    if (typeof endMs === "number") {
+        args.push("--end", secondsArg(endMs));
+    }
+    return args;
+}
+
+/**
+ * Milliseconds as a seconds string, to the millisecond and no further.
+ *
+ * Trailing zeros trimmed because the CLI names its own output files after the
+ * time ("at-1.5s.png") and a `4.000` would read back differently from the
+ * `4` it was asked for.
+ */
+function secondsArg(ms: number): string {
+    const s = ms / 1000;
+    return String(Number(s.toFixed(3)));
+}
+
+/**
+ * The argv for one `snapshot` call.
+ *
+ * Exported so the two shapes can be pinned without a browser. They are
+ * genuinely different calls and the difference is silent:
+ *
+ *   - the filmstrip preview wants N evenly-spaced frames PLUS the end frame,
+ *     which is what it has always asked for;
+ *   - a carousel's stills want EXACTLY the instants named and nothing else,
+ *     because every surplus frame is one that could be matched to the wrong
+ *     slide.
+ *
+ * Passing `--frames` alongside `--at` is the mistake this function exists to
+ * make unrepresentable: it produces both sets, the capture still succeeds, and
+ * the carousel publishes photographs of the wrong moments.
+ */
+export function snapshotArgs(
+    outputDir: string,
+    opts: { frames?: number; atMs?: number[] } = {}
+): string[] {
+    const args = ["snapshot"];
+    if (opts.atMs && opts.atMs.length > 0) {
+        args.push("--at", opts.atMs.map((ms) => secondsArg(Math.max(0, ms))).join(","));
+        // "Pass --no-end to capture only your exact --at times." Without it
+        // the CLI adds an end-of-timeline frame, which for a carousel is an
+        // eleventh photograph of a ten-slide design.
+        args.push("--no-end");
+    } else {
+        args.push("--frames", String(Math.min(Math.max(opts.frames ?? 6, 1), 24)));
+    }
+    args.push("--output", outputDir, "--json");
+    return args;
 }
 
 export interface SnapshotFrame {
@@ -858,14 +959,27 @@ export interface SnapshotFrame {
 export async function snapshotProject(
     projectDir: string,
     outputDir: string,
-    opts: { frames?: number; timeoutMs?: number } = {}
+    opts: {
+        frames?: number;
+        timeoutMs?: number;
+        /**
+         * Exact instants to capture, in MILLISECONDS — the unit every time on
+         * a design document is in. The CLI's `--at` is a comma-separated list
+         * of SECONDS, so the conversion happens here.
+         *
+         * When this is set, `--frames` is NOT passed and `--no-end` is: the
+         * two would otherwise add frames nobody asked for (evenly-spaced ones
+         * from `--frames`, and an end-of-timeline one, which `--end` defaults
+         * to true). Extra frames are not harmless here — the caller matches
+         * what came back to what it asked for, and a surplus is a photograph
+         * that could be paired with the wrong slide.
+         */
+        atMs?: number[];
+    } = {}
 ): Promise<SnapshotFrame[]> {
-    const frames = Math.min(Math.max(opts.frames ?? 6, 1), 24);
-    const res = await runHyperframes(
-        projectDir,
-        ["snapshot", "--frames", String(frames), "--output", outputDir, "--json"],
-        { timeoutMs: opts.timeoutMs ?? 5 * 60_000 }
-    );
+    const res = await runHyperframes(projectDir, snapshotArgs(outputDir, opts), {
+        timeoutMs: opts.timeoutMs ?? 5 * 60_000,
+    });
 
     if (res.code !== 0) {
         const detail = (res.stderr || res.stdout).trim().slice(-600);

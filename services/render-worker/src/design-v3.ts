@@ -115,12 +115,22 @@ const MIN_PROJECT_FILES = 1;
  * indistinguishable from a style note and neither reached the user. These
  * are the ones somebody has to be told about.
  */
-interface Materialised {
+export interface Materialised {
     warnings: string[];
     mediaProblems: string[];
 }
 
-async function materialiseAndGate(
+/**
+ * Exported for the EXPORT path (design-exports.ts), which materialises and
+ * gates a project exactly as a film render does and then diverges: a still
+ * snapshots it, a carousel walks its scenes.
+ *
+ * Shared rather than copied for the same reason the preview shares it — a
+ * photograph a user publishes has to have come through the same `check` as the
+ * film it would otherwise have been, or a carousel could ship a defect the
+ * film path refuses.
+ */
+export async function materialiseAndGate(
     job: DesignV3Job,
     workDir: string,
     hooks: DesignV3Hooks

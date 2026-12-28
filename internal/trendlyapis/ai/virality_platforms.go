@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -136,35 +137,14 @@ var platformPlaybooks = map[trendlymodels.Platform]string{
 const maxPlatformPlaybooks = 4
 
 func platformPlaybookBlock(platforms []trendlymodels.Platform) string {
-	if len(platforms) == 0 {
-		return ""
-	}
-
-	seen := make(map[trendlymodels.Platform]bool, len(platforms))
-	var keys []trendlymodels.Platform
-	for _, p := range platforms {
-		key := trendlymodels.Platform(strings.ToLower(strings.TrimSpace(string(p))))
-		if key == trendlymodels.PlatformLinkedInPage {
-			key = trendlymodels.PlatformLinkedIn
-		}
-		if _, ok := platformPlaybooks[key]; !ok || seen[key] {
-			continue
-		}
-		seen[key] = true
-		keys = append(keys, key)
-	}
+	// Stable order so the same content produces the same prompt every time — an
+	// unstable system prompt would make the Phase 2 scorer's run-to-run variance
+	// impossible to attribute — and priority order so the cap drops the playbook
+	// that costs least, not the one latest in the alphabet. Shared with the
+	// format-facts block below so the two always describe the same surfaces.
+	keys := platformsInPlaybookOrder(platforms)
 	if len(keys) == 0 {
 		return ""
-	}
-	// Stable order so the same content produces the same prompt every time —
-	// an unstable system prompt would make the Phase 2 scorer's run-to-run
-	// variance impossible to attribute — and priority order so the cap below
-	// drops the playbook that costs least, not the one latest in the alphabet.
-	sort.Slice(keys, func(i, j int) bool {
-		return playbookPriority[keys[i]] < playbookPriority[keys[j]]
-	})
-	if len(keys) > maxPlatformPlaybooks {
-		keys = keys[:maxPlatformPlaybooks]
 	}
 
 	var sb strings.Builder
@@ -178,4 +158,106 @@ func platformPlaybookBlock(platforms []trendlymodels.Platform) string {
 		sb.WriteString(platformPlaybooks[k])
 	}
 	return sb.String()
+}
+
+// ─── The format-facts half, for the Design Studio ────────────────────────────
+//
+// The content chat gets the playbooks above — what a surface RANKS on — and has
+// needed nothing else, because a caption has no geometry. A film does. The
+// studio chat is the one surface where "this goes to Reels and Shorts" implies
+// a resolution, a safe band and a duration cap, and until now it was told none
+// of them: a model laying a caption at the bottom of a 1080x1920 frame had no
+// way to know the bottom 672px is under the platform's own furniture.
+//
+// Built from PlatformFormats rather than written out again. Two hand-maintained
+// copies of "how long may a Reel be" disagree eventually, and the one being
+// read is always the wrong one.
+
+// platformFormatFactsBlock is the per-platform geometry for a design of this
+// kind: where a cut for each surface is laid out and what band it must hold to.
+//
+// Capped by the same rule as the playbooks and in the same order, so a piece
+// going everywhere does not push the whole table into every message.
+//
+// ⚠️ It says NOTHING about caption limits, and that is not an oversight. This
+// chat writes a FILM; the caption is the content chat's, which already carries
+// the same table's limits and the field registry behind them. A limit stated
+// here is both dead weight on every turn and a second place to read it from.
+//
+// `oneFilmForAll` is whether a single film is currently serving all of these at
+// once — true for a design with no cuts. Only then does the intersection band
+// apply; once a cut exists per platform, each gets its own and the narrower
+// shared band is a number that would make the model lay out to the wrong one.
+func platformFormatFactsBlock(kind string, platforms []trendlymodels.Platform, oneFilmForAll bool) string {
+	keys := platformsInPlaybookOrder(platforms)
+	if len(keys) == 0 {
+		return ""
+	}
+	film := trendlymodels.NormalizeDesignKind(kind) == trendlymodels.DesignKindFilm
+
+	var sb strings.Builder
+	sb.WriteString("\n--- WHERE THIS FILM IS GOING ---\n")
+	for _, p := range keys {
+		f, ok := trendlymodels.FormatFactsForPlatform(p)
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&sb, "- %s: ", trendlymodels.DesignCutName(kind, []trendlymodels.Platform{p}))
+		if film && f.CutWidth > 0 && f.CutHeight > 0 {
+			fmt.Fprintf(&sb, "cut at %dx%d, ", f.CutWidth, f.CutHeight)
+		}
+		fmt.Fprintf(&sb, "safe-zone preset %q", f.SafeZonePreset)
+		if film && f.MaxVideoSeconds > 0 {
+			fmt.Fprintf(&sb, ", up to %ds", f.MaxVideoSeconds)
+		}
+		sb.WriteString("\n")
+	}
+	if film && oneFilmForAll {
+		fmt.Fprintf(&sb,
+			"This design is ONE film for all of them, so on a %dx%d vertical frame it "+
+				"must hold to what they ALL leave clear: %d-%dpx down, %d-%dpx across, "+
+				"narrowing to %dpx across below %dpx down where TikTok's rail widens, "+
+				"with burned-in captions stopping %dpx above the bottom. That is the "+
+				"INTERSECTION; a cut made for ONE platform gets that platform's own, "+
+				"wider band, which is the whole reason a cut is worth making.\n",
+			trendlymodels.Portrait916Width, trendlymodels.Portrait916Height,
+			trendlymodels.SafeBandTop, trendlymodels.SafeBandBottom,
+			trendlymodels.SafeBandLeft, trendlymodels.SafeBandRight,
+			trendlymodels.SafeBandRightNarrow, trendlymodels.SafeBandNarrowsBelow,
+			trendlymodels.BurnedCaptionFloorFromBottom)
+	}
+	return sb.String()
+}
+
+// platformsInPlaybookOrder is the shared selection the two blocks above make:
+// deduplicated, LinkedIn's page folded into LinkedIn, sorted by priority and
+// capped — so the facts and the playbooks always describe the SAME surfaces.
+//
+// They used to be one function and the selection was inlined; splitting it is
+// what stops a design being told Instagram's geometry beside Reddit's craft
+// rules because the two halves capped differently.
+func platformsInPlaybookOrder(platforms []trendlymodels.Platform) []trendlymodels.Platform {
+	if len(platforms) == 0 {
+		return nil
+	}
+	seen := make(map[trendlymodels.Platform]bool, len(platforms))
+	var keys []trendlymodels.Platform
+	for _, p := range platforms {
+		key := trendlymodels.Platform(strings.ToLower(strings.TrimSpace(string(p))))
+		if key == trendlymodels.PlatformLinkedInPage {
+			key = trendlymodels.PlatformLinkedIn
+		}
+		if _, ok := platformPlaybooks[key]; !ok || seen[key] {
+			continue
+		}
+		seen[key] = true
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return playbookPriority[keys[i]] < playbookPriority[keys[j]]
+	})
+	if len(keys) > maxPlatformPlaybooks {
+		keys = keys[:maxPlatformPlaybooks]
+	}
+	return keys
 }

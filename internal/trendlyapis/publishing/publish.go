@@ -180,16 +180,41 @@ func publishToInstagram(igUserID, accessToken string, ct *trendlymodels.Content)
 			return "", err
 		}
 	case "carousel":
-		urls := imageURLs(ct)
-		if len(urls) < 2 {
-			return "", fmt.Errorf("carousel needs at least 2 images")
+		// ⚠️ Children of EITHER KIND. This used to read imageURLs(ct), which
+		// selects on ImageURL != "" — so a motion slide, whose URL is in
+		// PlayURL, was not in the list at all. It published with holes in it,
+		// and a two-slide carousel with one motion slide failed the minimum
+		// complaining it needed two images about a carousel that had two. See
+		// carousel.go.
+		children, dropped, cerr := instagramCarousel(ct)
+		if cerr != nil {
+			return "", cerr
+		}
+		if dropped > 0 {
+			// Instagram takes the first ten children and ignores the rest
+			// without comment, so this log is the only record that a slide did
+			// not publish. The export path caps at ten before rendering; a
+			// carousel built by hand in the Media Stage does not go near it.
+			log.Printf("instagram carousel for %s: %d slide(s) past the %d-child limit were not published",
+				ct.ID, dropped, MaxInstagramCarousel)
 		}
 		childIDs := []string{}
-		for _, u := range urls {
-			cid, cerr := instagram.CreateCarouselItem(igUserID, u, accessToken)
-			if cerr != nil {
-				return "", cerr
+		for _, child := range children {
+			var cid string
+			var childErr error
+			if child.IsVideo {
+				cid, childErr = instagram.CreateCarouselVideoItem(igUserID, child.URL, accessToken)
+			} else {
+				cid, childErr = instagram.CreateCarouselItem(igUserID, child.URL, accessToken)
 			}
+			if childErr != nil {
+				return "", childErr
+			}
+			// The same processing wait every child already made. A video child
+			// genuinely needs it — the parent cannot be created while a child
+			// is still transcoding — and an image child finishes immediately,
+			// so one loop over all of them keeps the order without a second
+			// code path to get wrong.
 			if werr := waitForContainer(cid, accessToken); werr != nil {
 				return "", werr
 			}
@@ -259,6 +284,23 @@ func publishToLinkedIn(account *trendlymodels.SocialAccount, accessToken string,
 	if !strings.HasPrefix(authorURN, "urn:") {
 		authorURN = "urn:li:person:" + sub
 	}
+	// ⚠️ THE CAROUSEL TEST COMES FIRST, before the video test. LinkedIn has no
+	// mixed carousel — organic multi-image takes images only, video is a
+	// different post type — so a carousel with a motion slide would otherwise
+	// match `firstVideoURL != ""` and publish as a SINGLE VIDEO POST of that
+	// one slide, with the photographs gone and nothing saying so.
+	if isCarousel(ct) {
+		subset, cerr := linkedInImageSubset(ct)
+		if cerr != nil {
+			return "", cerr
+		}
+		if subset.Dropped() {
+			// Both kinds of loss, not just the videos: truncating at
+			// LinkedIn's image limit used to drop photographs in silence.
+			log.Printf("linkedin carousel for %s: %s", ct.ID, subset.Note())
+		}
+		return linkedin.CreateMemberPost(accessToken, authorURN, buildCaption(ct), subset.URLs)
+	}
 	if video := firstVideoURL(ct); video != "" {
 		return linkedin.CreateMemberVideoPost(accessToken, authorURN, buildCaption(ct), video)
 	}
@@ -285,6 +327,20 @@ func publishToLinkedInPage(account *trendlymodels.SocialAccount, accessToken str
 	orgURN := orgURNForAccount(account)
 	if orgURN == "" {
 		return "", fmt.Errorf("linkedin page account %s has no organization urn", account.ID)
+	}
+	// Same order, same reason as the member post above: a carousel with a
+	// motion slide must not publish as a single video post of that slide.
+	if isCarousel(ct) {
+		subset, cerr := linkedInImageSubset(ct)
+		if cerr != nil {
+			return "", cerr
+		}
+		if subset.Dropped() {
+			// Both kinds of loss, not just the videos: truncating at
+			// LinkedIn's image limit used to drop photographs in silence.
+			log.Printf("linkedin page carousel for %s: %s", ct.ID, subset.Note())
+		}
+		return linkedin.CreateOrgPost(accessToken, orgURN, buildCaption(ct), subset.URLs)
 	}
 	if video := firstVideoURL(ct); video != "" {
 		return linkedin.CreateOrgVideoPost(accessToken, orgURN, buildCaption(ct), video)

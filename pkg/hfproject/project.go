@@ -57,6 +57,13 @@ type Scene struct {
 	// than interpreted, so the app draws what the renderer will render.
 	TrackIndex int    `json:"trackIndex" firestore:"trackIndex"`
 	TrackKind  string `json:"trackKind,omitempty" firestore:"trackKind,omitempty"`
+
+	// Slide is how this scene exports when the design is a CAROUSEL: "still"
+	// (a PNG, snapshotted at the end of the scene) or "motion" (an MP4 of its
+	// own time range). Read from data-slide; see slides.go for why it is
+	// parsed here rather than computed when the renderer opens the project,
+	// and why an absent attribute stays "" instead of defaulting to "still".
+	Slide string `json:"slide,omitempty" firestore:"slide,omitempty"`
 }
 
 // Project is a complete, uploadable project.
@@ -250,6 +257,7 @@ func parseScenes(index string) []Scene {
 			DurationMs: sceneDuration(tag),
 			TrackIndex: atoiOr(first(sceneTrackRe, tag), 0),
 			TrackKind:  first(sceneKindRe, tag),
+			Slide:      slideKind(tag),
 		})
 	}
 

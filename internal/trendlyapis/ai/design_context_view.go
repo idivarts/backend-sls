@@ -108,7 +108,7 @@ func HTTPDesignContext(c *gin.Context) {
 	 * draws, and that is the point: there is one answer to "what was it
 	 * told", so the panel cannot drift from the prompt.
 	 */
-	blocks := make([]contextBlock, 0, 3)
+	blocks := make([]contextBlock, 0, 4)
 	if t := strings.TrimSpace(slimFilmBlock(d, designID)); t != "" {
 		blocks = append(blocks, newContextBlock("film", "The film on screen", t))
 	}
@@ -117,6 +117,14 @@ func HTTPDesignContext(c *gin.Context) {
 	}
 	if t := strings.TrimSpace(slimBrandBlock(brandID)); t != "" {
 		blocks = append(blocks, newContextBlock("designSystem", "Your brand's voice", t))
+	}
+	// A fourth block, and the panel's whole premise is why it is here: these
+	// bytes come from the same function the system prompt is built from, so a
+	// block that reaches the model reaches the panel. Adding the cut and
+	// platform context to the prompt without adding it here would make the
+	// panel quietly describe something smaller than the truth.
+	if t := strings.TrimSpace(designCutContextBlock(brandID, d)); t != "" {
+		blocks = append(blocks, newContextBlock("platforms", "Where this film is going", t))
 	}
 
 	c.JSON(http.StatusOK, gin.H{

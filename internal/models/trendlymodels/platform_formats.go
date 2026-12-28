@@ -29,6 +29,8 @@ package trendlymodels
 // refuses a caption the editor accepted is a bug the user cannot act on.
 // Platforms retune these often; retune both sides together.
 
+import "strings"
+
 // ─── The 9:16 safe band ──────────────────────────────────────────────────────
 
 // Portrait canvas and the band every 9:16 surface leaves clear, from the
@@ -86,6 +88,19 @@ type PlatformFormatFacts struct {
 	// when the field is a description, and the title — the part that does the
 	// work on YouTube — goes unwritten.
 	CaptionLabel string
+
+	// Label is the platform's own name, as a person writes it: "Instagram",
+	// "X / Twitter", "LinkedIn page".
+	Label string
+	// CutName is what a per-platform cut's chip says when the design is a FILM,
+	// and it names the video SURFACE rather than the platform: "Instagram
+	// Reels", "YouTube Shorts". The distinction is the point of a cut — Reels
+	// and Shorts are two different safe bands on the same canvas — so a chip
+	// that said only "Instagram" would hide what makes the cut worth having.
+	//
+	// A still or a carousel uses Label instead: "Instagram Reels" over a
+	// photograph is simply wrong. See DesignCutName.
+	CutName string
 	// HashtagMax is the recommended cap, 0 where hashtags are meaningless
 	// (Reddit) or uncapped in practice. Soft: surfaced as guidance, never
 	// enforced as a refusal.
@@ -124,6 +139,8 @@ var PlatformFormats = map[Platform]PlatformFormatFacts{
 	PlatformInstagram: {
 		CaptionMaxLen:   2200,
 		CaptionLabel:    "Caption",
+		Label:           "Instagram",
+		CutName:         "Instagram Reels",
 		HashtagMax:      30,
 		CutWidth:        Portrait916Width,
 		CutHeight:       Portrait916Height,
@@ -137,6 +154,8 @@ var PlatformFormats = map[Platform]PlatformFormatFacts{
 		// good writing. The playbooks handle good writing.
 		CaptionMaxLen:   63206,
 		CaptionLabel:    "Post text",
+		Label:           "Facebook",
+		CutName:         "Facebook Reels",
 		CutWidth:        Portrait916Width,
 		CutHeight:       Portrait916Height,
 		SafeZonePreset:  SafeZoneReels, // same company, same reel furniture
@@ -145,6 +164,8 @@ var PlatformFormats = map[Platform]PlatformFormatFacts{
 	PlatformLinkedIn: {
 		CaptionMaxLen:   3000,
 		CaptionLabel:    "Post",
+		Label:           "LinkedIn",
+		CutName:         "LinkedIn",
 		CutWidth:        1920,
 		CutHeight:       1080,
 		SafeZonePreset:  SafeZoneStandard,
@@ -156,6 +177,8 @@ var PlatformFormats = map[Platform]PlatformFormatFacts{
 		// constants.LinkedInPageEnabled needs no change here.
 		CaptionMaxLen:   3000,
 		CaptionLabel:    "Post",
+		Label:           "LinkedIn page",
+		CutName:         "LinkedIn page",
 		CutWidth:        1920,
 		CutHeight:       1080,
 		SafeZonePreset:  SafeZoneStandard,
@@ -167,6 +190,8 @@ var PlatformFormats = map[Platform]PlatformFormatFacts{
 		// this is not 280. Refusing at 280 would refuse the thread feature.
 		CaptionMaxLen:   25000,
 		CaptionLabel:    "Post",
+		Label:           "X / Twitter",
+		CutName:         "X / Twitter",
 		CutWidth:        1920,
 		CutHeight:       1080,
 		SafeZonePreset:  SafeZoneStandard,
@@ -177,6 +202,8 @@ var PlatformFormats = map[Platform]PlatformFormatFacts{
 		// separate, required, 100-character field — see PlatformOptionFields.
 		CaptionMaxLen:   5000,
 		CaptionLabel:    "Description",
+		Label:           "YouTube",
+		CutName:         "YouTube Shorts",
 		CutWidth:        Portrait916Width,
 		CutHeight:       Portrait916Height,
 		SafeZonePreset:  SafeZoneShorts,
@@ -187,6 +214,8 @@ var PlatformFormats = map[Platform]PlatformFormatFacts{
 		// 300-character TITLE is, and it is required. Reddit has no hashtags.
 		CaptionMaxLen:  40000,
 		CaptionLabel:   "Body",
+		Label:          "Reddit",
+		CutName:        "Reddit",
 		SafeZonePreset: SafeZoneStandard,
 	},
 }
@@ -340,4 +369,83 @@ func PlatformOptionKeysFor(p Platform) []string {
 		out = append(out, f.Key)
 	}
 	return out
+}
+
+// ─── Naming and ordering a platform, for cuts and chips ──────────────────────
+
+// PlatformLabel is the platform's own name as a person writes it, falling back
+// to the raw key. The fallback is visible on purpose: a chip reading
+// "threads" is a platform this build does not know about, which is more useful
+// than a blank chip.
+func PlatformLabel(p Platform) string {
+	if f, ok := PlatformFormats[p]; ok && f.Label != "" {
+		return f.Label
+	}
+	return string(p)
+}
+
+// DesignCutName is what a cut's chip says, for a design of this kind.
+//
+// A film names the video SURFACE ("Instagram Reels", "YouTube Shorts") because
+// that is what distinguishes one 9:16 cut from another; a still or a carousel
+// names the platform, because "Instagram Reels" over a photograph is wrong.
+func DesignCutName(kind string, platforms []Platform) string {
+	labels := make([]string, 0, len(platforms))
+	for _, p := range platforms {
+		if NormalizeDesignKind(kind) == DesignKindFilm {
+			if f, ok := PlatformFormats[p]; ok && f.CutName != "" {
+				labels = append(labels, f.CutName)
+				continue
+			}
+		}
+		labels = append(labels, PlatformLabel(p))
+	}
+	// " + " rather than " & ": a cut serving two destinations is two posts,
+	// not one joint one, and the chip has to stay readable at chip width.
+	return strings.Join(labels, " + ")
+}
+
+// platformCutOrder is the order cuts, chips and offers are listed in.
+//
+// Explicit rather than alphabetical, and roughly by how much of Trendly's
+// volume each surface carries, so the first chip is the one most people are
+// looking for. A platform missing from this list sorts last, in its own
+// alphabetical order, rather than being dropped.
+var platformCutOrder = []Platform{
+	PlatformInstagram,
+	PlatformYouTube,
+	PlatformFacebook,
+	PlatformLinkedIn,
+	PlatformLinkedInPage,
+	PlatformTwitter,
+	PlatformReddit,
+}
+
+// platformCutRank is the sort key for the order above.
+func platformCutRank(p Platform) int {
+	for i, q := range platformCutOrder {
+		if q == p {
+			return i
+		}
+	}
+	return len(platformCutOrder)
+}
+
+// CutGroupFor says which cut a platform belongs to.
+//
+// ⚠️ ALMOST ALWAYS ITSELF, and the exception is the only one there is.
+// A cut is a PLATFORM, not an aspect ratio: the renderer ships three different
+// safe-zone presets for the three 9:16 surfaces because TikTok's rail is wider
+// and each app's furniture sits differently, so Reels, TikTok and Shorts are
+// three cuts that merely share a shape. Grouping cuts by geometry would undo
+// exactly the decision cuts exist to implement.
+//
+// linkedin_page is the one real pair: the same posting surface behind a
+// different OAuth app, identical in every row of PlatformFormats. One cut
+// serves both, which is why DesignCut.Platforms is a list at all.
+func CutGroupFor(p Platform) Platform {
+	if p == PlatformLinkedInPage {
+		return PlatformLinkedIn
+	}
+	return p
 }

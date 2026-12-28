@@ -121,6 +121,20 @@ func RegisterRoutes(engine *gin.Engine) {
 	// content created by hand.
 	g.POST(base+"/:designId/content", CreateContentForDesign)
 
+	// Per-platform cuts. Four routes because creating cuts is NOT rendering
+	// them: Export asks first, and only a person's press makes a cut. The
+	// list is assembled here rather than in each studio so that "is this cut
+	// stale" has one implementation, not two that can disagree.
+	g.GET(base+"/:designId/cuts", ListDesignCuts)
+	g.POST(base+"/:designId/cuts", CreateDesignCuts)
+	g.PATCH(base+"/:designId/cuts/:cutKey", PatchDesignCut)
+	g.DELETE(base+"/:designId/cuts/:cutKey", DeleteDesignCut)
+
+	// A multi-file export hands in ONCE, when every file has landed.
+	// The per-file done path cannot do this: it would declare a six-slide
+	// carousel finished on slide 1, while slides 2-6 are still uploading.
+	g.POST(base+"/:designId/studio-render/complete", StudioExportComplete)
+
 	// The film as words. A GET because reading a script changes nothing;
 	// editing a line goes back through /element, so there is one write
 	// path rather than two.
