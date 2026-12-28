@@ -82,11 +82,20 @@ func updateContact(isManager bool, userId string, userObject map[string]interfac
 			LastActivityTime: aws.Int64(time.Now().UnixMilli()),
 			CreationTime:     aws.Int64(manager.CreationTime),
 		}}
-		if brand.Profile != nil && brand.Profile.PhoneNumber != nil {
-			contacts[0].Phone = *brand.Profile.PhoneNumber
-		}
-		if brand.Profile != nil && brand.Profile.Website != nil {
-			contacts[0].SocialLink = *brand.Profile.Website
+		// `brand` is nil whenever GetMyFirstBrand found no membership — which
+		// is why brandName is guarded above. These two were not, so a manager
+		// with no brand would panic here on a nil dereference. LATENT, not
+		// observed: dev logged 0 panics and 0 500s on /chat/auth over 3h, so
+		// every manager reaching it currently has a brand. Guarded anyway —
+		// this is the path every manager hits on every app boot, and the
+		// name above already treats nil as reachable.
+		if brand != nil && brand.Profile != nil {
+			if brand.Profile.PhoneNumber != nil {
+				contacts[0].Phone = *brand.Profile.PhoneNumber
+			}
+			if brand.Profile.Website != nil {
+				contacts[0].SocialLink = *brand.Profile.Website
+			}
 		}
 
 		go hubspot.CreateOrUpdateContacts(contacts)
