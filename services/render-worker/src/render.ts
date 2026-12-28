@@ -360,6 +360,24 @@ async function runHyperframesDesignJob(job: RenderJob): Promise<void> {
                 // Returning here rather than throwing is the whole fix: the
                 // catch below would mark the design failed and lose every
                 // landed file, which is what used to happen.
+                // ⚠️ THE REFUND IS LATE ON THIS PATH, AND THAT IS NOT CLOSED.
+                //
+                // The partial-refund machinery lives in Go, behind a manager
+                // session this worker does not have — and the only caller of
+                // the partial endpoint is the DESKTOP, whose exports are never
+                // charged. So a cloud carousel charged 1,858 that fails on
+                // slide 4 keeps the charge: the design is left `failed` with
+                // its debt intact, and the next Export press claims the WHOLE
+                // debt before charging again (handlers.go RenderDesign), which
+                // over-refunds in the user's favour because they keep the
+                // slides that did land.
+                //
+                // Nobody is short-changed who retries. A user who reads "the
+                // other 3 are ready", decides three cards are enough and never
+                // presses Export again stays charged in full for half a
+                // carousel. Closing it properly means a Go-side sweep that
+                // reads `renderStatus: failed` WITH exports and apportions —
+                // the indices it would need are written below. Its own ticket.
                 const reason = shortExportReason(result.exports.length, result.failed);
                 await setDesignV3PartialExports(job.brandId, designId, result.exports, reason);
                 renderFailed({
