@@ -4,8 +4,10 @@ import test from "node:test";
 import {
     MAX_CAROUSEL_SLIDES,
     SNAPSHOT_SETTLE_MS,
+    atArg,
     billableMs,
     cappedPlan,
+    gateInstantsMs,
     matchFramesToTimes,
     normalizeDesignKind,
     normalizeSlideKind,
@@ -191,4 +193,65 @@ test("a frame slightly off the requested instant still matches", () => {
     const { matched, missing } = matchFramesToTimes([3950], frames);
     assert.deepEqual(matched, ["/out/a.png"]);
     assert.deepEqual(missing, []);
+});
+
+const slides5: PlanScene[] = [
+    scene("s1", 0, 3000, "still"),
+    scene("s2", 3000, 4000, "motion"),
+    scene("s3", 7000, 3000, "still"),
+    scene("s4", 10_000, 5000, "motion"),
+    scene("s5", 15_000, 3000, "still"),
+];
+
+// ── The gate looks at the frames that publish ────────────────────────────────
+//
+// `--at` REPLACES the default nine-midpoint grid. For a carousel that is the
+// point: a still slide publishes one frame, 50 ms before its scene ends, and
+// the default grid can miss every published frame on a six-slide carousel —
+// so the verdict shown to the user came from instants nobody looks at. The Go
+// copy (plannedFrames, author_kinds.go) drives the authoring repair and this
+// one drives the user's verdict; a carousel where they disagree is one the app
+// calls fine and the author keeps rewriting.
+
+test("a film gets NO --at, so its gate is byte-identical", () => {
+    assert.deepEqual(gateInstantsMs("film", [], 18_000), []);
+    assert.deepEqual(gateInstantsMs("film", slides5, 18_000), []);
+});
+
+test("a still is checked at the instant it publishes", () => {
+    // 4000 - 50 settle: the same instant planExports snapshots, by derivation.
+    assert.deepEqual(gateInstantsMs("still", [scene("only", 0, 4000, "still")], 4000), [3950]);
+});
+
+test("a carousel gets one instant per slide: stills published, motion midpoints", () => {
+    assert.deepEqual(gateInstantsMs("slides", slides5, 18_000), [
+        2950, // s1 still -> its published frame
+        5000, // s2 motion 3000..7000 -> midpoint
+        9950, // s3 still
+        12_500, // s4 motion 10000..15000 -> midpoint
+        17_950, // s5 still
+    ]);
+});
+
+test("an instant is clamped UNDER the duration, never onto it", () => {
+    // The CLI drops an --at past the composition's duration, and if EVERY time
+    // is dropped it throws "no layout samples run" rather than checking the
+    // project — a disagreement between our parse and the renderer's becoming a
+    // draft nothing examined.
+    const out = gateInstantsMs("still", [scene("only", 0, 100, "still")], 40);
+    assert.equal(out.length, 1);
+    assert.ok(out[0] < 40, `expected < 40, got ${out[0]}`);
+});
+
+test("slides past the cap cost no browser time", () => {
+    const many = Array.from({ length: 14 }, (_, i) => scene(`s${i}`, i * 1000, 1000, "still"));
+    assert.equal(gateInstantsMs("slides", many, 14_000).length, 10);
+});
+
+test("atArg renders milliseconds as the CLI's SECONDS", () => {
+    // Read as milliseconds, 3950 would ask for an instant an hour into a
+    // four-second project, which the CLI silently drops as out of range.
+    assert.equal(atArg([3950]), "3.950");
+    assert.equal(atArg([2950, 5000, 17_950]), "2.950,5.000,17.950");
+    assert.equal(atArg([]), "");
 });

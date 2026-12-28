@@ -532,6 +532,8 @@ export function patchGsapTag(html: string, relPath: string): string {
     return html;
 }
 
+import { atArg } from "./exports-plan";
+
 export interface CheckFinding {
     severity: string;
     message: string;
@@ -710,8 +712,22 @@ export function decideGate(all: CheckFinding[], reportOk: boolean): CheckOutcome
  * than reading fixed paths. A gate that silently finds nothing because a key
  * moved is worse than no gate.
  */
-export async function checkProject(projectDir: string): Promise<CheckOutcome> {
-    const res = await runHyperframes(projectDir, ["check", "--json"], { timeoutMs: 5 * 60_000 });
+export async function checkProject(
+    projectDir: string,
+    opts: { atMs?: number[] } = {}
+): Promise<CheckOutcome> {
+    // ⚠️ `--at` REPLACES the default nine-midpoint grid; it does not add to it.
+    //
+    // That is exactly what a carousel needs and what a film must not have. A
+    // still slide publishes ONE frame, 50 ms before its scene ends, and the
+    // default grid can miss every published frame on a six-slide carousel —
+    // so the verdict the user was shown came from nine instants nobody ever
+    // looks at, while the authoring loop repaired against the ones they do.
+    // Passing nothing leaves the film path byte-identical.
+    const at = opts.atMs && opts.atMs.length > 0 ? ["--at", atArg(opts.atMs)] : [];
+    const res = await runHyperframes(projectDir, ["check", "--json", ...at], {
+        timeoutMs: 5 * 60_000,
+    });
 
     const parsed = await readCheckReport(projectDir, res.stdout);
     if (!parsed) {

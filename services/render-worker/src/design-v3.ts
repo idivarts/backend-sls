@@ -133,7 +133,14 @@ export interface Materialised {
 export async function materialiseAndGate(
     job: DesignV3Job,
     workDir: string,
-    hooks: DesignV3Hooks
+    hooks: DesignV3Hooks,
+    /**
+     * `atMs`: the instants `check` should sample, for a design that publishes
+     * FRAMES rather than a film. Omitted for a film, which keeps the gate it
+     * has always had. See gateInstantsMs in exports-plan.ts for why these are
+     * derived from the export plan and not recomputed.
+     */
+    opts: { atMs?: number[] } = {}
 ): Promise<Materialised> {
     const warnings: string[] = [];
     const mediaProblems: string[] = [];
@@ -226,7 +233,7 @@ export async function materialiseAndGate(
         if (after !== before) await writeFile(indexPath, after, "utf8");
     }
 
-    const outcome = await checkProject(workDir);
+    const outcome = await checkProject(workDir, { atMs: opts.atMs });
     if (!outcome.ok) {
         const problem = outcome.problem ?? "This design has a problem that would stop it rendering.";
         await hooks.onCheckFailed?.(problem, outcome.errors);

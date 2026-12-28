@@ -41,6 +41,7 @@ import { join } from "node:path";
 import { materialiseAndGate, type DesignV3Hooks, type DesignV3Job } from "./design-v3";
 import {
     cappedPlan,
+    gateInstantsMs,
     matchFramesToTimes,
     planExports,
     plannedDurationMs,
@@ -125,11 +126,18 @@ export async function exportDesignV3(
 
     const workDir = await mkdtemp(join(tmpdir(), `hfx-${job.designId}-`));
     try {
-        const { warnings, mediaProblems } = await materialiseAndGate(job, workDir, hooks);
+        // The plan is computed BEFORE the gate, because the gate now needs it:
+        // a design that publishes frames is checked at the frames it publishes,
+        // not at nine midpoints that may land on none of them. It reads only
+        // the kind, the scenes and the duration, so it needs no files.
+        const { kept: plan, dropped } = cappedPlan(planExports(job.kind, job.scenes, job.durationMs));
+
+        const { warnings, mediaProblems } = await materialiseAndGate(job, workDir, hooks, {
+            atMs: gateInstantsMs(job.kind, job.scenes, job.durationMs),
+        });
         if (mediaProblems.length > 0) await hooks.onMediaMissing?.(mediaProblems);
         await hooks.onProgress?.(PROGRESS_AFTER_GATE);
 
-        const { kept: plan, dropped } = cappedPlan(planExports(job.kind, job.scenes, job.durationMs));
         if (plan.length === 0) {
             // planExports never returns an empty list — a slides design with no
             // scenes falls back to one still — so this is unreachable. Thrown
