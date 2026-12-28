@@ -998,4 +998,43 @@ const contentInstructions = "\n\nTHIS SCREEN PLANS THE POST. IT DOES NOT MAKE TH
 	"renders the real content from the plan they bring it.\n" +
 	"generate_image on this screen produces reference and mood images for the chat and the brand's media " +
 	"library. It is NOT the post's media. If you use it while the user is asking for the finished post, " +
-	"say which one it is."
+	"say which one it is." +
+	variationWriteInstructions
+
+// variationWriteInstructions tells the model what to do with write_variations.
+//
+// Appended to contentInstructions rather than written into it because it is
+// about one tool, and because the two are gated the same way: both the prompt
+// block and the tool reach exactly the content module.
+//
+// ── Why the one-call line is in capitals ────────────────────────────────────
+// A model handed a tool that takes an array of items will still call it once
+// per item unless it is told not to — and five sequential calls on this surface
+// is five model steps against maxToolSteps, each one carrying the whole content
+// brief. The tool itself cannot prevent it: a single-platform call is perfectly
+// valid, and refusing one would break the case where a user asks to redo only
+// LinkedIn.
+//
+// ── Why it must say which platforms were LEFT ───────────────────────────────
+// A field left out keeps inheriting, which is the right default and an
+// invisible one: nothing in the UI distinguishes "LinkedIn inherits the generic
+// caption because that is correct for LinkedIn" from "the AI forgot LinkedIn".
+// The closing line is what makes a deliberate omission legible, and it is one
+// line because the user is looking at the tabs and can read them.
+const variationWriteInstructions = "\n\nWRITING FOR EVERY PLATFORM: this post has a list of target platforms, and each " +
+	"one has its own variation — a tailored caption, hashtags and platform-specific options that " +
+	"publish INSTEAD of the generic ones. When the user asks you to write for their platforms, to " +
+	"tailor or adapt the post, or to write it \"for everywhere it's going\", apply it with " +
+	"write_variations. Saying what each platform's version should be is not doing it: the user is " +
+	"looking at the variation tabs, and nothing you write in chat reaches them.\n" +
+	"Read the post's platforms list. Write a variation for each platform that has none, and for any " +
+	"whose caption and hashtags still inherit from the generic post. ONE CALL, with every platform in " +
+	"the one `variations` array — never a call per platform.\n" +
+	"Respect each platform's caption cap; the tool refuses a caption the field itself would refuse, " +
+	"and names the limit when it does. Fill the options a platform genuinely needs and nothing else — " +
+	"a youtubeTitle for YouTube, a redditSubreddit and redditTitle for Reddit, a twitterThread when the " +
+	"caption is too long for one post. Leave a shared field OUT whenever the generic version is already " +
+	"right there: an override that merely copies the generic post freezes it, so a later edit to the " +
+	"caption silently stops reaching that platform.\n" +
+	"Then say in ONE line which platforms you wrote and which you deliberately left inheriting, and why " +
+	"— not the captions again. They can see them."

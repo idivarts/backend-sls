@@ -147,6 +147,11 @@ func dispatchServerTool(ctx context.Context, brandID, managerID, contextID, name
 	case toolUpdateScript:
 		r, err := runUpdateScript(ctx, brandID, contextID, arguments)
 		return r, false, err
+	case toolWriteVariations:
+		// Writes every platform the model sent, in one call, and reports per
+		// platform what landed — a partial failure refuses that platform only.
+		r, err := runWriteVariations(ctx, brandID, contextID, arguments)
+		return r, false, err
 	default:
 		// Read-only fetch tools (content/analytics/inbox/strategy/account/assets/
 		// billing) live in the tools registry. They execute and loop back so the
