@@ -63,10 +63,22 @@ func ResolveFilmTarget(ctx context.Context, brandID string, ct *trendlymodels.Co
 		problem = "This film has not been written yet, so there is nothing to render."
 	}
 	return &FilmTarget{
-		DesignID:      d.ID,
-		RenderURL:     d.RenderURL,
-		RenderStatus:  d.RenderStatus,
-		Tokens:        trendlymodels.DesignV3RenderTokenCost(d.DurationMs),
+		DesignID:     d.ID,
+		RenderURL:    d.RenderURL,
+		RenderStatus: d.RenderStatus,
+		// ⚠️ Priced from the PLAN, not from the duration.
+		//
+		// This is the publish gate's door into a render: a scheduled post
+		// whose film was never rendered is rendered for the user here, and
+		// charged here. Pricing it on duration alone charged a carousel for
+		// encoding the whole timeline — including its photographs, which are
+		// browser screenshots with no encode — and charged a photograph as a
+		// full film. The Export button has priced from the plan since A7;
+		// these two doors must not disagree about what one design costs.
+		//
+		// A film's plan is one video spanning the whole timeline, so for a
+		// film this is identical to the duration curve it replaces.
+		Tokens:        trendlymodels.ExportTokenCost(planForCharge(d)),
 		ChargedTokens: d.ChargedTokens,
 		Problem:       problem,
 	}, nil
@@ -138,4 +150,16 @@ func SubmitFilmRender(ctx context.Context, brandID string, t *FilmTarget, alread
 		return err
 	}
 	return nil
+}
+
+// planForCharge is what this design will actually produce, capped.
+//
+// Capped because a slide past the ten-child cap is never exported and never
+// published: charging for it would bill the user for a file the renderer is
+// about to drop by name.
+func planForCharge(d *trendlymodels.Design) []trendlymodels.PlannedExport {
+	kept, _ := trendlymodels.CappedPlan(
+		trendlymodels.PlanExports(d.Kind, d.Scenes, d.DurationMs),
+	)
+	return kept
 }
