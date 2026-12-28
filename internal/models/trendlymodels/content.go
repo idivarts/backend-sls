@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	firestoredb "github.com/idivarts/backend-sls/pkg/firebase/firestore"
 	"google.golang.org/api/iterator"
 )
@@ -493,4 +496,103 @@ func ListContentByStatus(ctx context.Context, brandID, status string) ([]Content
 		out = append(out, ct)
 	}
 	return out, nil
+}
+
+// ClearContentDesignV3Ref removes a content's pointer at a design.
+//
+// The other half of unlinking. UnlinkDesignsFromContent clears the design's
+// `contentId`; without this the content still carries `designV3Ref` at a
+// document that no longer exists, and the post screen opens a dead design.
+// A link has two ends and breaking one is not breaking it.
+func ClearContentDesignV3Ref(ctx context.Context, brandID, contentID string) error {
+	if brandID == "" || contentID == "" {
+		return fmt.Errorf("ClearContentDesignV3Ref: empty brandID or contentID")
+	}
+	_, err := contentsCollection(brandID).Doc(contentID).Update(ctx, []firestore.Update{
+		{Path: "designV3Ref", Value: firestore.Delete},
+	})
+	if err != nil && status.Code(err) == codes.NotFound {
+		// The content went first. Nothing to clear, and not a failure.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ClearContentDesignV3Ref: %s: %w", contentID, err)
+	}
+	return nil
+}
+
+// ContentDeleteRefusal says why a content may not be deleted, or "" when it
+// may. Exported so a handler can report the reason rather than a bare 409.
+//
+// The same three guards DeleteContentInRange uses, which is deliberate: a
+// person pressing Delete on one post and push-to-calendar replacing a window
+// must not disagree about what is safe to remove.
+func ContentDeleteRefusal(ct *Content) string {
+	if ct == nil {
+		return ""
+	}
+	if protectedContentStatuses[ct.Status] {
+		return fmt.Sprintf("this post is %s, so it cannot be deleted", ct.Status)
+	}
+	if ct.ScheduleExecutionArn != "" {
+		return "this post has a schedule running; cancel it first"
+	}
+	if len(ct.PublishedIds) > 0 {
+		return "this post has already gone out to a social account"
+	}
+	return ""
+}
+
+// DeleteContentDoc removes one content document.
+//
+// ⚠️ Subcollections are NOT removed by a document delete in Firestore — they
+// survive their parent and are reachable by a collection-group query for
+// ever. `variations` is the one that matters here: a per-platform override
+// left behind would be applied to a NEW content that happened to reuse the
+// id. See DeleteContentTree, which is what callers want.
+func DeleteContentDoc(ctx context.Context, brandID, contentID string) error {
+	if brandID == "" || contentID == "" {
+		return fmt.Errorf("DeleteContentDoc: empty brandID or contentID")
+	}
+	if _, err := contentsCollection(brandID).Doc(contentID).Delete(ctx); err != nil {
+		return fmt.Errorf("DeleteContentDoc: %s: %w", contentID, err)
+	}
+	return nil
+}
+
+// contentSubcollections are the ones a content owns outright, so deleting the
+// content must take them. Named rather than discovered: Firestore can list a
+// document's subcollections, but doing so on every delete costs a round trip
+// to learn a list that is fixed in the schema, and a name that disappears
+// here is a louder failure than one that silently stops being swept.
+var contentSubcollections = []string{"variations", "comments", "designs", "publishing"}
+
+// DeleteContentTree removes a content and the subcollections it owns.
+//
+// Returns how many subcollection documents went, for the sentence the caller
+// reports. A failure part-way leaves the rest — the content document is
+// deleted LAST, so a retry finds it and sweeps again, where deleting the
+// parent first would strand everything under an id nothing points at.
+func DeleteContentTree(ctx context.Context, brandID, contentID string) (int, error) {
+	if brandID == "" || contentID == "" {
+		return 0, fmt.Errorf("DeleteContentTree: empty brandID or contentID")
+	}
+	parent := contentsCollection(brandID).Doc(contentID)
+	swept := 0
+	for _, name := range contentSubcollections {
+		snaps, err := parent.Collection(name).Documents(ctx).GetAll()
+		if err != nil {
+			return swept, fmt.Errorf("DeleteContentTree: list %s: %w", name, err)
+		}
+		for _, snap := range snaps {
+			if _, err := snap.Ref.Delete(ctx); err != nil {
+				return swept, fmt.Errorf("DeleteContentTree: %s/%s: %w", name, snap.Ref.ID, err)
+			}
+			swept++
+		}
+	}
+	if err := DeleteContentDoc(ctx, brandID, contentID); err != nil {
+		return swept, err
+	}
+	return swept, nil
 }

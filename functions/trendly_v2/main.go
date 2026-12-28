@@ -6,6 +6,7 @@ import (
 	"github.com/idivarts/backend-sls/internal/trendlyapis/admin"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/analytics"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/assets"
+	"github.com/idivarts/backend-sls/internal/trendlyapis/contents"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/inbox"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/publishing"
 	"github.com/idivarts/backend-sls/internal/trendlyapis/sharing"
@@ -116,6 +117,13 @@ func handleManagerAPIs() {
 	managerApisV1.POST("/brands/:brandId/contents/:contentId/publish/retry", publishing.RetryPublish)
 	managerApisV1.POST("/brands/:brandId/contents/:contentId/schedule", publishing.SchedulePublish)
 	managerApisV1.DELETE("/brands/:brandId/contents/:contentId/schedule", publishing.CancelSchedule)
+
+	// Deleting a post. Server-side because the client could not do it
+	// correctly: firestore.rules denies client writes to `designs`, so a
+	// browser delete could never unlink them, and a Firestore document delete
+	// leaves its subcollections behind. ?linkedDesign=keep (default) unlinks
+	// the design, ?linkedDesign=delete takes it too.
+	managerApisV1.DELETE("/brands/:brandId/contents/:contentId", contents.DeleteContent)
 
 	// ── Server-side design rendering (brands/{brandId}/contents) ──────────────
 	// Queues a render of the content's current design revision and returns 202;
