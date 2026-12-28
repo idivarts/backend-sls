@@ -243,13 +243,67 @@ func scenesInTimelineOrder(scenes []trendlymodels.DesignScene) []trendlymodels.D
 // carousel's price is therefore the sum of its motion slides, which is exactly
 // the film it actually encodes.
 //
-// Not wired into RenderDesign's charge yet: that is phase A7, and the handler
-// is not this agent's file. Until then a still is charged as a film, which is
-// wrong in the user's disfavour — flagged in the M2 report rather than fixed
-// quietly in somebody else's handler.
+// Wired into RenderDesign's charge through ExportTokenCost below.
 func ExportBillableMs(plan []PlannedExport) int {
 	total := 0
 	for _, p := range plan {
+		total += p.DurationMs()
+	}
+	return total
+}
+
+// ExportVideoItems is how many of a plan's items are encoded films.
+//
+// Reported separately from the billable total because zero milliseconds has
+// two meanings — nothing to encode, versus film of unknown length — and
+// trendlymodels.DesignExportTokenCost must price them differently. See its
+// comment; collapsing the two gives every unmeasured film away or charges for
+// every photograph, and both failures are silent.
+func ExportVideoItems(plan []PlannedExport) int {
+	n := 0
+	for _, p := range plan {
+		if p.Type == trendlymodels.DesignExportVideo {
+			n++
+		}
+	}
+	return n
+}
+
+// ExportTokenCost is what this plan will cost the wallet.
+//
+// ⚠️ THIS IS THE CHARGE, and the point is that it is answerable HERE — from
+// the document, before anything is queued. A cost that could only be worked
+// out once the renderer had opened the project would not be a gate: the money
+// is deducted before the work starts, because a wallet consulted afterwards
+// can be raced and overdrawn.
+//
+//	a still                nothing. It is a browser screenshot.
+//	a carousel of stills   nothing, by the same arithmetic.
+//	a mixed carousel       the sum of its motion slides' durations.
+//	a film                 its duration — byte-identical to what it has always
+//	                       been, because PlanExports gives a film one video
+//	                       item spanning the whole timeline.
+func ExportTokenCost(plan []PlannedExport) int64 {
+	return trendlymodels.DesignExportTokenCost(ExportBillableMs(plan), ExportVideoItems(plan))
+}
+
+// UndeliveredBillableMs is how much of a plan's film did not arrive.
+//
+// `delivered` holds the plan indices that produced a file. Everything else is
+// missing, and the MOTION among it is what the user is owed back: a still that
+// failed was charged nothing and so refunds nothing, which is the settled
+// decision read from the other end.
+//
+// ⚠️ Driven by the PLAN, never by the durations a client reported with its
+// uploads. Those are echoed back by whoever is handing the files in, and a
+// client claiming zero on every delivered slide would collect a full refund and
+// keep the files. The plan is ours.
+func UndeliveredBillableMs(plan []PlannedExport, delivered map[int]bool) int {
+	total := 0
+	for _, p := range plan {
+		if delivered[p.Index] {
+			continue
+		}
 		total += p.DurationMs()
 	}
 	return total

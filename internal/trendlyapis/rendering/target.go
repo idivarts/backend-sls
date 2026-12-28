@@ -104,9 +104,19 @@ func (t *FilmTarget) InFlight() bool {
 func SubmitFilmRender(ctx context.Context, brandID string, t *FilmTarget, alreadyPaid bool) error {
 	if !alreadyPaid && t.Tokens > 0 {
 		if orgID := orgIDForBrand(brandID); orgID != "" {
+			// ⚠️ The billable figure recorded with this charge is ZERO, which
+			// the refund path reads as "no denominator": a partial failure of
+			// this render gives back everything still owed rather than
+			// apportioning it. Deliberate — Tokens above prices this render
+			// as a FILM whatever the design's kind is, so there is no honest
+			// per-slide denominator to write. It is the safe direction
+			// (over-refund, never under) and it goes away when this path
+			// learns the export plan. A7 could not price it correctly here
+			// because `rendering` cannot import the `design` package that owns
+			// PlanExports — `design` already imports `rendering`.
 			if _, err := trendlymodels.DeductTokens(orgID, t.Tokens); err != nil {
 				log.Printf("render meter: deduct %d tokens for org %s: %v", t.Tokens, orgID, err)
-			} else if err := trendlymodels.SetDesignChargedTokens(ctx, brandID, t.DesignID, t.Tokens); err != nil {
+			} else if err := trendlymodels.SetDesignCharge(ctx, brandID, t.DesignID, t.Tokens, 0); err != nil {
 				log.Printf("render meter: mark charged %s: %v", t.DesignID, err)
 			}
 		}

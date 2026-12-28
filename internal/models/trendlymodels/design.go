@@ -483,12 +483,42 @@ type Design struct {
 	// hypothetical — a GSAP bug of ours burned 1981 tokens on dev and produced
 	// nothing.
 	//
-	// It is cleared by ClaimDesignRefund when the debt is repaid, so a
-	// non-zero value here means "owed", not "was once charged".
-	ChargedTokens int64  `json:"chargedTokens,omitempty" firestore:"chargedTokens,omitempty"`
-	RenderURL     string `json:"renderUrl,omitempty" firestore:"renderUrl,omitempty"`
-	PosterURL     string `json:"posterUrl,omitempty" firestore:"posterUrl,omitempty"`
-	RenderedAt    int64  `json:"renderedAt,omitempty" firestore:"renderedAt,omitempty"`
+	// It is cleared by ClaimDesignRefund when the debt is repaid, and WRITTEN
+	// DOWN by ClaimDesignPartialRefund when only part of it is, so a non-zero
+	// value here means "still owed", not "was once charged".
+	ChargedTokens int64 `json:"chargedTokens,omitempty" firestore:"chargedTokens,omitempty"`
+
+	// ChargedBillableMs is the film that charge was computed from: the summed
+	// duration of the export plan's MOTION items, which for a plain film is
+	// the whole timeline and for a photograph is nothing at all.
+	//
+	// It exists so a PARTIAL failure can be apportioned. Slide 4 of 6 failing
+	// has to give back slides 4-6 and keep the charge for 1-3, and "what
+	// fraction of this charge was slides 4-6" is unanswerable from a token
+	// total alone. Recorded with the charge rather than re-derived at refund
+	// time, because the document can be edited in between and the denominator
+	// must be the one the user was actually charged against.
+	//
+	// Zero with a non-zero charge means "no denominator": a design charged
+	// before this field existed, or one priced at the film curve's floor
+	// because nobody could measure it. PlanDesignRefund treats that as
+	// unapportionable and gives back what is left, which is the only reading
+	// that cannot short-change the user.
+	ChargedBillableMs int `json:"chargedBillableMs,omitempty" firestore:"chargedBillableMs,omitempty"`
+
+	// RefundedBillableMs is how much of ChargedBillableMs has already been
+	// repaid, and it is what makes the refund path idempotent.
+	//
+	// ⚠️ A refund claim must be repeatable without paying twice. A desktop
+	// that reports a partial failure, loses the response and reports it again
+	// is ordinary; so is two retries racing. The claim transaction pays only
+	// for film not already counted here, so the second report pays nothing
+	// and a LATER, larger failure pays only the difference.
+	RefundedBillableMs int `json:"refundedBillableMs,omitempty" firestore:"refundedBillableMs,omitempty"`
+
+	RenderURL  string `json:"renderUrl,omitempty" firestore:"renderUrl,omitempty"`
+	PosterURL  string `json:"posterUrl,omitempty" firestore:"posterUrl,omitempty"`
+	RenderedAt int64  `json:"renderedAt,omitempty" firestore:"renderedAt,omitempty"`
 	// RenderStartedAt is when the render was queued, and it exists for one
 	// reader: the stuck-render sweep.
 	//
@@ -773,23 +803,70 @@ type StuckDesignRender struct {
 	DesignID string
 }
 
-// SetDesignChargedTokens records what the wallet just paid for this
-// render, so a failure in the worker can be repaid later.
+// SetDesignCharge records what the wallet just paid for this render, and the
+// film that price was computed from, so a failure in the worker — total or
+// partial — can be repaid later.
+//
+// `billableMs` is the export plan's summed motion, zero for a photograph.
+// Stored beside the token figure because a partial refund needs a denominator
+// (see Design.ChargedBillableMs) and the document may be edited before the
+// failure arrives.
+//
+// ⚠️ The previous attempt's repayment record is CLEARED with it. Without that
+// a design refunded once would carry its old RefundedBillableMs into the next
+// charge, and the next partial failure would pay out against a figure from a
+// render that is already settled.
 //
 // Bypasses UpdateDesign for the same reason the progress writer does:
 // this is render bookkeeping, not an edit, and it must not reorder the list
 // someone is reading.
-func SetDesignChargedTokens(ctx context.Context, brandID, designID string, tokens int64) error {
+func SetDesignCharge(ctx context.Context, brandID, designID string, tokens int64, billableMs int) error {
 	if brandID == "" || designID == "" {
-		return fmt.Errorf("SetDesignChargedTokens: empty brandID or designID")
+		return fmt.Errorf("SetDesignCharge: empty brandID or designID")
+	}
+	var billable any = billableMs
+	if billableMs <= 0 {
+		billable = firestore.Delete
 	}
 	_, err := designDoc(brandID, designID).Update(ctx, []firestore.Update{
 		{Path: "chargedTokens", Value: tokens},
+		{Path: "chargedBillableMs", Value: billable},
+		{Path: "refundedBillableMs", Value: firestore.Delete},
 	})
 	if err != nil {
-		return fmt.Errorf("SetDesignChargedTokens: %w", err)
+		return fmt.Errorf("SetDesignCharge: %w", err)
 	}
 	return nil
+}
+
+// ClearDesignCharge forgets a debt that has been settled in the same request
+// that incurred it.
+//
+// What a render charged and then failed to start calls. The charge is handed
+// straight back by the caller, so leaving the record behind would have the
+// next retry claim it a second time — paying the user twice for one render,
+// which is the mirror of the under-payment this whole file exists to stop.
+func ClearDesignCharge(ctx context.Context, brandID, designID string) error {
+	if brandID == "" || designID == "" {
+		return fmt.Errorf("ClearDesignCharge: empty brandID or designID")
+	}
+	_, err := designDoc(brandID, designID).Update(ctx, designChargeCleared())
+	if err != nil {
+		return fmt.Errorf("ClearDesignCharge: %w", err)
+	}
+	return nil
+}
+
+// designChargeCleared is the three-field erasure both the in-request refund
+// and a fully-claimed debt write. One list, so the two cannot drift: a cleared
+// token figure next to a surviving billable figure would apportion the NEXT
+// charge against the last one's film.
+func designChargeCleared() []firestore.Update {
+	return []firestore.Update{
+		{Path: "chargedTokens", Value: firestore.Delete},
+		{Path: "chargedBillableMs", Value: firestore.Delete},
+		{Path: "refundedBillableMs", Value: firestore.Delete},
+	}
 }
 
 // ClaimDesignRefund takes ownership of a failed render's unpaid debt,
@@ -807,7 +884,62 @@ func SetDesignChargedTokens(ctx context.Context, brandID, designID string, token
 // Returns 0 when the design is missing, has no debt, or is not in a failed
 // state — a render still in flight has not failed yet, and refunding it would
 // pay for work that is about to succeed.
+//
+// This is the WHOLE remaining debt, which is right for the one caller it has:
+// a retry. The attempt is being redone from scratch, every slide of it, so
+// charging for the last attempt as well would have the user pay twice for the
+// same carousel. For a failure that delivered PART of what was asked for, see
+// ClaimDesignPartialRefund.
 func ClaimDesignRefund(ctx context.Context, brandID, designID string) (int64, error) {
+	return claimDesignRefund(ctx, brandID, designID, "ClaimDesignRefund", 0, true)
+}
+
+// ClaimDesignPartialRefund takes ownership of the part of a failed export's
+// debt that belongs to film which never arrived.
+//
+// ⚠️ THE CASE THIS EXISTS FOR: slide 4 of 6 fails. Slides 1-3 are real files
+// the renderer produced and the user has them; slides 4-6 do not exist. The
+// refund is slides 4-6's share of the charge — not the whole carousel, which
+// would give three finished slides away, and not nothing, which is what used
+// to happen while the export threw its landed files on the floor.
+//
+// `unbilledMs` is the summed MOTION duration of the planned items that did not
+// land, which the caller computes from the same plan the charge was computed
+// from (design.UndeliveredBillableMs). A still that failed contributes zero,
+// because a still was charged zero — the photograph is missing and the user
+// paid nothing for it, so there is nothing to give back.
+//
+// Returns what the caller must now hand to the wallet, and like
+// ClaimDesignRefund that value MUST be refunded: the transaction has already
+// written the debt down, so dropping it loses the user their tokens for good.
+//
+// Safe to call twice with the same figure — the second call returns 0. See
+// PlanDesignRefund for why, and for why a larger failure reported later pays
+// only the difference.
+func ClaimDesignPartialRefund(ctx context.Context, brandID, designID string, unbilledMs int) (int64, error) {
+	if unbilledMs <= 0 {
+		// Nothing of the film is missing, so nothing of the charge is owed.
+		// Answered without a transaction: an all-stills carousel reports a
+		// partial failure with nothing billable in it, and that must not cost
+		// a document write.
+		return 0, nil
+	}
+	return claimDesignRefund(ctx, brandID, designID, "ClaimDesignPartialRefund", unbilledMs, false)
+}
+
+// claimDesignRefund is the transaction both claims share.
+//
+// ⚠️ THE DECISION AND THE WRITE ARE ONE TRANSACTION, and that is the whole
+// point. The obvious version — read the debt, refund, then write it down —
+// double-pays whenever two claims overlap, which is exactly what an impatient
+// user does to a design that just failed. Here the transaction hands each
+// claim only what is left; the loser gets 0 and refunds nothing.
+//
+// What it pays out is decided by PlanDesignRefund, which is pure and tested
+// against the cases that matter — a repeat claim, a growing failure, a design
+// with no recorded denominator — none of which can be exercised through a
+// Firestore in a unit test.
+func claimDesignRefund(ctx context.Context, brandID, designID, caller string, unbilledMs int, whole bool) (int64, error) {
 	if brandID == "" || designID == "" {
 		return 0, nil
 	}
@@ -827,14 +959,24 @@ func ClaimDesignRefund(ctx context.Context, brandID, designID string) (int64, er
 		if err := snap.DataTo(&d); err != nil {
 			return err
 		}
-		if d.ChargedTokens <= 0 || d.RenderStatus != DesignRenderFailed {
+		claim := PlanDesignRefund(&d, unbilledMs, whole)
+		if claim.Tokens <= 0 {
 			return nil
 		}
-		owed = d.ChargedTokens
-		return tx.Update(ref, []firestore.Update{{Path: "chargedTokens", Value: firestore.Delete}})
+		owed = claim.Tokens
+		if claim.OwedAfter <= 0 {
+			// Settled in full: the three fields go together, because a
+			// surviving billable figure would apportion the next charge
+			// against this render's film.
+			return tx.Update(ref, designChargeCleared())
+		}
+		return tx.Update(ref, []firestore.Update{
+			{Path: "chargedTokens", Value: claim.OwedAfter},
+			{Path: "refundedBillableMs", Value: claim.RefundedMsAfter},
+		})
 	})
 	if err != nil {
-		return 0, fmt.Errorf("ClaimDesignRefund: %w", err)
+		return 0, fmt.Errorf("%s: %w", caller, err)
 	}
 	return owed, nil
 }
