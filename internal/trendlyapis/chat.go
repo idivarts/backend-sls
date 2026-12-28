@@ -123,12 +123,32 @@ func ChatConnect(c *gin.Context) {
 		isManager = true
 	}
 
-	updateContact(isManager, userId, userObject)
-
+	// THE GATE COMES FIRST, BEFORE ANY WORK.
+	//
+	// `isChatConnected` is set exactly once per account, by CreateChannel, when
+	// that account first gets a channel. It is a Stream Chat BILLING control:
+	// upserting a user and minting them a token is what makes them a monthly
+	// active user there, so an account with no channels must not be connected
+	// just because it opened the app. This refusal is therefore correct and
+	// permanent for such an account — not a transient failure to retry. On dev
+	// it is the answer for 301 of 310 managers and 6,400 of 6,492 users.
+	//
+	// `updateContact` used to run ABOVE this check. It is a SendGrid marketing
+	// -contact upsert over the network: ~1.3s per call. So every refusal — the
+	// overwhelming majority of calls — paid for a CRM write before declining,
+	// and a client that retried turned that into sustained paid load (7,619
+	// calls in 102 minutes on dev, peaking at 323/min). The contact is still
+	// synced on every app boot by /chat/auth, which calls updateContact
+	// unconditionally; nothing is lost by not repeating it here.
+	//
+	// `reason` lets a client tell this apart from a transient failure and stop
+	// asking. See trendly-brands contexts/chat-context.provider.tsx.
 	if userObject["isChatConnected"] != true {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "Chat not connected"})
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Chat not connected", "reason": "no_chat"})
 		return
 	}
+
+	updateContact(isManager, userId, userObject)
 
 	name, _ := userObject["name"].(string)
 	profileImage, _ := userObject["profileImage"].(string)
