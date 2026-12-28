@@ -1,0 +1,201 @@
+package publishing
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
+)
+
+// Every rule in carousel.go is only observable on a real social account, and
+// publishing to one to find out is not a test. These stand in for that.
+
+func carousel(attachments ...trendlymodels.ContentAttachment) *trendlymodels.Content {
+	return &trendlymodels.Content{ContentFormat: "carousel", Attachments: attachments}
+}
+
+func image(url string) trendlymodels.ContentAttachment {
+	return trendlymodels.ContentAttachment{Type: "image", ImageURL: url}
+}
+
+func video(url string) trendlymodels.ContentAttachment {
+	return trendlymodels.ContentAttachment{Type: "video", PlayURL: url}
+}
+
+// ⚠️ THE BUG THIS WHOLE PHASE CLOSES. `imageURLs` selects on ImageURL != "",
+// so a motion slide — whose URL lives in PlayURL — was not in the child list
+// at all. It published silently without that slide.
+func TestInstagramCarouselKeepsVideoSlides(t *testing.T) {
+	children, dropped, err := instagramCarousel(carousel(
+		image("1.png"), video("2.mp4"), image("3.png"), video("4.mp4"), image("5.png"),
+	))
+	if err != nil {
+		t.Fatalf("a 5-slide mixed carousel was refused: %v", err)
+	}
+	if dropped != 0 {
+		t.Fatalf("dropped %d of 5 slides", dropped)
+	}
+	if len(children) != 5 {
+		t.Fatalf("built %d children from 5 slides", len(children))
+	}
+	wantURLs := []string{"1.png", "2.mp4", "3.png", "4.mp4", "5.png"}
+	wantVideo := []bool{false, true, false, true, false}
+	for i, c := range children {
+		if c.URL != wantURLs[i] {
+			t.Fatalf("child %d is %q, want %q — order is the attachments array's order", i, c.URL, wantURLs[i])
+		}
+		if c.IsVideo != wantVideo[i] {
+			t.Fatalf("child %d (%s) IsVideo=%v, want %v", i, c.URL, c.IsVideo, wantVideo[i])
+		}
+	}
+}
+
+// ⚠️ A two-slide carousel with ONE motion slide used to fail the minimum
+// complaining it needed "at least 2 images" — about a carousel that had two.
+// The message a user reads was as wrong as the behaviour.
+func TestInstagramCarouselOfTwoWithOneVideoPublishes(t *testing.T) {
+	children, _, err := instagramCarousel(carousel(image("1.png"), video("2.mp4")))
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if len(children) != 2 {
+		t.Fatalf("built %d children", len(children))
+	}
+}
+
+// An all-video carousel is legal on Instagram and had no path at all before:
+// every child came from imageURLs, so the list was empty and the post failed
+// the minimum.
+func TestInstagramCarouselOfVideosOnly(t *testing.T) {
+	children, _, err := instagramCarousel(carousel(video("1.mp4"), video("2.mp4")))
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if len(children) != 2 || !children[0].IsVideo || !children[1].IsVideo {
+		t.Fatalf("built %+v", children)
+	}
+}
+
+// Fewer than two slides is not a carousel, and the refusal must say what it
+// actually counted rather than what kind it expected.
+func TestInstagramCarouselRefusesFewerThanTwoSlides(t *testing.T) {
+	_, _, err := instagramCarousel(carousel(image("1.png")))
+	if err == nil {
+		t.Fatal("a one-slide carousel was accepted")
+	}
+	if !strings.Contains(err.Error(), "at least 2 slides") {
+		t.Fatalf("refusal reads %q; it must talk about SLIDES, not images", err)
+	}
+	if !strings.Contains(err.Error(), "has 1") {
+		t.Fatalf("refusal %q does not say how many it counted", err)
+	}
+}
+
+// ⚠️ TRUNCATE, do not refuse. Instagram takes the first ten children and
+// ignores the rest in silence, so an eleventh slide is not an error a user can
+// act on — reporting the drop is the only way it becomes sayable at all.
+func TestInstagramCarouselTruncatesPastTenAndSaysHowMany(t *testing.T) {
+	var attachments []trendlymodels.ContentAttachment
+	for i := 0; i < 13; i++ {
+		attachments = append(attachments, image("slide.png"))
+	}
+	children, dropped, err := instagramCarousel(carousel(attachments...))
+	if err != nil {
+		t.Fatalf("a 13-slide carousel was refused rather than truncated: %v", err)
+	}
+	if len(children) != MaxInstagramCarousel {
+		t.Fatalf("published %d children, want %d", len(children), MaxInstagramCarousel)
+	}
+	if dropped != 3 {
+		t.Fatalf("reported %d dropped, want 3", dropped)
+	}
+}
+
+// An attachment with neither URL is a container the Graph API refuses halfway
+// through a carousel — which fails the whole post after some children already
+// exist, so the retry starts from a partial state.
+func TestInstagramCarouselSkipsAnAttachmentWithNoUrl(t *testing.T) {
+	children, _, err := instagramCarousel(carousel(
+		image("1.png"),
+		trendlymodels.ContentAttachment{Type: "image"},
+		image("3.png"),
+	))
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if len(children) != 2 || children[1].URL != "3.png" {
+		t.Fatalf("built %+v", children)
+	}
+}
+
+// ⚠️ LinkedIn has no mixed carousel: organic multi-image takes images only.
+// The subset keeps the photographs IN ORDER and reports how many video slides
+// it set aside, so the message can name the platform and the slides.
+func TestLinkedInImageSubsetDropsTheVideoSlides(t *testing.T) {
+	urls, dropped, err := linkedInImageSubset(carousel(
+		image("1.png"), video("2.mp4"), image("3.png"), video("4.mp4"), image("5.png"),
+	))
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if dropped != 2 {
+		t.Fatalf("reported %d dropped video slides, want 2", dropped)
+	}
+	want := []string{"1.png", "3.png", "5.png"}
+	if len(urls) != len(want) {
+		t.Fatalf("kept %v, want %v", urls, want)
+	}
+	for i := range want {
+		if urls[i] != want[i] {
+			t.Fatalf("kept %v, want %v", urls, want)
+		}
+	}
+}
+
+// Nothing to make a multi-image post out of. Publishing the one photograph as
+// a single-image post would silently turn a carousel into something else.
+func TestLinkedInImageSubsetRefusesWhenTooFewImagesRemain(t *testing.T) {
+	_, dropped, err := linkedInImageSubset(carousel(image("1.png"), video("2.mp4"), video("3.mp4")))
+	if err == nil {
+		t.Fatal("a carousel with one image left was accepted")
+	}
+	if dropped != 2 {
+		t.Fatalf("reported %d dropped, want 2", dropped)
+	}
+	// ⚠️ The message must NAME THE PLATFORM. "2 slides were dropped" is a bug
+	// report; naming LinkedIn is something a person can decide about.
+	if !strings.Contains(err.Error(), "LinkedIn") {
+		t.Fatalf("refusal %q does not name the platform", err)
+	}
+}
+
+func TestLinkedInImageSubsetCapsAtTwenty(t *testing.T) {
+	var attachments []trendlymodels.ContentAttachment
+	for i := 0; i < 25; i++ {
+		attachments = append(attachments, image("slide.png"))
+	}
+	urls, _, err := linkedInImageSubset(carousel(attachments...))
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if len(urls) != MaxLinkedInMultiImage {
+		t.Fatalf("kept %d, want %d", len(urls), MaxLinkedInMultiImage)
+	}
+}
+
+// ⚠️ One definition of "is this a carousel", because the format decides which
+// branch EVERY publisher takes. A platform that spelled the test differently
+// would publish a carousel as something else for that platform only — and on
+// LinkedIn specifically, as a single video post of one slide.
+func TestIsCarouselIsToleranceOfCaseAndPadding(t *testing.T) {
+	for _, format := range []string{"carousel", "Carousel", "CAROUSEL", " carousel "} {
+		if !isCarousel(&trendlymodels.Content{ContentFormat: format}) {
+			t.Fatalf("%q did not read as a carousel", format)
+		}
+	}
+	for _, format := range []string{"post", "reel", "video", "story", ""} {
+		if isCarousel(&trendlymodels.Content{ContentFormat: format}) {
+			t.Fatalf("%q read as a carousel", format)
+		}
+	}
+}

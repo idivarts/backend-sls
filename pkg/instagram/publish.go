@@ -101,6 +101,39 @@ func CreateCarouselItem(igUserID, imageURL, accessToken string) (string, error) 
 	return postForm(apiURL, data)
 }
 
+// CreateCarouselVideoItem creates a child VIDEO container for a carousel.
+//
+// ── Why this is not CreateCarouselItem with a different field ──────────────
+// A carousel child is the only container shape where the media type has to be
+// stated. A single video post infers REELS from the container type; a child
+// does not, so a video child needs BOTH `media_type=VIDEO` and
+// `is_carousel_item=true`, and sending `video_url` without the media type
+// creates a container the API accepts and never finishes processing.
+//
+// ⚠️ VIDEO, not REELS. REELS is the standalone reel container; inside a
+// carousel the child is a plain video and asking for REELS is rejected.
+//
+// ⚠️ A video child must finish processing before the parent carousel can be
+// created — the same GetContainerStatus wait a standalone reel already makes.
+// The caller does that; it is not done here because the image children need
+// the same wait and one loop over all of them is how the order is kept.
+//
+// ── What this unblocks ─────────────────────────────────────────────────────
+// Without it a motion slide was dropped SILENTLY: publishToInstagram's
+// carousel case collected children from imageURLs(ct), which selects on
+// ImageURL != "", so a video attachment simply was not there. A two-slide
+// carousel with one motion slide then failed the two-item minimum complaining
+// it needed two images — about a carousel that had two.
+func CreateCarouselVideoItem(igUserID, videoURL, accessToken string) (string, error) {
+	apiURL := fmt.Sprintf("%s/%s/%s/media", BaseURL, ApiVersion, igUserID)
+	data := url.Values{}
+	data.Set("media_type", "VIDEO")
+	data.Set("video_url", videoURL)
+	data.Set("is_carousel_item", "true")
+	data.Set("access_token", accessToken)
+	return postForm(apiURL, data)
+}
+
 // CreateCarouselContainer wraps already-created child containers into a carousel.
 func CreateCarouselContainer(igUserID string, childIDs []string, caption, accessToken string) (string, error) {
 	apiURL := fmt.Sprintf("%s/%s/%s/media", BaseURL, ApiVersion, igUserID)
