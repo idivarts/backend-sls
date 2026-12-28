@@ -381,8 +381,20 @@ func RenderDesign(c *gin.Context) {
 	// Already running: answer with the job rather than starting a second one.
 	// Two renders of the same design race to write the same url, and the
 	// loser is charged for output nobody sees.
-	if !req.Force && (d.RenderStatus == trendlymodels.DesignRenderQueued ||
-		d.RenderStatus == trendlymodels.DesignRenderRendering) {
+	// ⚠️ `force` does NOT buy a second concurrent render, and since a
+	// zero-priced export skips the wallet gate this is the only brake left on
+	// one. An org with a drained wallet and an all-still carousel (price 0)
+	// could otherwise POST {"force":true} in a loop and queue unbounded export
+	// tasks — browser launch, project load, media resolution, snapshot and
+	// upload each time — with no price, no gate and no refusal. PreviewDesign,
+	// the precedent for "free because it is a screenshot", has an in-flight
+	// check with no force escape; this matches it.
+	//
+	// Force still does what it is for: re-rendering a design that is DONE, and
+	// charging again for it.
+	inFlight := d.RenderStatus == trendlymodels.DesignRenderQueued ||
+		d.RenderStatus == trendlymodels.DesignRenderRendering
+	if inFlight && (!req.Force || tokensWouldBeFree(d)) {
 		c.JSON(http.StatusOK, gin.H{
 			"status":  d.RenderStatus,
 			"message": "This is already rendering.",
@@ -728,4 +740,16 @@ func ScoreDesign(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"score": score})
+}
+
+// tokensWouldBeFree says whether this design's export is charged nothing, so
+// the in-flight refusal can stay unconditional for the exports that have no
+// price to deter a loop.
+//
+// Computed from the plan rather than the kind, because "free" is a property of
+// what comes out: a carousel of photographs is free and a carousel with one
+// motion slide is not.
+func tokensWouldBeFree(d *trendlymodels.Design) bool {
+	plan, _ := CappedPlan(PlanExports(d.Kind, d.Scenes, d.DurationMs))
+	return ExportTokenCost(plan) == 0
 }

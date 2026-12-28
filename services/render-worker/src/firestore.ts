@@ -562,6 +562,24 @@ export async function setDesignV3PartialExports(
     exports: DesignExportDoc[],
     reason: string
 ): Promise<void> {
+    if (exports.length === 0) {
+        // ⚠️ NOTHING LANDED, SO NOTHING IS WRITTEN — only the failure.
+        //
+        // This function replaces the master cut's exports with THIS run's, and
+        // an empty list would therefore delete the previous complete export.
+        // A six-slide carousel that exported cleanly, then failed on slide 1 of
+        // a re-export, would come back reporting ZERO files: the cuts view
+        // shows an empty master and a post made from it falls through to the
+        // single-film branch, turning a six-slide carousel into one video.
+        //
+        // Before the partial path existed the throw unwound to
+        // markDesignV3Failed, which touches only renderStatus/renderError and
+        // left the list intact — so writing the empty array would be a
+        // regression in the very change that set out to stop losing files.
+        // `setDesignV3Exports` refuses the same write for the same reason.
+        await markDesignV3Failed(brandId, designId, reason);
+        return;
+    }
     const now = Date.now();
     const ordered = [...exports]
         .sort((a, b) => a.index - b.index)

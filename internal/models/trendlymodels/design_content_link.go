@@ -261,12 +261,25 @@ func seedContentFromDesign(d *Design, req NewContentFromDesign, now int64) map[s
 // Returns NIL, never an empty slice, for a design that has produced nothing —
 // the caller branches on that to leave `attachments` unwritten.
 func seedExportsFromDesign(d *Design) []DesignExport {
-	// ⚠️ Sorted here even though ExportsForCut sorts too. A carousel published
-	// in the wrong order is invisible until somebody looks at the post, and
-	// making the guarantee local costs an insertion sort over at most ten
-	// nearly-sorted entries.
-	if master := d.ExportsForCut(""); len(master) > 0 {
-		return exportsInPublishOrder(master)
+	// ⚠️ NOT FROM A FAILED EXPORT. A short export now lands the slides it
+	// managed and leaves the design `failed` WITH exports on it — a state
+	// nothing used to draw. Seeding from that list puts three slides of a
+	// six-slide carousel on a brand-new post, immediately schedulable, and
+	// publishes half a carousel: the exact failure the complete hand-in
+	// refuses an empty list to prevent. The user is told "the other 3 are
+	// ready", presses "Create a post from this design", and ships it.
+	//
+	// A film is the same shape of wrong: a failed re-render leaves the
+	// previous film's single export in place, so the post would carry a film
+	// from a revision the design has moved off.
+	if d.RenderStatus != DesignRenderFailed {
+		// ⚠️ Sorted here even though ExportsForCut sorts too. A carousel
+		// published in the wrong order is invisible until somebody looks at
+		// the post, and making the guarantee local costs an insertion sort
+		// over at most ten nearly-sorted entries.
+		if master := d.ExportsForCut(""); len(master) > 0 {
+			return exportsInPublishOrder(master)
+		}
 	}
 	if d.RenderURL != "" {
 		// The same single-film export attachRenderUpdates builds, so the one

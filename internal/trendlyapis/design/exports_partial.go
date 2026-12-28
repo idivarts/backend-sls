@@ -110,6 +110,42 @@ func StudioExportPartial(c *gin.Context) {
 		return
 	}
 
+	// ── ⚠️ ONLY A RENDER THAT IS ACTUALLY IN FLIGHT ─────────────────────
+	//
+	// Without this the endpoint is a refund machine. `PlanDesignRefund`
+	// refuses a design that is not in a failed state precisely so a render
+	// still running owes nothing — and this handler used to defeat that guard
+	// by calling MarkDesignRenderFailed itself, two lines before claiming.
+	//
+	// Nothing clears `chargedTokens` when a render SUCCEEDS, so the debt
+	// record outlives a delivered film. The sequence was: render a 20s film
+	// (charged 1,858), let it finish, then POST {"cut":"","files":[]} — every
+	// planned slide reads as missing, the existing exports and renderUrl are
+	// left untouched because there is nothing to replace them with, the status
+	// flips to failed, and the whole charge comes back. The user keeps the
+	// film, the post keeps its attachments, and the wallet is whole. Repeat
+	// per render and every render in the product is free.
+	//
+	// The guard is "not already DELIVERED" rather than "currently in flight",
+	// because a desktop export is never in flight: nothing on the
+	// studio-render path writes a design-level render status, so requiring
+	// queued/rendering would refuse this endpoint's only caller.
+	//
+	// Delivered is the state the exploit needs, and the state in which the
+	// claim is meaningless: the film is on the design and its files are on the
+	// post. The charge record is now cleared by delivery too
+	// (SetDesignRenderResult), so this is the second of two locks rather than
+	// the only one.
+	if d.RenderStatus == trendlymodels.DesignRenderDone && d.RenderURL != "" {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":  "already_delivered",
+			"status": d.RenderStatus,
+			"message": "This design's render finished. There is nothing to report " +
+				"short — export it again if you want to change it.",
+		})
+		return
+	}
+
 	exports, ok := resolveExportFiles(c, brandID, designID, req.Cut, req.Files, "studio export partial")
 	if !ok {
 		return
@@ -123,8 +159,28 @@ func StudioExportPartial(c *gin.Context) {
 	// chooses. Capped for the same reason the charge was: slide 11 was never
 	// planned, never rendered and never paid for, so it cannot be missing.
 	plan, _ := CappedPlan(PlanExports(d.Kind, d.Scenes, d.DurationMs))
+	planned := make(map[int]bool, len(plan))
+	for _, p := range plan {
+		planned[p.Index] = true
+	}
+	// ⚠️ An index the plan never asked for is REFUSED, not ignored. `delivered`
+	// decides the refund, and it was keyed by the client's own Index with no
+	// check: six real files reported at indices 10..15 made every planned
+	// slide read as missing and bought a full refund, while the files
+	// themselves were recorded perfectly well. Refusing is right rather than
+	// dropping the stray — a client this far out of step with the plan has
+	// nothing useful to say about what is missing.
 	delivered := make(map[int]bool, len(exports))
 	for _, e := range exports {
+		if !planned[e.Index] {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "unplanned_index",
+				"index":   e.Index,
+				"planned": len(plan),
+				"message": "That slide is not in this design's export plan.",
+			})
+			return
+		}
 		delivered[e.Index] = true
 	}
 	missing := missingSlideNumbers(plan, delivered)
@@ -219,6 +275,24 @@ func StudioExportPartial(c *gin.Context) {
 // that is not in a failed state, because refunding a render still in flight pays
 // for work that is about to be delivered.
 func repayUndelivered(ctx context.Context, brandID, designID string, unbilledMs int) int64 {
+	// ⚠️ THE ORG FIRST, AND NO CLAIM WITHOUT ONE.
+	//
+	// The claim CLEARS the debt inside its transaction, so a payout that
+	// cannot happen loses the tokens for good. `RefundTokens("", n)` returns
+	// (0, nil) — a silent no-op, not an error — so resolving the org after the
+	// claim and discarding its error meant a transient read failure wrote the
+	// debt down, paid nothing, and still answered "refunded": n. The user is
+	// permanently out of pocket with a success message on screen.
+	orgID, found := trendlymodels.OrgIDForBrand(brandID)
+	if !found || orgID == "" {
+		log.Printf("studio export partial %s/%s: no org to refund to — debt left on the design",
+			brandID, designID)
+		mysentry.Capture(fmt.Errorf("partial refund: no org for brand %s", brandID),
+			map[string]string{"op": "design.export.partialRefundOrg", "brandId": brandID, "designId": designID})
+		// Deliberately NOT claimed. The debt stays on the design and the next
+		// retry's whole-debt claim repays it, which is late but never lost.
+		return 0
+	}
 	claimed, cerr := trendlymodels.ClaimDesignPartialRefund(ctx, brandID, designID, unbilledMs)
 	if cerr != nil {
 		// Not fatal: the files are recorded and the debt is still on the
@@ -233,7 +307,6 @@ func repayUndelivered(ctx context.Context, brandID, designID string, unbilledMs 
 	if claimed <= 0 {
 		return 0
 	}
-	orgID, _ := trendlymodels.OrgIDForBrand(brandID)
 	if _, rerr := trendlymodels.RefundTokens(orgID, claimed); rerr != nil {
 		log.Printf("studio export partial %s/%s: refund PAYOUT FAILED, %d tokens owed: %v",
 			brandID, designID, claimed, rerr)

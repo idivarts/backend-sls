@@ -1101,6 +1101,21 @@ func SetDesignRenderResult(ctx context.Context, brandID, designID, url, posterUR
 		{Path: "renderUrl", Value: url},
 		{Path: "renderedAt", Value: nowMs()},
 		{Path: "renderError", Value: firestore.Delete},
+		// ⚠️ THE DEBT IS SETTLED BY DELIVERY. A delivered render owes nothing,
+		// so the record of its charge must not outlive it.
+		//
+		// It used to. `chargedTokens` was written when the wallet was deducted
+		// and cleared only by a refund claim, so a design that rendered
+		// SUCCESSFULLY kept a standing debt for ever — and anything that could
+		// claim against it was handing back money for work the user already
+		// has. That is how a short-export report could be pointed at a
+		// finished film and refund the whole charge while the film, the post
+		// and its attachments all stayed exactly where they were.
+		//
+		// Cleared here, on the one write that means "the work arrived".
+		{Path: "chargedTokens", Value: firestore.Delete},
+		{Path: "chargedBillableMs", Value: firestore.Delete},
+		{Path: "refundedBillableMs", Value: firestore.Delete},
 	}
 	if posterURL != "" {
 		updates = append(updates, firestore.Update{Path: "posterUrl", Value: posterURL})
