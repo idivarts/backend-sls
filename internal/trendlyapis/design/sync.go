@@ -197,7 +197,11 @@ func CheckOutDesign(c *gin.Context) {
 		"name":     d.Name,
 		"prefix":   d.ProjectPrefix,
 		"format":   d.Format,
-		"files":    files,
+		// The kind travels with the checkout so the desktop knows what it
+		// pulled without a second call. It matters most for recheckout,
+		// which has no shelf row to read a kind from.
+		"kind":  d.Kind,
+		"files": files,
 	})
 }
 
