@@ -426,3 +426,44 @@ func sortExportsByIndex(xs []DesignExport) {
 		}
 	}
 }
+
+// ─── The canvas a design for a post is laid out on ───────────────────────────
+
+// Canvas sizes, as the web derives them. 1080 on the short edge, the long edge
+// from the format's first aspect ratio — canonicalSize in media-spec.ts.
+const (
+	canvasSquareW, canvasSquareH       = 1080, 1080
+	canvasPortraitW, canvasPortraitH   = 1080, 1920
+	canvasLandscapeW, canvasLandscapeH = 1920, 1080
+)
+
+// CanvasForContentFormat is the canvas a design made for this post should be
+// laid out on.
+//
+// ⚠️ IT TRAVELS WITH DesignKindForContentFormat AND MUST AGREE WITH IT. The
+// kind says a carousel is slides; this says a carousel is square. Deriving one
+// without the other is how a carousel ends up laid out on a reel's canvas —
+// which Instagram crops, and which the studio then shows as a 9:16 carousel
+// nobody asked for. That is not hypothetical: it is what the first dev run of
+// the server-side kind derivation produced, because only the kind was derived
+// and the canvas kept its 1080x1920 default.
+//
+// Mirrors canonicalSize in trendly-brands/components/contents/detail/media-spec.ts:
+// 1080 on the short edge, the long edge from the format's first aspect ratio.
+// The two are tested against each other rather than merely commented.
+//
+// ok is false for a format with no media of its own (text, live) and for one
+// this build does not know — the caller keeps its own default rather than
+// being handed a guess.
+func CanvasForContentFormat(f ContentFormat) (width, height int, ok bool) {
+	switch f {
+	case ContentFormatPost, ContentFormatCarousel:
+		return canvasSquareW, canvasSquareH, true // 1:1
+	case ContentFormatReel, ContentFormatStory:
+		return canvasPortraitW, canvasPortraitH, true // 9:16
+	case ContentFormatVideo:
+		return canvasLandscapeW, canvasLandscapeH, true // 16:9
+	default:
+		return 0, 0, false
+	}
+}

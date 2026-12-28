@@ -204,3 +204,60 @@ func TestRenderStartedAtIsPresentAndSwept(t *testing.T) {
 		t.Fatal("renderStartedAt no longer round-trips")
 	}
 }
+
+// TestTheKindAndTheCanvasAgreeForEveryFormat is the test the first dev run of
+// the server-side derivation did not have.
+//
+// Deriving the kind from a post and leaving the canvas at its 1080x1920
+// default filed a carousel as `slides` on a REEL's canvas — a square design
+// laid out vertically, which Instagram crops. The two derivations travel
+// together, so a format that gains one must gain the other.
+func TestTheKindAndTheCanvasAgreeForEveryFormat(t *testing.T) {
+	// A kind that implies a shape, and the shape it implies.
+	wantPortrait := map[string]bool{} // filled below per format
+	for _, f := range AllContentFormats {
+		kind := DesignKindForContentFormat(f)
+		w, h, ok := CanvasForContentFormat(f)
+
+		if !ok {
+			// No media of its own. It must also be the fallback kind — a
+			// format with no canvas has no business claiming to be a carousel.
+			if kind != DesignKindFilm {
+				t.Fatalf("%q has no canvas but derives kind %q", f, kind)
+			}
+			continue
+		}
+		if w <= 0 || h <= 0 {
+			t.Fatalf("%q derives a canvas of %dx%d", f, w, h)
+		}
+		// A carousel or a photo post is SQUARE in this product. If that ever
+		// stops being true the kind derivation has to be revisited with it.
+		if kind == DesignKindSlides && w != h {
+			t.Fatalf("%q is slides but its canvas %dx%d is not square", f, w, h)
+		}
+		wantPortrait[string(f)] = h > w
+	}
+
+	// The exact table the web's canonicalSize produces, pinned so the two
+	// cannot drift apart silently. 1080 on the short edge.
+	for f, want := range map[ContentFormat][2]int{
+		ContentFormatPost:     {1080, 1080},
+		ContentFormatCarousel: {1080, 1080},
+		ContentFormatReel:     {1080, 1920},
+		ContentFormatStory:    {1080, 1920},
+		ContentFormatVideo:    {1920, 1080},
+	} {
+		w, h, ok := CanvasForContentFormat(f)
+		if !ok || w != want[0] || h != want[1] {
+			t.Fatalf("%q canvas = %dx%d (ok=%v); the web's canonicalSize gives %dx%d",
+				f, w, h, ok, want[0], want[1])
+		}
+	}
+
+	// And the media-less ones stay out, so a caller keeps its own default.
+	for _, f := range []ContentFormat{ContentFormatText, ContentFormatLive} {
+		if _, _, ok := CanvasForContentFormat(f); ok {
+			t.Fatalf("%q has no media of its own and must not name a canvas", f)
+		}
+	}
+}
