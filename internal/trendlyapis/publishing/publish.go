@@ -634,6 +634,19 @@ func cloneResults(in []trendlymodels.ContentPublishResult) []trendlymodels.Conte
 // with ct.Destinations): destinations to run are marked "publishing", untargeted
 // ones "skipped", and — on a retry (onlySet non-empty) — destinations not being
 // re-run carry their prior result forward unchanged.
+// Why a destination was skipped. The two reasons are not interchangeable: one
+// is permanent and one is "not yet", and Retry must act on the second and never
+// on the first.
+const (
+	// PubSkipNotTargeted: the content does not target this platform at all.
+	// Retrying it would publish somewhere the user did not ask for.
+	PubSkipNotTargeted = "platform not targeted by this content"
+	// PubSkipHeldBack: the user published to some destinations and left this
+	// one out — typically because its per-platform cut had not rendered yet.
+	// It is still on the post and still meant to go out.
+	PubSkipHeldBack = "held back from an earlier publish, not posted yet"
+)
+
 func buildSeedResults(ct *trendlymodels.Content, onlySet map[string]bool) []trendlymodels.ContentPublishResult {
 	retry := len(onlySet) > 0
 	prior := map[string]trendlymodels.ContentPublishResult{}
@@ -650,12 +663,26 @@ func buildSeedResults(ct *trendlymodels.Content, onlySet map[string]bool) []tren
 		switch {
 		case len(ct.Platforms) > 0 && !platformTargeted(dest.Platform, ct.Platforms):
 			base.Status = pubStatusSkipped
-			base.Error = "platform not targeted by this content"
+			base.Error = PubSkipNotTargeted
 		case retry && !onlySet[dest.SocialAccountID]:
 			if p, ok := prior[dest.SocialAccountID]; ok {
 				base = p
 			} else {
+				// ⚠️ A REASON, not a bare "skipped".
+				//
+				// Two very different things used to share this status with
+				// nothing to tell them apart: a platform the content does not
+				// target (above, which must never be retried) and a
+				// destination simply HELD BACK from a partial publish — the
+				// user posted to the platforms whose cuts had rendered and
+				// left this one for later.
+				//
+				// Retry keys on this reason, so the second kind can still go
+				// out. Without it the account was skipped, invisible to
+				// Retry's failed-only sweep, and filtered out of the status
+				// panel — posted-to-some was a one-way door.
 				base.Status = pubStatusSkipped
+				base.Error = PubSkipHeldBack
 			}
 		default:
 			base.Status = pubStatusPublishing

@@ -109,7 +109,8 @@ func PublishNow(c *gin.Context) {
 	})
 }
 
-// RetryPublish re-publishes ONLY the destinations that failed on the last run,
+// RetryPublish re-publishes ONLY the destinations that have not gone out —
+// the ones that FAILED, and the ones HELD BACK from a partial publish —
 // leaving already-published socials untouched.
 // POST /api/v2/brands/:brandId/contents/:contentId/publish/retry
 func RetryPublish(c *gin.Context) {
@@ -125,14 +126,26 @@ func RetryPublish(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	// Failed AND held-back. A destination the user deliberately left out of a
+	// partial publish is not a failure, but it is still meant to go out — and
+	// it was invisible here, so "post to the ones that are ready" had no
+	// second half. A platform the content does not target stays out: retrying
+	// that would publish somewhere nobody asked for, which is why the two skip
+	// reasons are distinct constants rather than one bare status.
 	failed := []string{}
 	for _, r := range ct.PublishResults {
-		if r.Status == pubStatusFailed && r.SocialAccountID != "" {
+		if r.SocialAccountID == "" {
+			continue
+		}
+		switch {
+		case r.Status == pubStatusFailed:
+			failed = append(failed, r.SocialAccountID)
+		case r.Status == pubStatusSkipped && r.Error == PubSkipHeldBack:
 			failed = append(failed, r.SocialAccountID)
 		}
 	}
 	if len(failed) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "No failed destinations to retry"})
+		c.JSON(http.StatusBadRequest, gin.H{"message": "No destinations are waiting to be published"})
 		return
 	}
 

@@ -298,6 +298,38 @@ func TestASubsetCarriesTheOthersForwardRatherThanDroppingThem(t *testing.T) {
 	if yt.Status == pubStatusPublishing {
 		t.Fatalf("YouTube was not in the subset, so it must not read as publishing; got %q", yt.Status)
 	}
+	// ⚠️ And it must say WHY, or it is a one-way door: Retry sweeps on this
+	// reason, so a bare "skipped" leaves the account invisible to the only
+	// path that could still publish it.
+	if yt.Error != PubSkipHeldBack {
+		t.Fatalf("a held-back destination reads %q; Retry keys on %q", yt.Error, PubSkipHeldBack)
+	}
+}
+
+func TestTheTwoSkipReasonsAreNotInterchangeable(t *testing.T) {
+	// A platform the content does not target must NEVER be retried — doing so
+	// publishes somewhere nobody asked for. A held-back one must.
+	ct := &trendlymodels.Content{
+		Platforms: []string{"instagram"},
+		Destinations: []trendlymodels.ContentDestination{
+			{SocialAccountID: "ig-1", Platform: "instagram"},
+			{SocialAccountID: "yt-1", Platform: "youtube"},
+		},
+	}
+	got := buildSeedResults(ct, map[string]bool{"ig-1": true})
+	for _, r := range got {
+		if r.SocialAccountID == "yt-1" {
+			if r.Error != PubSkipNotTargeted {
+				t.Fatalf("an untargeted platform reads %q, want %q", r.Error, PubSkipNotTargeted)
+			}
+			if r.Error == PubSkipHeldBack {
+				t.Fatal("an untargeted platform must not look retryable")
+			}
+		}
+	}
+	if PubSkipNotTargeted == PubSkipHeldBack {
+		t.Fatal("the two reasons collapsed into one; Retry can no longer tell them apart")
+	}
 }
 
 func TestAnEmptySubsetIsEveryDestination(t *testing.T) {
