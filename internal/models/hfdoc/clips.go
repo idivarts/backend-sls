@@ -40,6 +40,13 @@ func Scenes(p *hfproject.Project) []trendlymodels.DesignScene {
 			DurationMs: s.DurationMs,
 			TrackIndex: s.TrackIndex,
 			TrackKind:  s.TrackKind,
+			// How this scene exports on a carousel. Carried verbatim,
+			// including the empty string: "" means the film did not say, and
+			// only a SLIDES design turns that into "still" (see
+			// trendlymodels.NormalizeSlideKind). Defaulting it here would
+			// write "every scene of this film is a still slide" onto every
+			// film in the collection.
+			Slide: s.Slide,
 		})
 	}
 	return out

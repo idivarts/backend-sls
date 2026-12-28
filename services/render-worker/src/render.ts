@@ -37,6 +37,7 @@ import {
     setDesignV3PreviewProgress,
     setDesignV3Progress,
     setDesignV3Result,
+    setDesignV3Exports,
     getRevision,
     recordFrameAsset,
     setIngest,
@@ -44,6 +45,8 @@ import {
 import { renderFailed, renderSucceeded } from "./metrics";
 import { makeThumbnail } from "./thumbnail";
 import { previewDesignV3, renderDesignV3 } from "./design-v3";
+import { exportDesignV3, posterExportUrl, primaryExportUrl } from "./design-exports";
+import { normalizeDesignKind } from "./exports-plan";
 import { describeFinding, surfacedWarnings } from "./hyperframes";
 import type { RenderJob, RenderTarget } from "./types";
 import { compositionFromDesign, measureComposition } from "../../../shared-libs/design/composition-runtime";
@@ -266,53 +269,111 @@ async function runHyperframesDesignJob(job: RenderJob): Promise<void> {
 
         await markDesignV3Started(job.brandId, designId, job.jobId);
 
-        const result = await withJobTimeout(
-            renderDesignV3(
-                {
-                    brandId: job.brandId,
-                    designId,
-                    projectPrefix: design.projectPrefix,
-                    quality: job.quality,
-                    force: job.force,
-                    creditCeiling: job.creditCeiling,
-                },
-                {
-                    onProgress: (f) => setDesignV3Progress(job.brandId, designId, f),
-                    // Written before the throw so the user sees the design's
-                    // actual problem rather than a generic render failure.
-                    onCheckFailed: async (problem) => {
-                        reasonWritten = true;
-                        await markDesignV3Failed(job.brandId, designId, problem);
-                    },
-                }
-            ),
-            designId
-        );
-
-        // Before the result, so the film never appears finished with its
-        // notes still missing. `renderUrl` is what the app reads as "there is
-        // a film to look at", and the moment it lands the user is looking.
-        await setDesignV3CheckWarnings(
-            job.brandId,
+        const hooks = {
+            onProgress: (f: number) => setDesignV3Progress(job.brandId, designId, f),
+            // Written before the throw so the user sees the design's
+            // actual problem rather than a generic render failure.
+            onCheckFailed: async (problem: string) => {
+                reasonWritten = true;
+                await markDesignV3Failed(job.brandId, designId, problem);
+            },
+        };
+        const base = {
+            brandId: job.brandId,
             designId,
-            design.projectPrefix,
-            surfacedWarnings(result.warnings)
-        );
+            projectPrefix: design.projectPrefix,
+            quality: job.quality,
+            force: job.force,
+            creditCeiling: job.creditCeiling,
+        };
 
-        // The content id comes off the DESIGN, never off the job: a job is a
-        // request to render, and the link between a design and a post can
-        // change between queuing one and running it.
-        await setDesignV3Result(job.brandId, designId, result.url, undefined, design.contentId);
-        // Same namespace and dimensions as every other render, so the cost
-        // meter and the failure alarm cover v3 without a second dashboard.
-        renderSucceeded({
-            docType: "hfdesign",
-            durationMs: Date.now() - startedAt,
-            revisionId: designId,
-            outputs: 1,
-            bytes: result.bytes,
-        });
-        for (const warning of result.warnings) {
+        // ── A design is no longer always a film ─────────────────────────
+        //
+        // The kind comes off the DESIGN, never off the job, for the same
+        // reason the content id does: a job is a request to export, and what
+        // the design IS can change between queuing one and running it.
+        //
+        // ⚠️ Anything that is not "still" or "slides" is a film, including an
+        // absent kind — every design made before the field existed — and
+        // including a value this build does not recognise. That fallback is
+        // what keeps a client ahead of this worker from turning somebody's
+        // film into a failed export.
+        const kind = normalizeDesignKind(design.kind);
+        let bytes = 0;
+        let warnings: string[] = [];
+
+        if (kind === "film") {
+            const result = await withJobTimeout(renderDesignV3(base, hooks), designId);
+            warnings = result.warnings;
+            bytes = result.bytes;
+
+            // Before the result, so the film never appears finished with its
+            // notes still missing. `renderUrl` is what the app reads as "there
+            // is a film to look at", and the moment it lands the user is
+            // looking.
+            await setDesignV3CheckWarnings(
+                job.brandId,
+                designId,
+                design.projectPrefix,
+                surfacedWarnings(warnings)
+            );
+            await setDesignV3Result(job.brandId, designId, result.url, undefined, design.contentId);
+            renderSucceeded({
+                docType: "hfdesign",
+                durationMs: Date.now() - startedAt,
+                revisionId: designId,
+                outputs: 1,
+                bytes,
+            });
+        } else {
+            const result = await withJobTimeout(
+                exportDesignV3(
+                    { ...base, kind, scenes: design.scenes, durationMs: design.durationMs },
+                    hooks
+                ),
+                designId
+            );
+            warnings = result.warnings;
+            bytes = result.bytes;
+            if (result.dropped.length > 0) {
+                // Named rather than counted, and surfaced with the gate's own
+                // warnings so the user reads it in the app rather than in
+                // CloudWatch. Instagram takes ten children and ignores the
+                // rest in silence, so a user whose eleventh slide never
+                // publishes would otherwise have nothing to go on.
+                warnings = [
+                    ...warnings,
+                    `Only the first 10 slides are exported; ${result.dropped.join(", ")} were left out.`,
+                ];
+            }
+            await setDesignV3CheckWarnings(
+                job.brandId,
+                designId,
+                design.projectPrefix,
+                surfacedWarnings(warnings)
+            );
+            await setDesignV3Exports(job.brandId, designId, result.exports, {
+                contentId: design.contentId,
+                primaryUrl: primaryExportUrl(result.exports),
+                posterUrl: posterExportUrl(result.exports),
+                durationMs: design.durationMs,
+                width: design.format?.width,
+                height: design.format?.height,
+            });
+            renderSucceeded({
+                docType: "hfdesign",
+                durationMs: Date.now() - startedAt,
+                revisionId: designId,
+                // The real file count, so a ten-slide carousel is not metered
+                // as one render — the cost dashboard reads this.
+                outputs: result.exports.length,
+                bytes,
+            });
+            console.log(
+                `[render] hfdesign ${designId} exported ${result.exports.length} file(s) as a ${kind}`
+            );
+        }
+        for (const warning of warnings) {
             console.log(`[render] hfdesign ${designId} warning: ${warning}`);
         }
         console.log(`[render] hfdesign ${designId} done in ${Date.now() - startedAt}ms`);

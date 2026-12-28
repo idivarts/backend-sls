@@ -253,18 +253,80 @@ export interface DesignV3ForRender {
     format?: { width?: number; height?: number; fps?: number };
     /** The post this design is linked to, when it is linked to one. */
     contentId?: string;
+    /**
+     * What this design IS: "film", "still" or "slides".
+     *
+     * ⚠️ READ RAW AND NORMALISED BY THE CALLER (normalizeDesignKind). Absent is
+     * every design made before the field existed, and all of those are films —
+     * defaulting here would hide a value this build does not recognise behind
+     * the same answer as an absent one.
+     */
+    kind?: string;
+    /**
+     * The top-level scenes, which on a slides design ARE the slides. Each
+     * carries its `slide` kind, read from data-slide at authoring time.
+     *
+     * Read off the document rather than re-parsed from the project because the
+     * wallet charges from the document, minutes before this worker opens
+     * anything — see exports_still.go.
+     */
+    scenes: DesignV3Scene[];
+    /** The root composition's length. A still's snapshot instant comes off it. */
+    durationMs: number;
+}
+
+/** One top-level scene, as the design document carries it. */
+export interface DesignV3Scene {
+    id: string;
+    startMs: number;
+    durationMs: number;
+    /** data-slide: "still" | "motion". Absent means still on a carousel. */
+    slide?: string;
+}
+
+/**
+ * The scenes array, coerced field by field.
+ *
+ * ⚠️ Every field is read through Number()/String() rather than cast, because
+ * this is a Firestore document and the interface over it is a claim, not a
+ * check. A `startMs` that arrives as a string sorts lexicographically — slide
+ * 10 before slide 2 — and publishes the carousel in the wrong order, which is
+ * invisible until somebody looks at the post.
+ */
+function readScenes(raw: unknown): DesignV3Scene[] {
+    if (!Array.isArray(raw)) return [];
+    const out: DesignV3Scene[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const s = item as Record<string, unknown>;
+        const id = typeof s.id === "string" ? s.id : "";
+        if (!id) continue;
+        const startMs = Number(s.startMs);
+        const durationMs = Number(s.durationMs);
+        out.push({
+            id,
+            startMs: Number.isFinite(startMs) ? startMs : 0,
+            durationMs: Number.isFinite(durationMs) ? durationMs : 0,
+            ...(typeof s.slide === "string" && s.slide ? { slide: s.slide } : {}),
+        });
+    }
+    return out;
 }
 
 export async function getDesignV3(brandId: string, designId: string): Promise<DesignV3ForRender | null> {
     const snap = await designRef(brandId, designId).get();
     if (!snap.exists) return null;
     const d = snap.data() ?? {};
+    const durationMs = Number(d.durationMs);
     return {
         projectPrefix: typeof d.projectPrefix === "string" ? d.projectPrefix : "",
         renderStatus: typeof d.renderStatus === "string" ? d.renderStatus : undefined,
         renderUrl: typeof d.renderUrl === "string" ? d.renderUrl : undefined,
         format: typeof d.format === "object" && d.format ? d.format : undefined,
         contentId: typeof d.contentId === "string" ? d.contentId : undefined,
+        kind: typeof d.kind === "string" ? d.kind : undefined,
+        scenes: readScenes(d.scenes),
+        durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
     };
 }
 
@@ -384,6 +446,151 @@ export async function setDesignV3Result(
             ],
             designV3Ref: { designId, renderUrl: url, renderedAt: Date.now() },
             updatedAt: Date.now(),
+        },
+        { merge: true }
+    );
+}
+
+/**
+ * What an export puts on the design and on its post.
+ *
+ * The Node mirror of Go's `DesignExport` (design_shape.go). Field names are
+ * the Go struct tags verbatim — change one, change both, as the header of this
+ * file says.
+ */
+export interface DesignExportDoc {
+    index: number;
+    cutKey?: string;
+    type: "image" | "video";
+    url: string;
+    posterUrl?: string;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    sceneId?: string;
+    bytes?: number;
+    createdAt?: number;
+}
+
+/**
+ * One attachment as the post holds it.
+ *
+ * ⚠️ MAPS, AND ONLY THE KEYS THAT HAVE A VALUE. The Go side writes maps rather
+ * than its ContentAttachment struct for exactly this reason: that struct's url
+ * fields carry no `omitempty`, so writing it stamps `imageUrl: ""` onto every
+ * video and `playUrl: ""` onto every photograph — and an empty-string URL is
+ * not an absent URL to the app, which draws a broken thumbnail from one.
+ *
+ * ⚠️ The field a URL goes in depends on the TYPE: an image is `imageUrl`, a
+ * video is `playUrl`, and the publish pipeline reads exactly one of them per
+ * type (imageURLs / firstVideoURL in publishing/publish.go). Writing a video's
+ * URL into imageUrl produces a post that publishes nothing and says nothing
+ * about why.
+ */
+export function attachmentDoc(e: DesignExportDoc): Record<string, unknown> {
+    const doc: Record<string, unknown> = { type: e.type };
+    if (e.type === "video") {
+        doc.playUrl = e.url;
+        // A video's poster is its image side. The app's strips draw one; the
+        // Instagram carousel child for a video needs none.
+        if (e.posterUrl) doc.thumbUrl = e.posterUrl;
+    } else {
+        doc.imageUrl = e.url;
+    }
+    return doc;
+}
+
+/** The attachments array in publish order. Index is the order, not arrival. */
+export function attachmentDocs(exports: DesignExportDoc[]): Record<string, unknown>[] {
+    return [...exports].sort((a, b) => a.index - b.index).map(attachmentDoc);
+}
+
+/**
+ * Record a multi-file export: the design's `exports`, and the post's whole
+ * ordered `attachments` array.
+ *
+ * ── Why this is a separate function from setDesignV3Result ─────────────────
+ * setDesignV3Result writes ONE video attachment, always — which is correct and
+ * must stay correct for every film in the product. A still writes one image,
+ * and a carousel writes up to ten entries whose order is the thing the user
+ * sees. Branching inside that function would put a conditional on the path
+ * every existing design takes; this is the path only a design that could not
+ * export before ever reaches.
+ *
+ * ⚠️ `exports` REPLACES the array rather than appending to it. One export run
+ * produces the complete list for the master cut, and a re-export that produced
+ * FEWER slides than the last one would otherwise leave slide 6 of the previous
+ * run behind — publishing a slide the design no longer has. This mirrors Go's
+ * ReplaceDesignExportsForCut, not UpsertDesignExport.
+ *
+ * ⚠️ Only the MASTER cut is written here, and `cutKey` is therefore absent.
+ * The cloud render path renders index.html; per-platform cuts are the desktop
+ * sweep's and studio-render/done's business, and a cutKey stamped from here
+ * would make those files invisible to ExportsForCut.
+ */
+export async function setDesignV3Exports(
+    brandId: string,
+    designId: string,
+    exports: DesignExportDoc[],
+    opts: {
+        contentId?: string;
+        /** `renderUrl`: the one file that stands for this design's output. */
+        primaryUrl: string;
+        posterUrl?: string;
+        durationMs?: number;
+        width?: number;
+        height?: number;
+    }
+): Promise<void> {
+    if (exports.length === 0) {
+        // Refused rather than written. An empty array would clear a post's
+        // media, and no export has ever meant "take the media off this post".
+        throw new Error("setDesignV3Exports: no exports — an export never means \"clear this post's media\"");
+    }
+    const now = Date.now();
+    const ordered = [...exports]
+        .sort((a, b) => a.index - b.index)
+        .map((e) => ({ ...e, createdAt: e.createdAt ?? now }));
+
+    // Design first, content second — the order setDesignV3Result uses and for
+    // its reason: a crash between the two leaves files marked exported but
+    // unattached, which is visible and retryable, rather than a post carrying
+    // media nothing points at.
+    await designRef(brandId, designId).set(
+        {
+            renderStatus: RenderStatus.Done,
+            renderProgress: 1,
+            exports: ordered,
+            renderUrl: opts.primaryUrl,
+            ...(opts.posterUrl ? { posterUrl: opts.posterUrl } : {}),
+            renderedAt: now,
+            renderError: FieldValue.delete(),
+            updatedAt: now,
+        },
+        { merge: true }
+    );
+
+    if (!opts.contentId) return;
+
+    // ⚠️ designV3Ref is written as a NESTED MAP under `{merge: true}`, which
+    // Firestore merges key by key — it does NOT replace the map. That matters:
+    // previewUrl/width/height on this key belong to the OTHER writer
+    // (MirrorDesignToContent on the Go side), and replacing the map would clear
+    // the player of a design whose film is still editable. The Go side spells
+    // the same rule as dotted update paths because it uses Update, not Set.
+    await contentRef(brandId, opts.contentId).set(
+        {
+            attachments: attachmentDocs(ordered),
+            designV3Ref: {
+                designId,
+                renderUrl: opts.primaryUrl,
+                renderedAt: now,
+                // Zero is "the renderer did not say", not a measurement, so an
+                // unmeasured export leaves the mirror's value alone.
+                ...(opts.durationMs && opts.durationMs > 0 ? { durationMs: opts.durationMs } : {}),
+                ...(opts.width && opts.height ? { width: opts.width, height: opts.height } : {}),
+            },
+            updatedAt: now,
         },
         { merge: true }
     );
