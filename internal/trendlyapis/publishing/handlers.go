@@ -64,16 +64,49 @@ func PublishNow(c *gin.Context) {
 		return
 	}
 
+	// ── Publishing SOME of the destinations ──────────────────────────────
+	//
+	// A post can be ready on Instagram and not on YouTube — one platform's cut
+	// has rendered and another's has not — and the brief is explicit that such
+	// a post "can go out to the ready ones and says plainly what the rest are
+	// waiting on".
+	//
+	// It could not. This handler bound no body at all, so the app's "post to
+	// the ones that are ready" had nowhere to send the subset; the only way it
+	// could narrow a publish was to narrow the POST ITSELF, which is a
+	// persisted field — the blocked accounts came off the post for good, and
+	// when their cut finally rendered there was no destination left to publish
+	// to. The machinery was already here: Retry has passed a subset through
+	// SeedPublishing and OnlyDestinations since it was written.
+	//
+	// Unvalidated on purpose, because it cannot do harm: buildSeedResults
+	// iterates the CONTENT's destinations and `onlySet` only selects among
+	// them, so an id that is not on this post has no effect rather than
+	// publishing somewhere new. An empty list is "everything", which is what
+	// an app that knows nothing about this still sends.
+	var req struct {
+		OnlyDestinations []string `json:"onlyDestinations"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
 	// Reflect the in-flight state the instant we return, before the worker starts.
-	if err := SeedPublishing(brandID, contentID); err != nil {
+	if err := SeedPublishing(brandID, contentID, req.OnlyDestinations...); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "message": "Nothing to publish"})
 		return
 	}
-	if err := enqueuePublish(ScheduleMessage{BrandID: brandID, ContentID: contentID, Action: "PUBLISH"}); err != nil {
+	if err := enqueuePublish(ScheduleMessage{
+		BrandID:          brandID,
+		ContentID:        contentID,
+		Action:           "PUBLISH",
+		OnlyDestinations: req.OnlyDestinations,
+	}); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error(), "message": "Could not start publishing"})
 		return
 	}
-	c.JSON(http.StatusAccepted, gin.H{"message": "Publishing"})
+	c.JSON(http.StatusAccepted, gin.H{
+		"message":      "Publishing",
+		"destinations": req.OnlyDestinations,
+	})
 }
 
 // RetryPublish re-publishes ONLY the destinations that failed on the last run,
