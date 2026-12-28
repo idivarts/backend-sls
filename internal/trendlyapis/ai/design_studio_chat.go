@@ -618,6 +618,11 @@ func renderStudioBrief(d *trendlymodels.Design, brandID, designID string) string
 	sb.WriteString(voiceGuidance)
 
 	sb.WriteString("\n" + slimContentBlock(brandID, d.ContentID))
+	// Where the film is GOING: the cuts it holds, the geometry each targeted
+	// surface holds a film to, and that surface's craft playbook. The content
+	// chat has had the playbooks all along; this chat, the one working on the
+	// actual film, got none of them. See design_cut_context.go.
+	sb.WriteString(designCutContextBlock(brandID, d))
 	return sb.String()
 }
 
