@@ -381,8 +381,20 @@ func RenderDesign(c *gin.Context) {
 	// Already running: answer with the job rather than starting a second one.
 	// Two renders of the same design race to write the same url, and the
 	// loser is charged for output nobody sees.
-	if !req.Force && (d.RenderStatus == trendlymodels.DesignRenderQueued ||
-		d.RenderStatus == trendlymodels.DesignRenderRendering) {
+	// ⚠️ `force` does NOT buy a second concurrent render, and since a
+	// zero-priced export skips the wallet gate this is the only brake left on
+	// one. An org with a drained wallet and an all-still carousel (price 0)
+	// could otherwise POST {"force":true} in a loop and queue unbounded export
+	// tasks — browser launch, project load, media resolution, snapshot and
+	// upload each time — with no price, no gate and no refusal. PreviewDesign,
+	// the precedent for "free because it is a screenshot", has an in-flight
+	// check with no force escape; this matches it.
+	//
+	// Force still does what it is for: re-rendering a design that is DONE, and
+	// charging again for it.
+	inFlight := d.RenderStatus == trendlymodels.DesignRenderQueued ||
+		d.RenderStatus == trendlymodels.DesignRenderRendering
+	if inFlight && (!req.Force || tokensWouldBeFree(d)) {
 		c.JSON(http.StatusOK, gin.H{
 			"status":  d.RenderStatus,
 			"message": "This is already rendering.",
@@ -397,7 +409,21 @@ func RenderDesign(c *gin.Context) {
 		return
 	}
 
-	tokens := trendlymodels.DesignV3RenderTokenCost(d.DurationMs)
+	// ── What this export will cost, from what it will PRODUCE ────────────
+	//
+	// Not from the design's duration. A design is no longer always a film: a
+	// still is one browser screenshot with no encode, and a carousel is up to
+	// ten artifacts of which only the motion slides are encoded at all. Priced
+	// on duration alone a photograph cost what a ten-second reel costs — the
+	// cheapest thing the renderer does, billed as the most expensive.
+	//
+	// The plan is the authority on what comes out (exports_still.go), and it is
+	// readable from the document, which is what lets the charge happen BEFORE
+	// the queue. Capped first, so an eleventh slide — which Instagram would
+	// drop in silence anyway — is neither rendered nor charged for.
+	plan, _ := CappedPlan(PlanExports(d.Kind, d.Scenes, d.DurationMs))
+	billableMs := ExportBillableMs(plan)
+	tokens := ExportTokenCost(plan)
 	orgID, _ := trendlymodels.OrgIDForBrand(brandID)
 
 	// ── Repay the last failure BEFORE charging for this attempt ───────────
@@ -439,7 +465,15 @@ func RenderDesign(c *gin.Context) {
 
 	// Gated on the wallet before any work is queued. Refusing here is honest,
 	// and the app can say what it would have cost.
-	if trendlymodels.TokensExhausted(orgID) {
+	//
+	// ⚠️ ONLY WHEN THERE IS SOMETHING TO CHARGE. An export that costs nothing
+	// — a photograph, a carousel of photographs — must not be refused for an
+	// empty wallet: refusing what you have decided not to charge for is
+	// charging for it by another name, and the user would be told to top up to
+	// take a screenshot. The frontend has to agree (see design-status.ts
+	// resolveDesignGate, which blocks pre-emptively on an exhausted wallet);
+	// a 200 here with a lock on the button is the worse half of both.
+	if tokens > 0 && trendlymodels.TokensExhausted(orgID) {
 		c.JSON(http.StatusPaymentRequired, gin.H{
 			"error":   "upgrade_required",
 			"reason":  "tokens_exhausted",
@@ -454,10 +488,13 @@ func RenderDesign(c *gin.Context) {
 			charged = true
 			// Recorded on the design, because this is the only thing that
 			// will still know the amount when the worker fails in a few
-			// minutes' time. Best-effort: a render is not worth refusing
-			// over the bookkeeping, but a failure here means a later worker
-			// failure goes unrefunded, so it is logged.
-			if serr := trendlymodels.SetDesignChargedTokens(ctx, brandID, designID, int64(tokens)); serr != nil {
+			// minutes' time. The billable film goes with it: a PARTIAL
+			// failure has to give back the share belonging to the slides that
+			// never rendered, and a token total alone cannot be apportioned.
+			// Best-effort: a render is not worth refusing over the
+			// bookkeeping, but a failure here means a later worker failure
+			// goes unrefunded, so it is logged.
+			if serr := trendlymodels.SetDesignCharge(ctx, brandID, designID, tokens, billableMs); serr != nil {
 				log.Printf("design %s/%s: could not record the %d-token charge: %v", brandID, designID, tokens, serr)
 				mysentry.Capture(serr, map[string]string{"op": "design.render.recordCharge", "brandId": brandID, "designId": designID})
 			}
@@ -479,7 +516,7 @@ func RenderDesign(c *gin.Context) {
 		// repaid here AND claimed again by the next retry — paying the user
 		// twice for one failed render, which is the mirror of the bug this
 		// whole change exists to fix.
-		if cerr := trendlymodels.SetDesignChargedTokens(ctx, brandID, designID, 0); cerr != nil {
+		if cerr := trendlymodels.ClearDesignCharge(ctx, brandID, designID); cerr != nil {
 			log.Printf("design %s/%s: refunded in-request but could not clear the debt: %v", brandID, designID, cerr)
 		}
 	}
@@ -703,4 +740,16 @@ func ScoreDesign(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"score": score})
+}
+
+// tokensWouldBeFree says whether this design's export is charged nothing, so
+// the in-flight refusal can stay unconditional for the exports that have no
+// price to deter a loop.
+//
+// Computed from the plan rather than the kind, because "free" is a property of
+// what comes out: a carousel of photographs is free and a carousel with one
+// motion slide is not.
+func tokensWouldBeFree(d *trendlymodels.Design) bool {
+	plan, _ := CappedPlan(PlanExports(d.Kind, d.Scenes, d.DurationMs))
+	return ExportTokenCost(plan) == 0
 }

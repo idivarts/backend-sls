@@ -135,6 +135,14 @@ func RegisterRoutes(engine *gin.Engine) {
 	// carousel finished on slide 1, while slides 2-6 are still uploading.
 	g.POST(base+"/:designId/studio-render/complete", StudioExportComplete)
 
+	// An export that finished SHORT of its plan: it lands what landed, says
+	// which slides did not, and gives back the part of the charge that
+	// belongs to film nobody ever encoded. Separate from /complete because
+	// the two assert opposite things — /complete makes the publish gate
+	// green, and this one must never do that: publishing three slides of a
+	// six-slide carousel is the exact failure /complete exists to prevent.
+	g.POST(base+"/:designId/studio-render/partial", StudioExportPartial)
+
 	// The film as words. A GET because reading a script changes nothing;
 	// editing a line goes back through /element, so there is one write
 	// path rather than two.

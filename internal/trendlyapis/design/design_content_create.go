@@ -146,7 +146,15 @@ func CreateContentForDesign(c *gin.Context) {
 		// The MASTER cut only. A per-platform cut's files belong on that
 		// platform's variation — see RouteExportsForCut — and this endpoint
 		// makes the generic post, not the overrides.
-		if exports := d.ExportsForCut(""); len(exports) > 0 {
+		// ⚠️ Not a FAILED export's leavings. Same reasoning as
+		// seedExportsFromDesign, and both are needed: that one seeds inside
+		// the create transaction, this one attaches after it, and either on
+		// its own leaves half a carousel reachable.
+		exports := d.ExportsForCut("")
+		if d.RenderStatus == trendlymodels.DesignRenderFailed {
+			exports = nil
+		}
+		if len(exports) > 0 {
 			attachedRender = true
 			if aerr := trendlymodels.AttachExportsToContent(ctx, brandID, contentID, designID, exports,
 				trendlymodels.DesignContentMirror{

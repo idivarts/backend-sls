@@ -151,56 +151,9 @@ func StudioExportComplete(c *gin.Context) {
 		return
 	}
 
-	exports := make([]trendlymodels.DesignExport, 0, len(req.Files))
-	for _, f := range req.Files {
-		key := strings.TrimSpace(f.Key)
-		if !ownsStudioRenderKey(brandID, designID, key) {
-			// Same guard and same wording as studio-render/done: the key is
-			// echoed back by the client, and without this check a caller could
-			// name any object in the bucket and have the backend publish it as
-			// this post's media.
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "that is not this design's render",
-				"index": f.Index,
-			})
-			return
-		}
-		// Measured, not believed — a client that signed an upload and then
-		// crashed mid-PUT would otherwise have the post claim media at a URL
-		// that 404s, which reads as a broken player rather than a failed
-		// upload. Checked for EVERY file before ANY of them is written, so a
-		// half-uploaded carousel does not half-land.
-		size, found, serr := mediastore.Stat(ctx, mediastore.TargetAttachment, key)
-		if serr != nil {
-			log.Printf("studio export complete %s/%s: checking %s: %v", brandID, designID, key, serr)
-			c.JSON(http.StatusBadGateway, gin.H{"error": "could not check the upload"})
-			return
-		}
-		if !found || size <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "that file has not finished uploading",
-				"index": f.Index,
-			})
-			return
-		}
-		url, uerr := mediastore.PublicURL(mediastore.TargetAttachment, key)
-		if uerr != nil {
-			log.Printf("studio export complete %s/%s: public url for %s: %v", brandID, designID, key, uerr)
-			c.JSON(http.StatusBadGateway, gin.H{"error": "could not publish the export"})
-			return
-		}
-		exports = append(exports, trendlymodels.DesignExport{
-			Index:      f.Index,
-			CutKey:     req.Cut,
-			Type:       trendlymodels.NormalizeExportType(f.Type),
-			URL:        url,
-			PosterURL:  studioRenderPosterURL(ctx, brandID, designID, f.PosterKey),
-			Width:      f.Width,
-			Height:     f.Height,
-			DurationMs: f.DurationMs,
-			SceneID:    f.SceneID,
-			Bytes:      size,
-		})
+	exports, ok := resolveExportFiles(c, brandID, designID, req.Cut, req.Files, "studio export complete")
+	if !ok {
+		return
 	}
 
 	// ⚠️ REPLACE, not upsert-each. A re-export that produced fewer slides than
@@ -264,6 +217,79 @@ func StudioExportComplete(c *gin.Context) {
 		"renderUrl":         primary.URL,
 		"attachedToContent": attached,
 	})
+}
+
+// resolveExportFiles turns the files a client says it uploaded into the
+// entries this design will store, or answers the request and returns false.
+//
+// Shared by the complete and the partial hand-in because the checks are the
+// same checks and the one that matters is a security check: the key is echoed
+// back by the client, so without ownsStudioRenderKey a caller could name any
+// object in the bucket and have the backend publish it as this post's media.
+// Two copies of that guard is one copy too many.
+//
+// ⚠️ EVERY file is checked before ANY entry is returned. A half-uploaded
+// carousel must not half-land: the caller writes the whole list in one
+// transaction, and a list assembled past a missing object would record an
+// export whose URL 404s — which reads to the user as a broken player rather
+// than a failed upload.
+func resolveExportFiles(
+	c *gin.Context,
+	brandID, designID, cut string,
+	files []studioExportFile,
+	logTag string,
+) ([]trendlymodels.DesignExport, bool) {
+	ctx := c.Request.Context()
+	exports := make([]trendlymodels.DesignExport, 0, len(files))
+	for _, f := range files {
+		key := strings.TrimSpace(f.Key)
+		if !ownsStudioRenderKey(brandID, designID, key) {
+			// Same wording as studio-render/done: a caller probing for other
+			// designs' keys learns nothing from this either way, and the
+			// honest reading for the one legitimate caller — a desktop that
+			// mixed up two designs — is that the key does not belong here.
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "that is not this design's render",
+				"index": f.Index,
+			})
+			return nil, false
+		}
+		// Measured, not believed — a client that signed an upload and then
+		// crashed mid-PUT would otherwise have the post claim media at a URL
+		// that 404s.
+		size, found, serr := mediastore.Stat(ctx, mediastore.TargetAttachment, key)
+		if serr != nil {
+			log.Printf("%s %s/%s: checking %s: %v", logTag, brandID, designID, key, serr)
+			c.JSON(http.StatusBadGateway, gin.H{"error": "could not check the upload"})
+			return nil, false
+		}
+		if !found || size <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "that file has not finished uploading",
+				"index": f.Index,
+			})
+			return nil, false
+		}
+		url, uerr := mediastore.PublicURL(mediastore.TargetAttachment, key)
+		if uerr != nil {
+			log.Printf("%s %s/%s: public url for %s: %v", logTag, brandID, designID, key, uerr)
+			c.JSON(http.StatusBadGateway, gin.H{"error": "could not publish the export"})
+			return nil, false
+		}
+		exports = append(exports, trendlymodels.DesignExport{
+			Index:      f.Index,
+			CutKey:     cut,
+			Type:       trendlymodels.NormalizeExportType(f.Type),
+			URL:        url,
+			PosterURL:  studioRenderPosterURL(ctx, brandID, designID, f.PosterKey),
+			Width:      f.Width,
+			Height:     f.Height,
+			DurationMs: f.DurationMs,
+			SceneID:    f.SceneID,
+			Bytes:      size,
+		})
+	}
+	return exports, true
 }
 
 // duplicateExportIndex finds the first (cut, index) pair claimed twice.

@@ -138,7 +138,14 @@ type authorDraft struct {
 	files     int
 	// paths are the project's own file paths, needed to tell an assets/ ref
 	// the project supplies itself from one only the brand kit could supply.
-	paths      []string
+	paths []string
+	// scenes and clips are what the parser made of this draft — the same two
+	// lists that went onto the design document. A carousel's slides ARE its
+	// top-level scenes, and whether a thing crosses a slide boundary is a
+	// question about the clips, so both travel with the draft rather than
+	// being re-derived from indexHTML. See author_kinds.go.
+	scenes     []trendlymodels.DesignScene
+	clips      []trendlymodels.DesignClip
 	durationMs int
 }
 
@@ -519,6 +526,12 @@ func (a *authorRun) verdict(ctx context.Context, d *authorDraft) gateVerdict {
 	if miss := mismatchedMediaKind(d.indexHTML); miss != "" {
 		ours = append(ours, miss)
 	}
+	// ── What a carousel is wrong about and a film is not ─────────────────
+	// Invisible to the gate by construction: `check` sees ONE timeline and
+	// cannot know it is about to be cut into cards, so a score across the
+	// whole thing and a tween spanning two scenes are perfectly good films to
+	// it. Empty for a film, so this changes nothing on the path that works.
+	ours = append(ours, slideShapeFindings(a.kind(), d.scenes, d.clips, d.durationMs)...)
 	if len(ours) > 0 {
 		// Named, because "the gate refused the draft" reads identically
 		// whether Hyperframes measured something or we did, and the two are
@@ -575,14 +588,32 @@ func (a *authorRun) verdict(ctx context.Context, d *authorDraft) gateVerdict {
 // worse the film, the likelier its report is dropped and the draft waved
 // through unexamined. The CLI's own default is 80 findings; twenty is more
 // than any repair can use and keeps a bad film's report inside the cap.
+//
+// ⚠️ And --at, for a still or a carousel only. The gate's own grid is nine
+// midpoints spread across the duration, which on a six-slide carousel need not
+// land on ANY of the six frames that get published — so the one frame a slide
+// is judged on would be the only one nothing measured. See checkArgsForKind.
 func (a *authorRun) check(ctx context.Context, d *authorDraft) (gateVerdict, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, gateWait)
 	defer cancel()
-	res, err := hfverbsRun(checkCtx, a.designID, d.prefix, "check", []string{"--json", "--max-issues", "20"})
+	kind := a.kind()
+	args := checkArgsForKind(kind, d.scenes, d.durationMs)
+	res, err := hfverbsRun(checkCtx, a.designID, d.prefix, "check", args)
 	if err != nil {
 		return gateVerdict{}, err
 	}
-	return digestCheck(res), nil
+	v := digestCheck(res)
+	// ⚠️ A warning that is not a warning. The CLI calls a contrast failure an
+	// error only when it saw it twice, and a published card is sampled ONCE by
+	// construction — so on a carousel the one measurement that matters comes
+	// back below the bar digestCheck reads. Measured, with the numbers, in
+	// frozenLegibilityFindings. Nothing is added for a film, which has no
+	// frozen frames.
+	if promoted := frozenLegibilityFindings(res, frozenFrames(kind, d.scenes, d.durationMs)); len(promoted) > 0 {
+		v.problems = append(v.problems, promoted...)
+		v.ok = len(v.problems) == 0
+	}
+	return v, nil
 }
 
 // gateVerdict is what `check` said about a draft whose media is not fetched

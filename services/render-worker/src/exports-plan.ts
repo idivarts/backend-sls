@@ -259,3 +259,65 @@ export function matchFramesToTimes(
     }
     return { matched, missing };
 }
+
+/**
+ * The instant per exported file that `check` should look at, in MILLISECONDS
+ * and in timeline order.
+ *
+ * ⚠️ Derived from `planExports` rather than recomputed, so the frame the gate
+ * measures is by construction the frame the exporter takes. Two copies of
+ * "50 ms before the end of the scene" would be two chances to disagree, and the
+ * disagreement would be invisible — a gate that passes a frame nobody
+ * publishes.
+ *
+ *   - a still item is a single instant: the one that becomes the PNG;
+ *   - a motion item is a RANGE, and the gate gets its midpoint. One sample, not
+ *     a grid, but without it a motion slide would be the only part of the
+ *     carousel NOTHING looked at — `--at` REPLACES the default grid rather than
+ *     adding to it.
+ *
+ * Capped first: a slide past the ten-child cap is never exported and never
+ * published, so spending browser time on its frame spends it on nothing.
+ *
+ * Empty for a film, which is what keeps the single-film gate byte-identical.
+ *
+ * This is the TypeScript half of Go's `plannedFrames` (author_kinds.go). The
+ * two must not drift: the Go copy drives the authoring loop's repair, this one
+ * drives the verdict the user is shown, and a carousel where those disagree is
+ * one the app calls fine and the author keeps rewriting.
+ */
+export function gateInstantsMs(
+    kind: string,
+    scenes: PlanScene[],
+    durationMs: number
+): number[] {
+    const { kept } = cappedPlan(planExports(kind, scenes, durationMs));
+    if (normalizeDesignKind(kind) === "film") return [];
+    const out: number[] = [];
+    for (const p of kept) {
+        let at = p.startMs;
+        if (p.endMs > p.startMs) at = p.startMs + Math.floor((p.endMs - p.startMs) / 2);
+        // ⚠️ Clamped UNDER the duration, not merely inside it. The CLI drops an
+        // --at past the composition's own duration, and if every time is
+        // dropped it throws "no layout samples run" instead of checking the
+        // project — turning a disagreement between our parse and the
+        // renderer's into a draft nothing examined.
+        if (durationMs > 0 && at >= durationMs) at = durationMs - 1;
+        if (at < 0) at = 0;
+        out.push(at);
+    }
+    return out;
+}
+
+/**
+ * Milliseconds as the CLI's seconds.
+ *
+ * ⚠️ SECONDS. `data-start`, `data-duration`, `--start`, `--end`, `--at`: every
+ * time the Hyperframes CLI takes is in seconds, while every time on our side of
+ * the line is in milliseconds. Read as milliseconds, 3950 asks for an instant
+ * an hour into a four-second project — which the CLI silently drops as out of
+ * range, leaving the check with nothing to sample.
+ */
+export function atArg(timesMs: number[]): string {
+    return timesMs.map((ms) => (ms / 1000).toFixed(3)).join(",");
+}

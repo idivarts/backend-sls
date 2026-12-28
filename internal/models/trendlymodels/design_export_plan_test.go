@@ -1,20 +1,16 @@
-package design
+package trendlymodels
 
-import (
-	"testing"
+import "testing"
 
-	"github.com/idivarts/backend-sls/internal/models/trendlymodels"
-)
-
-func planScene(id string, startMs, durMs int, slide string) trendlymodels.DesignScene {
-	return trendlymodels.DesignScene{ID: id, StartMs: startMs, DurationMs: durMs, Slide: slide}
+func planScene(id string, startMs, durMs int, slide string) DesignScene {
+	return DesignScene{ID: id, StartMs: startMs, DurationMs: durMs, Slide: slide}
 }
 
 // A film is still one video over the whole timeline. This is the regression
 // guard on the path every design in the product currently takes.
 func TestPlanExportsFilmIsOneVideo(t *testing.T) {
-	for _, kind := range []string{trendlymodels.DesignKindFilm, "", "something-new"} {
-		plan := PlanExports(kind, []trendlymodels.DesignScene{
+	for _, kind := range []string{DesignKindFilm, "", "something-new"} {
+		plan := PlanExports(kind, []DesignScene{
 			planScene("hook", 0, 3000, ""),
 			planScene("payoff", 3000, 3000, ""),
 		}, 6000)
@@ -22,7 +18,7 @@ func TestPlanExportsFilmIsOneVideo(t *testing.T) {
 			t.Fatalf("kind %q planned %d exports, want 1", kind, len(plan))
 		}
 		got := plan[0]
-		if got.Type != trendlymodels.DesignExportVideo || got.StartMs != 0 || got.EndMs != 6000 || got.Index != 0 {
+		if got.Type != DesignExportVideo || got.StartMs != 0 || got.EndMs != 6000 || got.Index != 0 {
 			t.Fatalf("kind %q planned %+v", kind, got)
 		}
 		if got.SceneID != "" {
@@ -35,12 +31,12 @@ func TestPlanExportsFilmIsOneVideo(t *testing.T) {
 // snapshot catches text mid-flight — the one thing a photograph must not show
 // — and nothing about the resulting PNG says it was captured too early.
 func TestPlanExportsStillSnapshotsNearTheEnd(t *testing.T) {
-	plan := PlanExports(trendlymodels.DesignKindStill, nil, 4000)
+	plan := PlanExports(DesignKindStill, nil, 4000)
 	if len(plan) != 1 {
 		t.Fatalf("planned %d exports, want 1", len(plan))
 	}
 	got := plan[0]
-	if got.Type != trendlymodels.DesignExportImage {
+	if got.Type != DesignExportImage {
 		t.Fatalf("a still planned a %s", got.Type)
 	}
 	if got.StartMs != got.EndMs {
@@ -58,7 +54,7 @@ func TestPlanExportsStillSnapshotsNearTheEnd(t *testing.T) {
 // a negative seek, which the CLI reads as an error or as frame zero depending
 // on the version — neither of which is a photograph of the design.
 func TestPlanExportsStillWithNoDurationSnapshotsTheFirstFrame(t *testing.T) {
-	plan := PlanExports(trendlymodels.DesignKindStill, nil, 0)
+	plan := PlanExports(DesignKindStill, nil, 0)
 	if plan[0].StartMs != 0 {
 		t.Fatalf("snapshot at %dms, want 0", plan[0].StartMs)
 	}
@@ -69,12 +65,12 @@ func TestPlanExportsStillWithNoDurationSnapshotsTheFirstFrame(t *testing.T) {
 func TestPlanExportsSlidesWalksScenesInOrder(t *testing.T) {
 	// Deliberately out of document order, because the carousel's order is
 	// what a user sees and it must not depend on the parser's.
-	plan := PlanExports(trendlymodels.DesignKindSlides, []trendlymodels.DesignScene{
-		planScene("s3", 8000, 4000, trendlymodels.DesignSlideMotion),
+	plan := PlanExports(DesignKindSlides, []DesignScene{
+		planScene("s3", 8000, 4000, DesignSlideMotion),
 		planScene("s1", 0, 4000, ""),
-		planScene("s5", 16000, 4000, trendlymodels.DesignSlideStill),
-		planScene("s2", 4000, 4000, trendlymodels.DesignSlideStill),
-		planScene("s4", 12000, 4000, trendlymodels.DesignSlideMotion),
+		planScene("s5", 16000, 4000, DesignSlideStill),
+		planScene("s2", 4000, 4000, DesignSlideStill),
+		planScene("s4", 12000, 4000, DesignSlideMotion),
 	}, 20000)
 
 	if len(plan) != 5 {
@@ -82,11 +78,11 @@ func TestPlanExportsSlidesWalksScenesInOrder(t *testing.T) {
 	}
 	wantIDs := []string{"s1", "s2", "s3", "s4", "s5"}
 	wantTypes := []string{
-		trendlymodels.DesignExportImage,
-		trendlymodels.DesignExportImage,
-		trendlymodels.DesignExportVideo,
-		trendlymodels.DesignExportVideo,
-		trendlymodels.DesignExportImage,
+		DesignExportImage,
+		DesignExportImage,
+		DesignExportVideo,
+		DesignExportVideo,
+		DesignExportImage,
 	}
 	for i, p := range plan {
 		if p.Index != i {
@@ -114,12 +110,12 @@ func TestPlanExportsSlidesWalksScenesInOrder(t *testing.T) {
 // photographs must not have to say so ten times, and reading an absent
 // attribute as motion would charge a render per slide.
 func TestPlanExportsSlidesDefaultToStills(t *testing.T) {
-	plan := PlanExports(trendlymodels.DesignKindSlides, []trendlymodels.DesignScene{
+	plan := PlanExports(DesignKindSlides, []DesignScene{
 		planScene("a", 0, 3000, ""),
 		planScene("b", 3000, 3000, ""),
 	}, 6000)
 	for _, p := range plan {
-		if p.Type != trendlymodels.DesignExportImage {
+		if p.Type != DesignExportImage {
 			t.Fatalf("slide %s with no data-slide planned a %s", p.SceneID, p.Type)
 		}
 	}
@@ -132,18 +128,18 @@ func TestPlanExportsSlidesDefaultToStills(t *testing.T) {
 // Charging the film's whole duration would bill a ten-photograph carousel for
 // forty seconds of video it never encodes.
 func TestExportBillableMsCountsOnlyTheMotionSlides(t *testing.T) {
-	plan := PlanExports(trendlymodels.DesignKindSlides, []trendlymodels.DesignScene{
-		planScene("s1", 0, 4000, trendlymodels.DesignSlideStill),
-		planScene("s2", 4000, 4000, trendlymodels.DesignSlideMotion),
-		planScene("s3", 8000, 4000, trendlymodels.DesignSlideStill),
-		planScene("s4", 12000, 2500, trendlymodels.DesignSlideMotion),
+	plan := PlanExports(DesignKindSlides, []DesignScene{
+		planScene("s1", 0, 4000, DesignSlideStill),
+		planScene("s2", 4000, 4000, DesignSlideMotion),
+		planScene("s3", 8000, 4000, DesignSlideStill),
+		planScene("s4", 12000, 2500, DesignSlideMotion),
 	}, 14500)
 	if ms := ExportBillableMs(plan); ms != 6500 {
 		t.Fatalf("billed %dms, want 6500 (4000 + 2500)", ms)
 	}
 	// And a film still bills its whole length, which is what it has always
 	// been charged.
-	film := PlanExports(trendlymodels.DesignKindFilm, nil, 14500)
+	film := PlanExports(DesignKindFilm, nil, 14500)
 	if ms := ExportBillableMs(film); ms != 14500 {
 		t.Fatalf("a film bills %dms, want 14500", ms)
 	}
@@ -152,8 +148,8 @@ func TestExportBillableMsCountsOnlyTheMotionSlides(t *testing.T) {
 // A slides design whose scenes were never parsed. An empty plan would let a
 // render report success having produced no files at all.
 func TestPlanExportsSlidesWithNoScenesFallsBackToOneStill(t *testing.T) {
-	plan := PlanExports(trendlymodels.DesignKindSlides, nil, 5000)
-	if len(plan) != 1 || plan[0].Type != trendlymodels.DesignExportImage {
+	plan := PlanExports(DesignKindSlides, nil, 5000)
+	if len(plan) != 1 || plan[0].Type != DesignExportImage {
 		t.Fatalf("planned %+v, want one image", plan)
 	}
 }
@@ -162,9 +158,9 @@ func TestPlanExportsSlidesWithNoScenesFallsBackToOneStill(t *testing.T) {
 // zero-length range is a file the encoder refuses, which reads to the user as
 // a failed carousel rather than as a malformed scene.
 func TestPlanExportsSlidesGivesAnUnmeasuredSceneARange(t *testing.T) {
-	plan := PlanExports(trendlymodels.DesignKindSlides, []trendlymodels.DesignScene{
-		planScene("s1", 0, 0, trendlymodels.DesignSlideMotion),
-		planScene("s2", 3000, 3000, trendlymodels.DesignSlideMotion),
+	plan := PlanExports(DesignKindSlides, []DesignScene{
+		planScene("s1", 0, 0, DesignSlideMotion),
+		planScene("s2", 3000, 3000, DesignSlideMotion),
 	}, 6000)
 	if plan[0].EndMs != 3000 {
 		t.Fatalf("unmeasured s1 renders 0..%d, want 0..3000 (the next scene's start)", plan[0].EndMs)
@@ -178,9 +174,9 @@ func TestPlanExportsSlidesGivesAnUnmeasuredSceneARange(t *testing.T) {
 // A slide shorter than the settle window would otherwise be snapshotted BEFORE
 // it starts — i.e. a photograph of the previous slide, with nothing to say so.
 func TestPlanExportsClampsAShortSlideIntoItsOwnScene(t *testing.T) {
-	plan := PlanExports(trendlymodels.DesignKindSlides, []trendlymodels.DesignScene{
-		planScene("s1", 0, 4000, trendlymodels.DesignSlideStill),
-		planScene("s2", 4000, 20, trendlymodels.DesignSlideStill),
+	plan := PlanExports(DesignKindSlides, []DesignScene{
+		planScene("s1", 0, 4000, DesignSlideStill),
+		planScene("s2", 4000, 20, DesignSlideStill),
 	}, 4020)
 	if plan[1].StartMs < 4000 {
 		t.Fatalf("slide s2 snapshots at %dms, which is inside slide s1", plan[1].StartMs)
@@ -190,11 +186,11 @@ func TestPlanExportsClampsAShortSlideIntoItsOwnScene(t *testing.T) {
 // Instagram takes ten children and silently ignores the rest, so an eleventh
 // slide is a render charged for a file that can never publish.
 func TestCappedPlanDropsPastTenAndNamesWhatItDropped(t *testing.T) {
-	var scenes []trendlymodels.DesignScene
+	var scenes []DesignScene
 	for i := 0; i < 12; i++ {
-		scenes = append(scenes, planScene("s"+itoa(i+1), i*1000, 1000, trendlymodels.DesignSlideStill))
+		scenes = append(scenes, planScene("s"+planItoa(i+1), i*1000, 1000, DesignSlideStill))
 	}
-	kept, dropped := CappedPlan(PlanExports(trendlymodels.DesignKindSlides, scenes, 12000))
+	kept, dropped := CappedPlan(PlanExports(DesignKindSlides, scenes, 12000))
 	if len(kept) != MaxCarouselSlides {
 		t.Fatalf("kept %d slides, want %d", len(kept), MaxCarouselSlides)
 	}
@@ -202,7 +198,7 @@ func TestCappedPlanDropsPastTenAndNamesWhatItDropped(t *testing.T) {
 		t.Fatalf("dropped %v, want [s11 s12] — by name, so the message can say which", dropped)
 	}
 	// Ten or fewer is untouched, and reports nothing.
-	kept, dropped = CappedPlan(PlanExports(trendlymodels.DesignKindSlides, scenes[:10], 10000))
+	kept, dropped = CappedPlan(PlanExports(DesignKindSlides, scenes[:10], 10000))
 	if len(kept) != 10 || dropped != nil {
 		t.Fatalf("a ten-slide carousel was capped: kept=%d dropped=%v", len(kept), dropped)
 	}

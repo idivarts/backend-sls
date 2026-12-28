@@ -38,6 +38,7 @@ import {
     setDesignV3Progress,
     setDesignV3Result,
     setDesignV3Exports,
+    setDesignV3PartialExports,
     getRevision,
     recordFrameAsset,
     setIngest,
@@ -45,7 +46,7 @@ import {
 import { renderFailed, renderSucceeded } from "./metrics";
 import { makeThumbnail } from "./thumbnail";
 import { previewDesignV3, renderDesignV3 } from "./design-v3";
-import { exportDesignV3, posterExportUrl, primaryExportUrl } from "./design-exports";
+import { exportDesignV3, posterExportUrl, primaryExportUrl, shortExportReason } from "./design-exports";
 import { normalizeDesignKind } from "./exports-plan";
 import { describeFinding, surfacedWarnings } from "./hyperframes";
 import type { RenderJob, RenderTarget } from "./types";
@@ -352,6 +353,48 @@ async function runHyperframesDesignJob(job: RenderJob): Promise<void> {
                 design.projectPrefix,
                 surfacedWarnings(warnings)
             );
+            if (result.failed.length > 0) {
+                // A SHORT export. The files before the failure are real and
+                // already in the bucket — they are written, the design is
+                // marked failed, and the post is deliberately left alone.
+                // Returning here rather than throwing is the whole fix: the
+                // catch below would mark the design failed and lose every
+                // landed file, which is what used to happen.
+                // ⚠️ THE REFUND IS LATE ON THIS PATH, AND THAT IS NOT CLOSED.
+                //
+                // The partial-refund machinery lives in Go, behind a manager
+                // session this worker does not have — and the only caller of
+                // the partial endpoint is the DESKTOP, whose exports are never
+                // charged. So a cloud carousel charged 1,858 that fails on
+                // slide 4 keeps the charge: the design is left `failed` with
+                // its debt intact, and the next Export press claims the WHOLE
+                // debt before charging again (handlers.go RenderDesign), which
+                // over-refunds in the user's favour because they keep the
+                // slides that did land.
+                //
+                // Nobody is short-changed who retries. A user who reads "the
+                // other 3 are ready", decides three cards are enough and never
+                // presses Export again stays charged in full for half a
+                // carousel. Closing it properly means a Go-side sweep that
+                // reads `renderStatus: failed` WITH exports and apportions —
+                // the indices it would need are written below. Its own ticket.
+                const reason = shortExportReason(result.exports.length, result.failed);
+                await setDesignV3PartialExports(job.brandId, designId, result.exports, reason);
+                renderFailed({
+                    docType: "hfdesign",
+                    durationMs: Date.now() - startedAt,
+                    revisionId: designId,
+                    reason,
+                });
+                console.log(
+                    `[render] hfdesign ${designId} exported ${result.exports.length} of ` +
+                        `${result.exports.length + result.failed.length} file(s); ${reason}`
+                );
+                for (const warning of warnings) {
+                    console.log(`[render] hfdesign ${designId} warning: ${warning}`);
+                }
+                return;
+            }
             await setDesignV3Exports(job.brandId, designId, result.exports, {
                 contentId: design.contentId,
                 primaryUrl: primaryExportUrl(result.exports),

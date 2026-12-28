@@ -35,6 +35,12 @@ type FilmTarget struct {
 	Tokens        int64
 	ChargedTokens int64
 
+	// BillableMs is the film inside Tokens that actually has to be encoded —
+	// the denominator a PARTIAL failure is apportioned against. A carousel's
+	// photographs contribute nothing to it, which is the whole reason it is
+	// not simply the design's duration.
+	BillableMs int
+
 	// Problem is a user-facing sentence when this film cannot be rendered at
 	// all, however long anything waits. Empty means nothing is in the way.
 	Problem string
@@ -63,10 +69,23 @@ func ResolveFilmTarget(ctx context.Context, brandID string, ct *trendlymodels.Co
 		problem = "This film has not been written yet, so there is nothing to render."
 	}
 	return &FilmTarget{
-		DesignID:      d.ID,
-		RenderURL:     d.RenderURL,
-		RenderStatus:  d.RenderStatus,
-		Tokens:        trendlymodels.DesignV3RenderTokenCost(d.DurationMs),
+		DesignID:     d.ID,
+		RenderURL:    d.RenderURL,
+		RenderStatus: d.RenderStatus,
+		// ⚠️ Priced from the PLAN, not from the duration.
+		//
+		// This is the publish gate's door into a render: a scheduled post
+		// whose film was never rendered is rendered for the user here, and
+		// charged here. Pricing it on duration alone charged a carousel for
+		// encoding the whole timeline — including its photographs, which are
+		// browser screenshots with no encode — and charged a photograph as a
+		// full film. The Export button has priced from the plan since A7;
+		// these two doors must not disagree about what one design costs.
+		//
+		// A film's plan is one video spanning the whole timeline, so for a
+		// film this is identical to the duration curve it replaces.
+		Tokens:        trendlymodels.ExportTokenCost(planForCharge(d)),
+		BillableMs:    trendlymodels.ExportBillableMs(planForCharge(d)),
 		ChargedTokens: d.ChargedTokens,
 		Problem:       problem,
 	}, nil
@@ -104,9 +123,21 @@ func (t *FilmTarget) InFlight() bool {
 func SubmitFilmRender(ctx context.Context, brandID string, t *FilmTarget, alreadyPaid bool) error {
 	if !alreadyPaid && t.Tokens > 0 {
 		if orgID := orgIDForBrand(brandID); orgID != "" {
+			// The billable film goes down WITH the charge, so a partial
+			// failure of this render can be apportioned rather than refunded
+			// whole.
+			//
+			// This used to write ZERO, which the refund path reads as "no
+			// denominator" and repays everything still owed. The comment here
+			// justified it by saying this path prices every design as a film
+			// and cannot reach the export plan — both of which stopped being
+			// true when the plan moved into trendlymodels. A scheduled
+			// six-slide carousel charged 1,858 and failing on slide 5 gave
+			// back all 1,858 for four delivered slides, where the Export
+			// button's door would have kept 825.
 			if _, err := trendlymodels.DeductTokens(orgID, t.Tokens); err != nil {
 				log.Printf("render meter: deduct %d tokens for org %s: %v", t.Tokens, orgID, err)
-			} else if err := trendlymodels.SetDesignChargedTokens(ctx, brandID, t.DesignID, t.Tokens); err != nil {
+			} else if err := trendlymodels.SetDesignCharge(ctx, brandID, t.DesignID, t.Tokens, t.BillableMs); err != nil {
 				log.Printf("render meter: mark charged %s: %v", t.DesignID, err)
 			}
 		}
@@ -128,4 +159,16 @@ func SubmitFilmRender(ctx context.Context, brandID string, t *FilmTarget, alread
 		return err
 	}
 	return nil
+}
+
+// planForCharge is what this design will actually produce, capped.
+//
+// Capped because a slide past the ten-child cap is never exported and never
+// published: charging for it would bill the user for a file the renderer is
+// about to drop by name.
+func planForCharge(d *trendlymodels.Design) []trendlymodels.PlannedExport {
+	kept, _ := trendlymodels.CappedPlan(
+		trendlymodels.PlanExports(d.Kind, d.Scenes, d.DurationMs),
+	)
+	return kept
 }

@@ -246,3 +246,106 @@ func TestIsCarouselIsToleranceOfCaseAndPadding(t *testing.T) {
 		}
 	}
 }
+
+// ── Publishing only the destinations that are ready ──────────────────────────
+//
+// A post ready on Instagram and not on YouTube must be able to go out to
+// Instagram. The app used to achieve that by REMOVING YouTube from the post,
+// which is a persisted field — so the account was gone for good and there was
+// nothing left to publish to when its cut finally rendered.
+//
+// The subset is unvalidated by design; these pin why that is safe.
+
+func TestASubsetOnlySelectsAmongThePostsOwnDestinations(t *testing.T) {
+	ct := &trendlymodels.Content{
+		Destinations: []trendlymodels.ContentDestination{
+			{SocialAccountID: "ig-1", Platform: "instagram"},
+			{SocialAccountID: "yt-1", Platform: "youtube"},
+		},
+	}
+	// Naming an account that is not on this post adds nothing.
+	got := buildSeedResults(ct, map[string]bool{"someone-elses-account": true})
+	if len(got) != 2 {
+		t.Fatalf("seeded %d results for a 2-destination post", len(got))
+	}
+	for _, r := range got {
+		if r.SocialAccountID == "someone-elses-account" {
+			t.Fatal("a foreign account id reached the publish state")
+		}
+	}
+}
+
+func TestASubsetCarriesTheOthersForwardRatherThanDroppingThem(t *testing.T) {
+	ct := &trendlymodels.Content{
+		Destinations: []trendlymodels.ContentDestination{
+			{SocialAccountID: "ig-1", Platform: "instagram"},
+			{SocialAccountID: "yt-1", Platform: "youtube"},
+		},
+	}
+	got := buildSeedResults(ct, map[string]bool{"ig-1": true})
+	if len(got) != 2 {
+		t.Fatalf("the post still has 2 destinations; got %d results", len(got))
+	}
+	var yt *trendlymodels.ContentPublishResult
+	for i := range got {
+		if got[i].SocialAccountID == "yt-1" {
+			yt = &got[i]
+		}
+	}
+	if yt == nil {
+		t.Fatal("YouTube fell out of the post's publish state entirely — the very bug this replaces")
+	}
+	if yt.Status == pubStatusPublishing {
+		t.Fatalf("YouTube was not in the subset, so it must not read as publishing; got %q", yt.Status)
+	}
+	// ⚠️ And it must say WHY, or it is a one-way door: Retry sweeps on this
+	// reason, so a bare "skipped" leaves the account invisible to the only
+	// path that could still publish it.
+	if yt.Error != PubSkipHeldBack {
+		t.Fatalf("a held-back destination reads %q; Retry keys on %q", yt.Error, PubSkipHeldBack)
+	}
+}
+
+func TestTheTwoSkipReasonsAreNotInterchangeable(t *testing.T) {
+	// A platform the content does not target must NEVER be retried — doing so
+	// publishes somewhere nobody asked for. A held-back one must.
+	ct := &trendlymodels.Content{
+		Platforms: []string{"instagram"},
+		Destinations: []trendlymodels.ContentDestination{
+			{SocialAccountID: "ig-1", Platform: "instagram"},
+			{SocialAccountID: "yt-1", Platform: "youtube"},
+		},
+	}
+	got := buildSeedResults(ct, map[string]bool{"ig-1": true})
+	for _, r := range got {
+		if r.SocialAccountID == "yt-1" {
+			if r.Error != PubSkipNotTargeted {
+				t.Fatalf("an untargeted platform reads %q, want %q", r.Error, PubSkipNotTargeted)
+			}
+			if r.Error == PubSkipHeldBack {
+				t.Fatal("an untargeted platform must not look retryable")
+			}
+		}
+	}
+	if PubSkipNotTargeted == PubSkipHeldBack {
+		t.Fatal("the two reasons collapsed into one; Retry can no longer tell them apart")
+	}
+}
+
+func TestAnEmptySubsetIsEveryDestination(t *testing.T) {
+	ct := &trendlymodels.Content{
+		Destinations: []trendlymodels.ContentDestination{
+			{SocialAccountID: "ig-1", Platform: "instagram"},
+			{SocialAccountID: "yt-1", Platform: "youtube"},
+		},
+	}
+	got := buildSeedResults(ct, map[string]bool{})
+	if len(got) != 2 {
+		t.Fatalf("got %d results", len(got))
+	}
+	for _, r := range got {
+		if r.Status != pubStatusPublishing {
+			t.Fatalf("%s reads %q; an empty subset must publish everything", r.SocialAccountID, r.Status)
+		}
+	}
+}

@@ -1,7 +1,13 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { itemProgress, posterExportUrl, primaryExportUrl, type UploadedExport } from "./design-exports";
+import {
+    itemProgress,
+    posterExportUrl,
+    primaryExportUrl,
+    shortExportReason,
+    type UploadedExport,
+} from "./design-exports";
 import { attachmentDoc, attachmentDocs, type DesignExportDoc } from "./firestore";
 
 const img = (index: number, url: string): UploadedExport => ({ index, type: "image", url, bytes: 1 });
@@ -154,4 +160,48 @@ test("sorting the attachments does not reorder the caller's own list", () => {
     ];
     attachmentDocs(exports);
     assert.equal(exports[0].url, "b.png", "the caller's slice was sorted in place");
+});
+
+// ── A short export keeps what it landed ──────────────────────────────────────
+//
+// The loop used to let a slide's throw unwind with the finished `exports`
+// array in a local: a 5-of-6 failure uploaded five files to the bucket,
+// recorded NONE of them, and left the user charged for six. These pin the
+// sentence the user reads and the contiguous-tail rule the refund depends on.
+
+test("a short export names the slides that did not render, not a count", () => {
+    const failed = [
+        { index: 3, sceneId: "s4", message: "render exited 1" },
+        { index: 4, sceneId: "s5", message: "not attempted — an earlier slide failed" },
+        { index: 5, sceneId: "s6", message: "not attempted — an earlier slide failed" },
+    ];
+    assert.equal(
+        shortExportReason(3, failed),
+        "Slides 4, 5 and 6 did not render. The other 3 are ready — try the export again."
+    );
+});
+
+test("one failed slide reads as one slide, and one survivor as one", () => {
+    assert.equal(
+        shortExportReason(1, [{ index: 1, sceneId: "s2", message: "boom" }]),
+        "Slide 2 did not render. The other 1 is ready — try the export again."
+    );
+});
+
+test("a failure on the first slide says nothing was exported", () => {
+    // Nothing landed, so there is nothing to retry INTO — the sentence must not
+    // promise "the other 0 are ready".
+    assert.equal(
+        shortExportReason(0, [{ index: 0, sceneId: "s1", message: "boom" }]),
+        "Slide 1 did not render. Nothing was exported."
+    );
+});
+
+test("slide numbers are 1-based — nobody counts a carousel from zero", () => {
+    const reason = shortExportReason(2, [
+        { index: 2, sceneId: "", message: "x" },
+        { index: 3, sceneId: "", message: "y" },
+    ]);
+    assert.match(reason, /Slides 3 and 4 did not render/);
+    assert.doesNotMatch(reason, /Slides 2 and 3/);
 });
