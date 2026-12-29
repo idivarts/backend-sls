@@ -95,6 +95,15 @@ func RegisterRoutes(engine *gin.Engine) {
 	// it. Two calls because the file is tens of megabytes and goes device →
 	// bucket directly; see studio_render.go for why Studio uploads what it
 	// already rendered instead of paying for a second render in the cloud.
+	// A design made on somebody's computer, handed to the cloud for the
+	// first time. Its MEDIA has to arrive before the first push, because a
+	// push carries source only and commitProject brings media forward by
+	// copying from projectPrefix — which a local-first design does not have.
+	// Two calls for the same reason the render upload is two: the bytes go
+	// device → bucket directly. See assets.go.
+	g.POST(base+"/:designId/assets/upload-url", DesignAssetUploadURL)
+	g.POST(base+"/:designId/assets/commit", DesignAssetsCommit)
+
 	g.POST(base+"/:designId/studio-render/upload-url", StudioRenderUploadURL)
 	g.POST(base+"/:designId/studio-render/done", StudioRenderDone)
 
