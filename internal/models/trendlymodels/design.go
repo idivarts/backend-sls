@@ -1353,3 +1353,26 @@ func DeleteDesignDoc(ctx context.Context, brandID, designID string) error {
 	}
 	return nil
 }
+
+// SetDesignProjectPrefix points a design at where its project lives.
+//
+// ── Why anything but a push writes this ────────────────────────────────────
+// Normally a revision sets it, because a revision is how a project gets into
+// the bucket. The exception is a design that was made on somebody's computer
+// and is being handed to the cloud for the first time: its MEDIA has to be in
+// the bucket BEFORE the first push, because a push carries only source and
+// commitProject brings the media forward by copying from this prefix. With it
+// unset there is nothing to copy from and the first revision would be source
+// referencing files that are not there.
+//
+// So the asset upload writes the media to RevisionPrefix(brand, design, 0) —
+// the design's own root — and then sets this, and the first push copies it
+// forward like any other revision's media.
+func SetDesignProjectPrefix(ctx context.Context, brandID, designID, prefix string) error {
+	if brandID == "" || designID == "" || prefix == "" {
+		return fmt.Errorf("SetDesignProjectPrefix: brandID, designID and prefix are required")
+	}
+	return UpdateDesign(ctx, brandID, designID, []firestore.Update{
+		{Path: "projectPrefix", Value: prefix},
+	})
+}

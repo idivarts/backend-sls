@@ -316,6 +316,15 @@ func rootDurationMs(index string) (int, error) {
 	return int(seconds * 1000), nil
 }
 
+// CleanPath is cleanPath for callers outside this package.
+//
+// Exported for the asset upload, which signs a PUT at
+// `RevisionPrefix(...) + "/" + path` from a path the desktop supplies. That
+// is a key built from client input, so the ".." rule below is the whole of
+// what stops one design writing into another's prefix — or anywhere else in
+// the bucket.
+func CleanPath(p string) (string, error) { return cleanPath(p) }
+
 // cleanPath rejects anything that would escape the project directory or
 // confuse the CLI, and normalises what is left.
 func cleanPath(p string) (string, error) {
