@@ -1,6 +1,7 @@
 package design
 
 import (
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -37,6 +38,25 @@ func DeleteDesign(c *gin.Context) {
 	ctx := c.Request.Context()
 	d, err := trendlymodels.GetDesign(ctx, brandID, designID)
 	if err != nil {
+		log.Printf("delete design %s/%s: reading the design: %v", brandID, designID, err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "could not read the design"})
+		return
+	}
+	/*
+	 * ⚠️ A MISSING design is (nil, nil) from GetDesign, not an error.
+	 *
+	 * Without this the next line read ContentID off a nil pointer and the
+	 * whole call panicked — answering 500 with an empty body for the one
+	 * request most likely to be a retry. Seen on dev as a recovered panic
+	 * at this file's own line 47.
+	 *
+	 * It matters most to a caller that is already cleaning up: Studio's
+	 * handover deletes the design it made when a step fails, and a second
+	 * attempt — or a cleanup racing a person pressing Delete — lands here
+	 * with the design already gone. "It is not there" is the outcome that
+	 * caller wanted, and 404 is how it reads that.
+	 */
+	if d == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "that design does not exist"})
 		return
 	}
